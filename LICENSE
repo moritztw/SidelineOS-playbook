@@ -1,0 +1,34 @@
+                    GNU AFFERO GENERAL PUBLIC LICENSE
+                       Version 3, 19 November 2007
+
+ Copyright (C) 2007 Free Software Foundation, Inc. <https://fsf.org/>
+ Everyone is permitted to copy and distribute verbatim copies
+ of this license document, but changing it is not allowed.
+
+                            Preamble
+
+  The GNU Affero General Public License is a free, copyleft license for
+software and other kinds of works, specifically designed to ensure
+cooperation with the community in the case of network server software.
+
+  SidelineOS-playbook — Playbook- & Taktik-Editor-Plugin für SidelineOS-Core.
+
+  Dieses Programm ist Freie Software: Sie können es unter den Bedingungen
+  der GNU Affero General Public License, wie von der Free Software
+  Foundation veröffentlicht, weitergeben und/oder modifizieren, entweder
+  gemäß Version 3 der Lizenz oder (nach Ihrer Option) jeder späteren
+  Version.
+
+  Die Veröffentlichung dieses Programms erfolgt in der Hoffnung, dass es
+  Ihnen von Nutzen sein wird, aber OHNE IRGENDEINE GARANTIE, sogar ohne
+  die implizite Garantie der MARKTREIFE oder der VERWENDBARKEIT FÜR EINEN
+  BESTIMMTEN ZWECK. Details finden Sie in der GNU Affero General Public
+  License.
+
+  Vollständiger offizieller Lizenztext (AGPL-3.0-or-later):
+  https://www.gnu.org/licenses/agpl-3.0.txt
+
+  Hinweis zu Drittanbieter-Code:
+  Teile der Football-Fachlogik (Formationen, Routen-Koordinaten, Spiegelung,
+  Tag-Normalisierung) basieren auf "obsidian-football-playbook" von
+  Adrián Meléndez (MIT-Lizenz). Details siehe THIRD_PARTY_NOTICES.md.

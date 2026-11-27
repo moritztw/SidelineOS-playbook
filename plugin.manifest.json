@@ -1,0 +1,23 @@
+{
+  "id": "playbook",
+  "name": "Playbook",
+  "kurzbeschreibung": "Interaktives American-Football-Playbook mit Formationen, Routen-Editor, Assignments und Druckexport (11-Man, 9-Man, 5v5 Flag).",
+  "version": "0.1.0",
+  "sdkVersion": "1.0",
+  "minCoreVersion": "0.1.0-alpha.1",
+  "autor": "moritztw",
+  "repositoryUrl": "https://github.com/moritztw/SidelineOS-playbook",
+  "icon": "book-open",
+  "status": "AKTIV",
+  "standardAktiviert": true,
+  "permissions": [
+    "team:read",
+    "db:plugin-tables"
+  ],
+  "dbPrefix": "mod_playbook_",
+  "settingsAnker": {
+    "user": [],
+    "team": [],
+    "sysadmin": []
+  }
+}

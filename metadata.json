@@ -1,0 +1,6 @@
+{
+  "name": "SidelineOS Playbook Plugin",
+  "description": "Modulares American-Football-Playbook- & Taktik-Editor-Plugin für SidelineOS-Core (11-Man, 9-Man, 5v5 Flag).",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

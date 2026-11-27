@@ -1,0 +1,141 @@
+/**
+ * Zentrale Datenmodelle für das SidelineOS Playbook Plugin.
+ * Koordinatensystem in Offense-relativen Yards:
+ * - x = 0 ist Feldmitte (+x = rechts aus Sicht der Offense)
+ * - y = 0 ist die Line of Scrimmage (+y = Offense-Backfield, -y = Downfield/Defense)
+ */
+
+export type PlayFormatKey = '11-man tackle' | '9-man tackle' | '5v5 flag';
+export type PlaySide = 'offense' | 'defense';
+export type PlayUnit = 'OFFENSE' | 'DEFENSE' | 'SPECIAL_TEAMS';
+export type BallHash = 'left' | 'middle' | 'right';
+export type RouteKind = 'pass' | 'block' | 'motion' | 'zone';
+
+export type PlayerTuple = [label: string, x: number, depth: number];
+export type FormationMap = Record<string, PlayerTuple[]>;
+
+export interface FormatDefinition {
+  key: PlayFormatKey;
+  labelDe: string;
+  labelEn: string;
+  players: number;
+  /** Feldbreite in Yards */
+  width: number;
+  /** Abstand der Hashmarks von der Feldmitte in Yards (optional bei Flag) */
+  hash?: number;
+  offense: FormationMap;
+  defense: FormationMap;
+}
+
+export interface DiagramRoute {
+  /** Relative Wegpunkte in Offense-Yards ab Spielerposition: [[0,0], [dx, dy], ...] */
+  points: [number, number][];
+  kind: RouteKind;
+  name?: string;
+  curved?: boolean;
+  /** Optionaler Radius in Yards bei Zone-Coverage */
+  zoneRadius?: number;
+}
+
+export interface DiagramPlayer {
+  id: string;
+  label: string;
+  /** Eindeutiger Positionsname für Assignment-Tabelle (z. B. "T left") */
+  assignmentKey: string;
+  side: PlaySide;
+  /** x in Yards von der Feldmitte */
+  x: number;
+  /** y in Yards von der Line of Scrimmage (+ = Offense-Backfield, - = Defense-Seite) */
+  y: number;
+  route?: DiagramRoute;
+}
+
+export interface PlayDiagram {
+  format: PlayFormatKey;
+  /** Welche Seite unten im Diagramm dargestellt wird (Offense oder Defense-Perspektive) */
+  primarySide: PlaySide;
+  ballHash: BallHash;
+  /** Optional eingeblendete Gegner-Formation (abgeblendet dargestellt) */
+  opposingFormation?: string;
+  players: DiagramPlayer[];
+}
+
+export interface PlayAssignment {
+  playerId: string;
+  position: string;
+  text: string;
+}
+
+export interface PlaybookRecord {
+  id: string;
+  teamId: string;
+  season: string;
+  name: string;
+  format: PlayFormatKey;
+  unit: PlayUnit;
+  description: string;
+  playCount?: number;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FormationRecord {
+  id: string;
+  teamId?: string;
+  format: PlayFormatKey;
+  side: PlaySide;
+  name: string;
+  players: PlayerTuple[];
+  isBuiltIn: boolean;
+  createdBy?: string;
+  updatedAt?: string;
+}
+
+export interface PlayRecord {
+  id: string;
+  playbookId: string;
+  teamId: string;
+  season: string;
+  name: string;
+  side: PlaySide;
+  formationName: string;
+  ballHash: BallHash;
+  tags: string[];
+  diagram: PlayDiagram;
+  notes: string;
+  assignments: PlayAssignment[];
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const PLAYBOOK_BUNDLE_TYPE = 'sidelineos-football-playbook';
+export const PLAYBOOK_BUNDLE_VERSION = 1;
+
+export interface PlaybookExportBundle {
+  type: typeof PLAYBOOK_BUNDLE_TYPE;
+  version: typeof PLAYBOOK_BUNDLE_VERSION;
+  exportedAt: string;
+  playbook: {
+    name: string;
+    format: PlayFormatKey;
+    unit: PlayUnit;
+    description: string;
+  };
+  customFormations: Array<{
+    side: PlaySide;
+    name: string;
+    players: PlayerTuple[];
+  }>;
+  plays: Array<{
+    name: string;
+    side: PlaySide;
+    formationName: string;
+    ballHash: BallHash;
+    tags: string[];
+    diagram: PlayDiagram;
+    notes: string;
+    assignments: PlayAssignment[];
+  }>;
+}

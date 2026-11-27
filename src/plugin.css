@@ -1,0 +1,16 @@
+/* Zusätzliches Plugin-Stylesheet für SidelineOS-Core (dist/client.css) */
+@media print {
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+  .playbook-screen-root {
+    display: none !important;
+  }
+  .playbook-print-root {
+    display: block !important;
+  }
+  .playbook-print-page {
+    padding: 8mm 4mm;
+  }
+}
