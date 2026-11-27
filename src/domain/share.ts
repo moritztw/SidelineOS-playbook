@@ -111,11 +111,16 @@ export function sanitizeDiagram(raw: unknown, fallbackFormat: PlayFormatKey): Pl
   }
   if (players.length === 0) return null;
   const opposingFormation = cleanText(d.opposingFormation, 80) || undefined;
+  const flipVertical = d.flipVertical === true ? true : undefined;
+  const rawOffset = finiteNumber(d.viewOffsetY, -12, 12);
+  const viewOffsetY = rawOffset !== null && rawOffset !== 0 ? rawOffset : undefined;
   return {
     format,
     primarySide,
     ballHash,
     ...(opposingFormation ? { opposingFormation } : {}),
+    ...(flipVertical ? { flipVertical } : {}),
+    ...(viewOffsetY !== undefined ? { viewOffsetY } : {}),
     players,
   };
 }

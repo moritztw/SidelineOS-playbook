@@ -57,6 +57,10 @@ export interface PlayDiagram {
   ballHash: BallHash;
   /** Optional eingeblendete Gegner-Formation (abgeblendet dargestellt) */
   opposingFormation?: string;
+  /** Spiegelt die Darstellung vertikal an der Line of Scrimmage (y = 0) */
+  flipVertical?: boolean;
+  /** Vertikaler Ausschnitts-Versatz der LOS in Yards (-12 bis +12) */
+  viewOffsetY?: number;
   players: DiagramPlayer[];
 }
 

@@ -456,3 +456,44 @@ export function extractFormationTuples(diagram: PlayDiagram, side: PlaySide): Pl
       round(side === 'offense' ? Math.max(0.4, p.y) : Math.max(0.4, -p.y)),
     ]);
 }
+
+export const MAX_VIEW_OFFSET_Y = 12;
+
+/**
+ * Berechnet Achsenrichtungen und sichtbares Yard-Fenster für Offense/Defense,
+ * vertikale LOS-Spiegelung (`flipVertical`) und vertikales Feld-Panning (`viewOffsetY`).
+ */
+export function computeFieldViewport(
+  diagram: Pick<PlayDiagram, 'primarySide' | 'flipVertical' | 'viewOffsetY'>
+): {
+  dirX: 1 | -1;
+  dirY: 1 | -1;
+  topYards: number;
+  bottomYards: number;
+  viewOffsetY: number;
+} {
+  const dirX: 1 | -1 = diagram.primarySide === 'offense' ? 1 : -1;
+  const baseDirY: 1 | -1 = diagram.primarySide === 'offense' ? 1 : -1;
+  const dirY: 1 | -1 = diagram.flipVertical ? (baseDirY === 1 ? -1 : 1) : baseDirY;
+
+  // Die tiefere Seite (Defense / Downfield-Routen) erhält automatisch 18 yd,
+  // das Offense-Backfield 10 yd — unabhängig von Perspektive oder LOS-Spiegelung.
+  const baseTop = dirY === 1 ? -18 : -10;
+  const baseBottom = dirY === 1 ? 10 : 18;
+
+  const rawOffset =
+    typeof diagram.viewOffsetY === 'number' && Number.isFinite(diagram.viewOffsetY)
+      ? diagram.viewOffsetY
+      : 0;
+  const viewOffsetY =
+    Math.max(-MAX_VIEW_OFFSET_Y, Math.min(MAX_VIEW_OFFSET_Y, Math.round(rawOffset * 2) / 2)) + 0;
+
+  return {
+    dirX,
+    dirY,
+    topYards: baseTop + viewOffsetY,
+    bottomYards: baseBottom + viewOffsetY,
+    viewOffsetY,
+  };
+}
+

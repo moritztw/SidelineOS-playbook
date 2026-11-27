@@ -1,13 +1,17 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowDown,
   ArrowLeft,
+  ArrowUp,
   BookmarkPlus,
   Check,
   Copy,
   Eraser,
   FlipHorizontal2,
+  FlipVertical2,
   Pencil,
   Printer,
+  RotateCcw,
   Save,
   Trash2,
 } from 'lucide-react';
@@ -15,6 +19,7 @@ import {
   extractFormationTuples,
   FORMATS,
   hashShiftYards,
+  MAX_VIEW_OFFSET_Y,
   onHash,
   playerNames,
 } from '../domain/formations.ts';
@@ -308,6 +313,28 @@ export function FieldEditor({
     markDirty();
   };
 
+  const handleToggleFlipVertical = () => {
+    if (readOnly) return;
+    setDiagram((prev) => ({
+      ...prev,
+      flipVertical: prev.flipVertical ? undefined : true,
+      // Versatz beim Kippen an der LOS ebenfalls spiegeln, damit die relative Position stimmig bleibt
+      viewOffsetY: prev.viewOffsetY ? -prev.viewOffsetY : undefined,
+    }));
+    markDirty();
+  };
+
+  const handlePanView = (nextOffsetY: number) => {
+    if (readOnly) return;
+    const clamped =
+      Math.max(-MAX_VIEW_OFFSET_Y, Math.min(MAX_VIEW_OFFSET_Y, Math.round(nextOffsetY * 2) / 2)) + 0;
+    setDiagram((prev) => ({
+      ...prev,
+      viewOffsetY: clamped === 0 ? undefined : clamped,
+    }));
+    markDirty();
+  };
+
   const handleUpdateAssignment = (playerId: string, position: string, text: string) => {
     setAssignments((prev) => {
       const exists = prev.some((a) => a.playerId === playerId);
@@ -434,11 +461,25 @@ export function FieldEditor({
               <button
                 type="button"
                 onClick={handleMirrorInPlace}
-                title="Diagramm direkt links/rechts spiegeln"
+                title="Diagramm horizontal links/rechts spiegeln"
                 className="inline-flex items-center gap-1.5 rounded-lg border border-sl-border bg-sl-surface px-3 py-1.5 text-xs font-medium text-sl-primary hover:bg-sl-elevated transition-colors whitespace-nowrap shrink-0"
               >
                 <FlipHorizontal2 className="h-3.5 w-3.5" />
                 {t('mirrorPlay')}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleToggleFlipVertical}
+                title="Feld vertikal an der Line of Scrimmage spiegeln"
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  diagram.flipVertical
+                    ? 'border-sl-accent bg-sl-elevated text-sl-heading'
+                    : 'border-sl-border bg-sl-surface text-sl-primary hover:bg-sl-elevated'
+                }`}
+              >
+                <FlipVertical2 className="h-3.5 w-3.5" />
+                {t('flipVertical')}
               </button>
 
               <button
@@ -548,6 +589,45 @@ export function FieldEditor({
               </div>
             </div>
 
+            {/* LOS-Position / Feld-Ausschnitt verschieben */}
+            {!readOnly && (
+              <div className="flex items-center gap-1.5">
+                <span className="text-xs text-sl-muted">{t('losPosition')}:</span>
+                <div className="inline-flex items-center rounded-md bg-sl-canvas p-0.5 border border-sl-border">
+                  <button
+                    type="button"
+                    disabled={(diagram.viewOffsetY ?? 0) >= MAX_VIEW_OFFSET_Y}
+                    onClick={() => handlePanView((diagram.viewOffsetY ?? 0) + 2)}
+                    title="LOS nach oben verschieben"
+                    className="p-1 text-sl-muted hover:text-sl-primary disabled:opacity-40"
+                  >
+                    <ArrowUp className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!diagram.viewOffsetY}
+                    onClick={() => handlePanView(0)}
+                    title={t('resetView')}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-sl-muted hover:text-sl-primary disabled:opacity-40"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    {diagram.viewOffsetY
+                      ? `${diagram.viewOffsetY > 0 ? '+' : ''}${diagram.viewOffsetY} yd`
+                      : '0'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={(diagram.viewOffsetY ?? 0) <= -MAX_VIEW_OFFSET_Y}
+                    onClick={() => handlePanView((diagram.viewOffsetY ?? 0) - 2)}
+                    title="LOS nach unten verschieben"
+                    className="p-1 text-sl-muted hover:text-sl-primary disabled:opacity-40"
+                  >
+                    <ArrowDown className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Gegner-Formation einblenden */}
             <div className="flex items-center gap-2">
               <label htmlFor="opp-formation-select" className="text-xs text-sl-muted whitespace-nowrap">
@@ -587,13 +667,14 @@ export function FieldEditor({
               }}
               onMovePlayer={handleMovePlayer}
               onFieldClick={handleFieldClickWaypoint}
+              onPanView={handlePanView}
             />
             {!readOnly && (
               <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-sl-border pt-2 text-xs text-sl-muted">
                 <span>
                   {drawingMode
                     ? 'Klicke Wegpunkte auf das Spielfeld, dann „Route beenden“.'
-                    : 'Spieler anklicken zum Auswählen · Ziehen zum Verschieben (0,5-Yard-Raster).'}
+                    : 'Spieler ziehen zum Positionieren · Freie Spielfläche vertikal ziehen zum Verschieben der LOS.'}
                 </span>
                 {selectedPlayer && (
                   <span className="font-mono tabular-nums text-sl-primary">

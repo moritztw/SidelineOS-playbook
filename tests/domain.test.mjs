@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   buildInitialDiagram,
+  computeFieldViewport,
   FORMATS,
   hashShiftYards,
   onHash,
@@ -14,7 +15,11 @@ import {
   swapSides,
 } from '../src/domain/mirror.ts';
 import { createDiagramRoute, routePoints, ROUTES } from '../src/domain/routes.ts';
-import { createPlaybookBundle, parsePlaybookBundle } from '../src/domain/share.ts';
+import {
+  createPlaybookBundle,
+  parsePlaybookBundle,
+  sanitizeDiagram,
+} from '../src/domain/share.ts';
 import { parseTags, tagLabel } from '../src/domain/tags.ts';
 import { PLAYBOOK_BUNDLE_TYPE, PLAYBOOK_BUNDLE_VERSION } from '../src/domain/types.ts';
 
@@ -167,3 +172,53 @@ test('parsePlaybookBundle validiert Exporte und lehnt unsichere Payloads ab', ()
 
   assert.throws(() => parsePlaybookBundle('kein json'), /Ungültiges JSON-Format/);
 });
+
+test('computeFieldViewport zentriert Defense-Plays korrekt und spiegelt an der LOS (Issues #1 & #2)', () => {
+  // Offense Standard: 18 yd Downfield oben, 10 yd Backfield unten
+  const offVp = computeFieldViewport({ primarySide: 'offense' });
+  assert.deepEqual(offVp, {
+    dirX: 1,
+    dirY: 1,
+    topYards: -18,
+    bottomYards: 10,
+    viewOffsetY: 0,
+  });
+
+  // Defense Standard: 10 yd Offense oben, 18 yd Defense-Tiefe (inkl. Safeties/Deep Thirds) unten
+  const defVp = computeFieldViewport({ primarySide: 'defense' });
+  assert.deepEqual(defVp, {
+    dirX: -1,
+    dirY: -1,
+    topYards: -10,
+    bottomYards: 18,
+    viewOffsetY: 0,
+  });
+
+  // Vertikale Spiegelung an der LOS: kippt nur dirY, erhält dirX (Links/Rechts bleibt gleich)
+  const offFlipped = computeFieldViewport({ primarySide: 'offense', flipVertical: true });
+  assert.equal(offFlipped.dirX, 1);
+  assert.equal(offFlipped.dirY, -1);
+  assert.equal(offFlipped.topYards, -10);
+  assert.equal(offFlipped.bottomYards, 18);
+
+  // Panning wird sauber auf [-12, +12] Yards begrenzt
+  const panned = computeFieldViewport({ primarySide: 'defense', viewOffsetY: 99 });
+  assert.equal(panned.viewOffsetY, 12);
+  assert.equal(panned.topYards, 2);
+  assert.equal(panned.bottomYards, 30);
+
+  // sanitizeDiagram übernimmt flipVertical & viewOffsetY sicher
+  const { diagram } = buildInitialDiagram({
+    format: '11-man tackle',
+    primarySide: 'defense',
+    primaryPlayers: FORMATS['11-man tackle'].defense['4-3 Over'],
+    ballHash: 'middle',
+  });
+  const sanitized = sanitizeDiagram(
+    { ...diagram, flipVertical: true, viewOffsetY: -4.5 },
+    '11-man tackle'
+  );
+  assert.equal(sanitized?.flipVertical, true);
+  assert.equal(sanitized?.viewOffsetY, -4.5);
+});
+

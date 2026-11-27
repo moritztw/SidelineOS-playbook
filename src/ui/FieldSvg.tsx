@@ -1,5 +1,10 @@
 import React, { useRef, useState } from 'react';
-import { FORMATS, hashShiftYards } from '../domain/formations.ts';
+import {
+  computeFieldViewport,
+  FORMATS,
+  hashShiftYards,
+  MAX_VIEW_OFFSET_Y,
+} from '../domain/formations.ts';
 import type { DiagramPlayer, PlayDiagram, RouteKind } from '../domain/types.ts';
 
 interface FieldSvgProps {
@@ -15,11 +20,10 @@ interface FieldSvgProps {
   onSelectPlayer?: (playerId: string | null) => void;
   onMovePlayer?: (playerId: string, x: number, y: number) => void;
   onFieldClick?: (yardX: number, yardY: number) => void;
+  onPanView?: (viewOffsetY: number) => void;
 }
 
 const SCALE = 20; // SVG-Einheiten pro Yard
-const Y_TOP_YARDS = -18;
-const Y_BOTTOM_YARDS = 10;
 const PAD_X_YARDS = 1.6;
 
 function roundHalfYard(val: number): number {
@@ -68,30 +72,40 @@ export function FieldSvg({
   onSelectPlayer,
   onMovePlayer,
   onFieldClick,
+  onPanView,
 }: FieldSvgProps) {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [panning, setPanning] = useState(false);
+  const panStateRef = useRef<{
+    pointerId: number;
+    startClientY: number;
+    startOffsetY: number;
+    moved: boolean;
+  } | null>(null);
+  const suppressClickRef = useRef(false);
 
   const formatDef = FORMATS[diagram.format] ?? FORMATS['11-man tackle'];
   const halfW = formatDef.width / 2;
-  const dir = diagram.primarySide === 'offense' ? 1 : -1;
+  const { dirX, dirY, topYards, bottomYards, viewOffsetY } = computeFieldViewport(diagram);
+  const spanYards = bottomYards - topYards;
 
   // Offense-relative Yards -> SVG-Koordinaten
   const toSvg = (yardX: number, yardY: number): [number, number] => [
-    yardX * dir * SCALE,
-    yardY * dir * SCALE,
+    yardX * dirX * SCALE,
+    yardY * dirY * SCALE,
   ];
 
   // SVG-Koordinaten -> Offense-relative Yards
   const toYards = (svgX: number, svgY: number): [number, number] => [
-    (svgX / SCALE) * dir,
-    (svgY / SCALE) * dir,
+    (svgX / SCALE) * dirX,
+    (svgY / SCALE) * dirY,
   ];
 
   const minX = -(halfW + PAD_X_YARDS) * SCALE;
   const widthSvg = (formatDef.width + PAD_X_YARDS * 2) * SCALE;
-  const minY = Y_TOP_YARDS * SCALE;
-  const heightSvg = (Y_BOTTOM_YARDS - Y_TOP_YARDS) * SCALE;
+  const minY = topYards * SCALE;
+  const heightSvg = spanYards * SCALE;
 
   const ballShift = hashShiftYards(formatDef, diagram.ballHash);
   const [ballSvgX, ballSvgY] = toSvg(ballShift, 0);
@@ -106,6 +120,12 @@ export function FieldSvg({
     pt.y = clientY;
     const transformed = pt.matrixTransform(ctm.inverse());
     return [transformed.x, transformed.y];
+  };
+
+  const clampYardY = (rawYardY: number, margin: number): number => {
+    const screenY = rawYardY * dirY;
+    const clampedScreenY = Math.max(topYards + margin, Math.min(bottomYards - margin, screenY));
+    return roundHalfYard(clampedScreenY * dirY);
   };
 
   const handlePointerDownPlayer = (e: React.PointerEvent, player: DiagramPlayer) => {
@@ -123,7 +143,7 @@ export function FieldSvg({
     if (!svgCoords) return;
     const [rawYx, rawYy] = toYards(svgCoords[0], svgCoords[1]);
     const clampedX = Math.max(-(halfW - 0.8), Math.min(halfW - 0.8, roundHalfYard(rawYx)));
-    const clampedY = Math.max(-16.5, Math.min(9, roundHalfYard(rawYy)));
+    const clampedY = clampYardY(rawYy, 1);
     onMovePlayer?.(player.id, clampedX, clampedY);
   };
 
@@ -138,24 +158,81 @@ export function FieldSvg({
     }
   };
 
+  const handlePointerDownField = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!interactive || readOnly || drawingMode || !onPanView || draggingId) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    panStateRef.current = {
+      pointerId: e.pointerId,
+      startClientY: e.clientY,
+      startOffsetY: viewOffsetY,
+      moved: false,
+    };
+    setPanning(true);
+  };
+
+  const handlePointerMoveField = (e: React.PointerEvent<SVGSVGElement>) => {
+    const pan = panStateRef.current;
+    if (!pan || !onPanView) return;
+    const deltaPx = e.clientY - pan.startClientY;
+    if (!pan.moved && Math.abs(deltaPx) < 4) return;
+    pan.moved = true;
+    const rect = svgRef.current?.getBoundingClientRect();
+    if (!rect || rect.height <= 0) return;
+    const deltaYards = (deltaPx / rect.height) * spanYards;
+    const nextOffset = Math.max(
+      -MAX_VIEW_OFFSET_Y,
+      Math.min(MAX_VIEW_OFFSET_Y, roundHalfYard(pan.startOffsetY - deltaYards))
+    );
+    if (nextOffset !== viewOffsetY) {
+      onPanView(nextOffset);
+    }
+  };
+
+  const handlePointerUpField = (e: React.PointerEvent<SVGSVGElement>) => {
+    const pan = panStateRef.current;
+    if (!pan) return;
+    if (pan.moved) {
+      suppressClickRef.current = true;
+    }
+    try {
+      e.currentTarget.releasePointerCapture(pan.pointerId);
+    } catch {
+      // Bereits freigegeben
+    }
+    panStateRef.current = null;
+    setPanning(false);
+  };
+
   const handleSvgClick = (e: React.MouseEvent<SVGSVGElement>) => {
     if (!interactive) return;
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false;
+      return;
+    }
     const svgCoords = clientToSvgCoords(e.clientX, e.clientY);
     if (!svgCoords) return;
     const [rawYx, rawYy] = toYards(svgCoords[0], svgCoords[1]);
     if (drawingMode && !readOnly) {
       const clampedX = Math.max(-(halfW - 0.5), Math.min(halfW - 0.5, roundHalfYard(rawYx)));
-      const clampedY = Math.max(-17, Math.min(9.5, roundHalfYard(rawYy)));
+      const clampedY = clampYardY(rawYy, 0.5);
       onFieldClick?.(clampedX, clampedY);
       return;
     }
     onSelectPlayer?.(null);
   };
 
-  const yardLines = [-15, -10, -5, 5];
+  // Dynamische 5-Yard-Linien & 1-Yard-Hash-Ticks passend zum aktuellen Sichtfenster
+  const firstYard = Math.ceil(topYards);
+  const lastYard = Math.floor(bottomYards);
+  const yardLines: number[] = [];
   const hashTicks: number[] = [];
-  for (let y = -16; y <= 9; y += 1) {
-    if (y % 5 !== 0) hashTicks.push(y);
+  for (let y = firstYard; y <= lastYard; y += 1) {
+    if (y === 0) continue;
+    if (y % 5 === 0) {
+      yardLines.push(y);
+    } else {
+      hashTicks.push(y);
+    }
   }
 
   // Farben angepasst für Screen (SidelineOS-Tokens) vs. Druck (Schwarz/Weiß)
@@ -186,10 +263,20 @@ export function FieldSvg({
       ref={svgRef}
       viewBox={`${minX} ${minY} ${widthSvg} ${heightSvg}`}
       onClick={handleSvgClick}
+      onPointerDown={handlePointerDownField}
+      onPointerMove={handlePointerMoveField}
+      onPointerUp={handlePointerUpField}
+      onPointerCancel={handlePointerUpField}
       role="img"
       aria-label={`Football-Felddiagramm (${formatDef.labelDe})`}
       className={`w-full h-auto block select-none ${
-        interactive && drawingMode ? 'cursor-crosshair' : ''
+        interactive && drawingMode
+          ? 'cursor-crosshair'
+          : interactive && !readOnly && onPanView
+            ? panning
+              ? 'cursor-grabbing'
+              : 'cursor-ns-resize'
+            : ''
       }`}
     >
       {/* Außenbereich & Spielfeld */}
@@ -205,30 +292,36 @@ export function FieldSvg({
       />
 
       {/* 5-Yard-Linien */}
-      {yardLines.map((yl) => (
-        <g key={yl}>
-          <line
-            x1={-halfW * SCALE}
-            y1={yl * SCALE}
-            x2={halfW * SCALE}
-            y2={yl * SCALE}
-            stroke={lineColor}
-            strokeWidth={1}
-            strokeOpacity={printMode ? 0.8 : 0.55}
-          />
-          {!compact && (
-            <text
-              x={-halfW * SCALE + 10}
-              y={yl * SCALE - 4}
-              fill={printMode ? '#64748b' : 'var(--sl-text-subtle)'}
-              fontSize={10}
-              fontFamily="var(--font-mono)"
-            >
-              {yl < 0 ? `+${Math.abs(yl)} yd` : `-${yl} yd`}
-            </text>
-          )}
-        </g>
-      ))}
+      {yardLines.map((yl) => {
+        // Tatsächliche Offense-relative Yard-Position (negativ = Downfield/Defense-Seite)
+        const offenseYard = yl * dirY;
+        const labelText =
+          offenseYard < 0 ? `+${Math.abs(offenseYard)} yd` : `-${offenseYard} yd`;
+        return (
+          <g key={yl}>
+            <line
+              x1={-halfW * SCALE}
+              y1={yl * SCALE}
+              x2={halfW * SCALE}
+              y2={yl * SCALE}
+              stroke={lineColor}
+              strokeWidth={1}
+              strokeOpacity={printMode ? 0.8 : 0.55}
+            />
+            {!compact && (
+              <text
+                x={-halfW * SCALE + 10}
+                y={yl * SCALE - 4}
+                fill={printMode ? '#64748b' : 'var(--sl-text-subtle)'}
+                fontSize={10}
+                fontFamily="var(--font-mono)"
+              >
+                {labelText}
+              </text>
+            )}
+          </g>
+        );
+      })}
 
       {/* Hashmarks (nur bei Formaten mit Hash) */}
       {formatDef.hash && (
