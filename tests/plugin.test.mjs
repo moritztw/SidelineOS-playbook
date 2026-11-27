@@ -71,12 +71,23 @@ test('dist/client.js erfüllt ImportMap-Externals, Security-Regeln und semantisc
   assert.match(bundleCode, /export\s*\{[\s\S]*default[\s\S]*\}/);
 });
 
-test('dist/server.js exportiert gültiges SidelineBackendPlugin mit Migrationen', async () => {
+test('dist/server.js exportiert gültiges SidelineBackendPlugin ohne Migrations-Prüfsummenkonflikt', async () => {
   const serverMod = await import(path.join(ROOT_DIR, 'dist/server.js'));
   const plugin = serverMod.default;
   assert.equal(plugin.manifest.id, 'playbook');
   assert.equal(typeof plugin.handleRequest, 'function');
-  assert.ok(Array.isArray(plugin.migrations) && plugin.migrations.length >= 1);
+
+  // Migrationen liegen ausschließlich als SQL-Dateien unter migrations/ (Single Source of Truth),
+  // damit kein Prüfsummenkonflikt zwischen PluginInstallerService und BackendHost entsteht.
+  const fileSql = await fs.readFile(path.join(ROOT_DIR, 'migrations/001_playbook_init.sql'), 'utf8');
+  assert.match(fileSql, /CREATE TABLE IF NOT EXISTS mod_playbook_playbooks/);
+  if (Array.isArray(plugin.migrations)) {
+    for (const inlineMig of plugin.migrations) {
+      if (inlineMig.name === '001_playbook_init.sql') {
+        assert.equal(inlineMig.sql, fileSql, 'Inline-Migration weicht von migrations/001_playbook_init.sql ab');
+      }
+    }
+  }
 });
 
 test('Release-Packaging erzeugt valides USTAR .tar.gz ohne Symlinks oder Pfad-Traversal', async () => {
