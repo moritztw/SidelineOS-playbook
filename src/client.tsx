@@ -140,6 +140,7 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
     name: string;
     side: PlaySide;
     formationName: string;
+    playType?: string;
     opposingFormation?: string;
     ballHash: 'left' | 'middle' | 'right';
     tags: string;
@@ -150,6 +151,7 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
       name: data.name,
       side: data.side,
       formationName: data.formationName,
+      playType: data.playType,
       opposingFormation: data.opposingFormation,
       ballHash: data.ballHash,
       tags: data.tags
@@ -317,6 +319,8 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
             <FieldEditor
               play={activePlay}
               formations={formations}
+              unit={activePlaybook?.unit}
+              locale={ctx.locale}
               readOnly={readOnly}
               t={t}
               onBack={() => ctx.navigateToView('playbooks')}
@@ -359,6 +363,7 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
             selectedSeason={selectedSeason}
             loading={loading}
             readOnly={readOnly}
+            locale={ctx.locale}
             t={t}
             onChangeSeason={setSelectedSeason}
             onSelectPlaybook={(id) => {

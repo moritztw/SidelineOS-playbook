@@ -1,9 +1,10 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   Copy,
   Download,
   FileUp,
+  Layers,
   Plus,
   Printer,
   Search,
@@ -11,6 +12,15 @@ import {
   Upload,
 } from 'lucide-react';
 import { FORMATS, PLAY_FORMAT_KEYS } from '../domain/formations.ts';
+import {
+  filterPlays,
+  getPlayTypeOptions,
+  groupPlays,
+  normalizePlayType,
+  PLAY_TYPE_NONE_FILTER,
+  playTypeLabel,
+  type PlayGroupBy,
+} from '../domain/playTypes.ts';
 import { tagLabel } from '../domain/tags.ts';
 import type {
   BallHash,
@@ -32,6 +42,7 @@ interface PlaybookManagerProps {
   selectedSeason: string;
   loading: boolean;
   readOnly: boolean;
+  locale?: string;
   t: (key: string) => string;
   onChangeSeason: (season: string) => void;
   onSelectPlaybook: (id: string) => void;
@@ -48,6 +59,7 @@ interface PlaybookManagerProps {
     name: string;
     side: PlaySide;
     formationName: string;
+    playType?: string;
     opposingFormation?: string;
     ballHash: BallHash;
     tags: string;
@@ -76,6 +88,7 @@ export function PlaybookManager({
   selectedSeason,
   loading,
   readOnly,
+  locale,
   t,
   onChangeSeason,
   onSelectPlaybook,
@@ -93,7 +106,9 @@ export function PlaybookManager({
   const [unitFilter, setUnitFilter] = useState<'ALL' | PlayUnit>('ALL');
   const [search, setSearch] = useState('');
   const [formationFilter, setFormationFilter] = useState('ALL');
+  const [playTypeFilter, setPlayTypeFilter] = useState('ALL');
   const [tagFilter, setTagFilter] = useState('ALL');
+  const [groupBy, setGroupBy] = useState<PlayGroupBy>('none');
 
   const [showNewPbForm, setShowNewPbForm] = useState(false);
   const [pbName, setPbName] = useState('');
@@ -108,6 +123,8 @@ export function PlaybookManager({
   const [playName, setPlayName] = useState('');
   const [playSide, setPlaySide] = useState<PlaySide>('offense');
   const [playFormation, setPlayFormation] = useState('');
+  const [playType, setPlayType] = useState('');
+  const [customPlayTypeInput, setCustomPlayTypeInput] = useState(false);
   const [playOppFormation, setPlayOppFormation] = useState('');
   const [playHash, setPlayHash] = useState<BallHash>('middle');
   const [playTags, setPlayTags] = useState('');
@@ -117,6 +134,12 @@ export function PlaybookManager({
   const [statusError, setStatusError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const playMdInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setFormationFilter('ALL');
+    setPlayTypeFilter('ALL');
+    setTagFilter('ALL');
+  }, [activePlaybookId]);
 
   const visiblePlaybooks = useMemo(
     () =>
@@ -146,8 +169,29 @@ export function PlaybookManager({
     );
   }, [formations, activePlaybook, playSide]);
 
+  const playTypePresetsForNewPlay = useMemo(
+    () => getPlayTypeOptions(playSide, activePlaybook?.unit),
+    [playSide, activePlaybook?.unit]
+  );
+
   const distinctFormations = useMemo(
     () => [...new Set(plays.map((p) => p.formationName))].sort(),
+    [plays]
+  );
+
+  const distinctPlayTypes = useMemo(() => {
+    const vals = new Set<string>();
+    for (const p of plays) {
+      const norm = normalizePlayType(p.playType);
+      if (norm) vals.add(norm);
+    }
+    return [...vals].sort((a, b) =>
+      playTypeLabel(a, locale).localeCompare(playTypeLabel(b, locale), locale === 'en' ? 'en' : 'de')
+    );
+  }, [plays, locale]);
+
+  const hasUncategorizedPlays = useMemo(
+    () => plays.some((p) => normalizePlayType(p.playType) === ''),
     [plays]
   );
 
@@ -156,20 +200,26 @@ export function PlaybookManager({
     [plays]
   );
 
-  const filteredPlays = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return plays.filter((p) => {
-      if (formationFilter !== 'ALL' && p.formationName !== formationFilter) return false;
-      if (tagFilter !== 'ALL' && !p.tags.includes(tagFilter)) return false;
-      if (!q) return true;
-      return (
-        p.name.toLowerCase().includes(q) ||
-        p.formationName.toLowerCase().includes(q) ||
-        p.notes.toLowerCase().includes(q) ||
-        p.tags.some((tg) => tg.includes(q) || tagLabel(tg).includes(q))
-      );
-    });
-  }, [plays, search, formationFilter, tagFilter]);
+  const filteredPlays = useMemo(
+    () =>
+      filterPlays(plays, {
+        search,
+        formation: formationFilter,
+        playType: playTypeFilter,
+        tag: tagFilter,
+        locale,
+      }),
+    [plays, search, formationFilter, playTypeFilter, tagFilter, locale]
+  );
+
+  const playGroups = useMemo(
+    () =>
+      groupPlays(filteredPlays, groupBy, {
+        uncategorizedLabel: t('playTypeNone'),
+        locale,
+      }),
+    [filteredPlays, groupBy, t, locale]
+  );
 
   const openNewPlayForm = () => {
     if (!activePlaybook) return;
@@ -179,6 +229,8 @@ export function PlaybookManager({
     );
     setPlaySide(defaultSide);
     setPlayFormation(matching[0]?.name ?? '');
+    setPlayType('');
+    setCustomPlayTypeInput(false);
     setPlayOppFormation('');
     setPlayHash('middle');
     setPlayName('');
@@ -224,6 +276,7 @@ export function PlaybookManager({
           playFormation ||
           availableFormationsForNewPlay[0]?.name ||
           Object.keys(FORMATS[activePlaybook.format][playSide])[0],
+        playType: normalizePlayType(playType) || undefined,
         opposingFormation: playOppFormation || undefined,
         ballHash: playHash,
         tags: playTags,
@@ -636,6 +689,54 @@ export function PlaybookManager({
                   </div>
 
                   <div>
+                    <label className="block text-xs text-sl-muted mb-1">{t('playTypeLabel')}</label>
+                    {customPlayTypeInput ? (
+                      <div className="flex items-center gap-1">
+                        <input
+                          type="text"
+                          value={playType}
+                          maxLength={40}
+                          onChange={(e) => setPlayType(e.target.value)}
+                          placeholder="z. B. Goal-Line Run"
+                          className="w-full rounded-md border border-sl-border bg-sl-canvas px-2.5 py-1.5 text-xs text-sl-primary focus:border-sl-accent focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCustomPlayTypeInput(false);
+                            setPlayType('');
+                          }}
+                          className="rounded-md border border-sl-border px-2 py-1.5 text-xs text-sl-muted hover:text-sl-primary"
+                          title={t('cancel')}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ) : (
+                      <select
+                        value={playType}
+                        onChange={(e) => {
+                          if (e.target.value === '__CUSTOM__') {
+                            setCustomPlayTypeInput(true);
+                            setPlayType('');
+                          } else {
+                            setPlayType(e.target.value);
+                          }
+                        }}
+                        className="w-full rounded-md border border-sl-border bg-sl-canvas px-2.5 py-1.5 text-xs text-sl-primary focus:border-sl-accent focus:outline-none"
+                      >
+                        <option value="">{t('playTypeNone')}</option>
+                        {playTypePresetsForNewPlay.map((preset) => (
+                          <option key={preset.value} value={preset.value}>
+                            {locale === 'en' ? preset.labelEn : preset.labelDe}
+                          </option>
+                        ))}
+                        <option value="__CUSTOM__">{t('playTypeCustom')}</option>
+                      </select>
+                    )}
+                  </div>
+
+                  <div>
                     <label className="block text-xs text-sl-muted mb-1">{t('tagsLabel')}</label>
                     <input
                       type="text"
@@ -677,9 +778,9 @@ export function PlaybookManager({
               </form>
             )}
 
-            {/* Such- & Filterleiste */}
-            <div className="flex flex-wrap items-center gap-2.5">
-              <div className="relative flex-1 min-w-[220px]">
+            {/* Such-, Filter- & Gruppierungsleiste (#13) */}
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative flex-1 min-w-[200px]">
                 <Search className="h-3.5 w-3.5 text-sl-muted absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="search"
@@ -694,9 +795,9 @@ export function PlaybookManager({
                 value={formationFilter}
                 onChange={(e) => setFormationFilter(e.target.value)}
                 aria-label="Nach Formation filtern"
-                className="rounded-lg border border-sl-border bg-sl-surface px-3 py-1.5 text-xs text-sl-primary focus:border-sl-accent focus:outline-none"
+                className="rounded-lg border border-sl-border bg-sl-surface px-2.5 py-1.5 text-xs text-sl-primary focus:border-sl-accent focus:outline-none"
               >
-                <option value="ALL">Alle Formationen</option>
+                <option value="ALL">{t('allFormations')}</option>
                 {distinctFormations.map((fn) => (
                   <option key={fn} value={fn}>
                     {fn}
@@ -704,14 +805,33 @@ export function PlaybookManager({
                 ))}
               </select>
 
+              {distinctPlayTypes.length > 0 && (
+                <select
+                  value={playTypeFilter}
+                  onChange={(e) => setPlayTypeFilter(e.target.value)}
+                  aria-label="Nach Play-Type filtern"
+                  className="rounded-lg border border-sl-border bg-sl-surface px-2.5 py-1.5 text-xs text-sl-primary focus:border-sl-accent focus:outline-none"
+                >
+                  <option value="ALL">{t('allPlayTypes')}</option>
+                  {distinctPlayTypes.map((pt) => (
+                    <option key={pt} value={pt}>
+                      {playTypeLabel(pt, locale)}
+                    </option>
+                  ))}
+                  {hasUncategorizedPlays && (
+                    <option value={PLAY_TYPE_NONE_FILTER}>{t('playTypeNone')}</option>
+                  )}
+                </select>
+              )}
+
               {distinctTags.length > 0 && (
                 <select
                   value={tagFilter}
                   onChange={(e) => setTagFilter(e.target.value)}
                   aria-label="Nach Tag filtern"
-                  className="rounded-lg border border-sl-border bg-sl-surface px-3 py-1.5 text-xs text-sl-primary focus:border-sl-accent focus:outline-none"
+                  className="rounded-lg border border-sl-border bg-sl-surface px-2.5 py-1.5 text-xs text-sl-primary focus:border-sl-accent focus:outline-none"
                 >
-                  <option value="ALL">Alle Tags</option>
+                  <option value="ALL">{t('allTags')}</option>
                   {distinctTags.map((tg) => (
                     <option key={tg} value={tg}>
                       {tagLabel(tg)}
@@ -719,9 +839,39 @@ export function PlaybookManager({
                   ))}
                 </select>
               )}
+
+              {/* Gruppierung: Liste / Formation / Play-Type (#13) */}
+              <div
+                className="inline-flex items-center gap-1 rounded-lg border border-sl-border bg-sl-surface p-0.5"
+                role="group"
+                aria-label={t('groupByLabel')}
+              >
+                <Layers className="h-3.5 w-3.5 text-sl-muted ml-1.5 mr-0.5 shrink-0" />
+                {(
+                  [
+                    { key: 'none', label: t('groupByNone') },
+                    { key: 'formation', label: t('groupByFormation') },
+                    { key: 'playType', label: t('groupByPlayType') },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    aria-pressed={groupBy === opt.key}
+                    onClick={() => setGroupBy(opt.key)}
+                    className={`rounded-md px-2 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                      groupBy === opt.key
+                        ? 'bg-sl-elevated text-sl-heading'
+                        : 'text-sl-muted hover:text-sl-primary'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
-            {/* Play-Karten-Grid */}
+            {/* Play-Karten-Grid (flach oder gruppiert nach Formation / Play-Type) */}
             {loading ? (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {[1, 2].map((n) => (
@@ -737,67 +887,94 @@ export function PlaybookManager({
                 <p className="text-xs text-sl-muted">{t('noPlaysHint')}</p>
               </div>
             ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {filteredPlays.map((play) => (
-                  <article
-                    key={play.id}
-                    onClick={() => onOpenPlay(play)}
-                    className="group rounded-xl border border-sl-border bg-sl-surface hover:border-sl-border-strong transition-colors cursor-pointer overflow-hidden flex flex-col"
-                  >
-                    <div className="p-3.5 pb-2 flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <h3 className="text-sm font-semibold text-sl-heading truncate group-hover:text-sl-accent transition-colors">
-                          {play.name}
+              <div className="space-y-5">
+                {playGroups.map((group) => (
+                  <section key={group.key} className="space-y-2.5">
+                    {groupBy !== 'none' && (
+                      <div className="flex items-center justify-between border-b border-sl-border pb-1.5">
+                        <h3 className="text-xs font-semibold uppercase tracking-wide text-sl-heading">
+                          {group.label}
                         </h3>
-                        <p className="text-xs text-sl-muted truncate mt-0.5">
-                          {play.formationName} · {play.side === 'offense' ? 'Offense' : 'Defense'} ·{' '}
-                          Hash: {play.ballHash}
-                          {play.tags.length > 0
-                            ? ` · ${play.tags.map(tagLabel).join(', ')}`
-                            : ''}
-                        </p>
+                        <span className="font-mono text-[11px] tabular-nums text-sl-muted">
+                          {group.plays.length} {group.plays.length === 1 ? 'Play' : 'Plays'}
+                        </span>
                       </div>
-
-                      {!readOnly && (
-                        <div className="flex items-center gap-1 shrink-0">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void onMirrorPlay(play.id);
-                            }}
-                            title={t('mirrorCopy')}
-                            className="p-1.5 rounded text-sl-muted hover:text-sl-primary hover:bg-sl-elevated transition-colors"
-                          >
-                            <Copy className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void onDeletePlay(play.id);
-                            }}
-                            title={t('deletePlay')}
-                            className="p-1.5 rounded text-sl-muted hover:text-sl-danger-text hover:bg-sl-elevated transition-colors"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="px-3 pb-3">
-                      <div className="rounded-lg border border-sl-border overflow-hidden">
-                        <FieldSvg diagram={play.diagram} compact />
-                      </div>
-                    </div>
-
-                    {play.notes && (
-                      <p className="px-3.5 pb-3 text-xs text-sl-muted line-clamp-2">
-                        {play.notes}
-                      </p>
                     )}
-                  </article>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      {group.plays.map((play) => {
+                        const typeLabelText = playTypeLabel(play.playType, locale);
+                        return (
+                          <article
+                            key={play.id}
+                            onClick={() => onOpenPlay(play)}
+                            className="group rounded-xl border border-sl-border bg-sl-surface hover:border-sl-border-strong transition-colors cursor-pointer overflow-hidden flex flex-col"
+                          >
+                            <div className="p-3.5 pb-2 flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <h3 className="text-sm font-semibold text-sl-heading truncate group-hover:text-sl-accent transition-colors">
+                                    {play.name}
+                                  </h3>
+                                  {typeLabelText && (
+                                    <span className="rounded border border-sl-border bg-sl-canvas px-1.5 py-0.5 text-[10px] font-medium text-sl-primary whitespace-nowrap shrink-0">
+                                      {typeLabelText}
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-xs text-sl-muted truncate mt-0.5">
+                                  {play.formationName} · {play.side === 'offense' ? 'Offense' : 'Defense'} ·{' '}
+                                  Hash: {play.ballHash}
+                                  {play.tags.length > 0
+                                    ? ` · ${play.tags.map(tagLabel).join(', ')}`
+                                    : ''}
+                                </p>
+                              </div>
+
+                              {!readOnly && (
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      void onMirrorPlay(play.id);
+                                    }}
+                                    title={t('mirrorCopy')}
+                                    className="p-1.5 rounded text-sl-muted hover:text-sl-primary hover:bg-sl-elevated transition-colors"
+                                  >
+                                    <Copy className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      void onDeletePlay(play.id);
+                                    }}
+                                    title={t('deletePlay')}
+                                    className="p-1.5 rounded text-sl-muted hover:text-sl-danger-text hover:bg-sl-elevated transition-colors"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="px-3 pb-3">
+                              <div className="rounded-lg border border-sl-border overflow-hidden">
+                                <FieldSvg diagram={play.diagram} compact />
+                              </div>
+                            </div>
+
+                            {play.notes && (
+                              <p className="px-3.5 pb-3 text-xs text-sl-muted line-clamp-2">
+                                {play.notes}
+                              </p>
+                            )}
+                          </article>
+                        );
+                      })}
+                    </div>
+                  </section>
                 ))}
               </div>
             )}

@@ -1,5 +1,6 @@
 import React from 'react';
 import { FORMATS } from '../domain/formations.ts';
+import { playTypeLabel } from '../domain/playTypes.ts';
 import { tagLabel } from '../domain/tags.ts';
 import type { PlayRecord, PlaybookRecord } from '../domain/types.ts';
 import { FieldSvg } from './FieldSvg.tsx';
@@ -42,7 +43,9 @@ export function PrintPlaybookView({
                 <h1 className="text-xl font-bold text-black">{play.name}</h1>
                 <p className="text-xs text-black">
                   {teamName} · Saison {season} · {playbook?.name ?? 'Playbook'} · {formatDef.labelDe} ·{' '}
-                  {play.formationName} · Hash: {play.ballHash}
+                  {play.formationName}
+                  {playTypeLabel(play.playType) ? ` · ${playTypeLabel(play.playType)}` : ''} · Hash:{' '}
+                  {play.ballHash}
                   {play.diagram.fieldZone && play.diagram.fieldZone !== 'open'
                     ? ` · ${play.diagram.fieldZone === 'goalline' ? 'Goalline' : 'Redzone'} (${play.diagram.yardLine ?? (play.diagram.fieldZone === 'goalline' ? 3 : 15)} yd)`
                     : ''}

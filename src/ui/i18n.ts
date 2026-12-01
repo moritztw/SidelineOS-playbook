@@ -99,6 +99,16 @@ export type PlaybookTextKey =
   | 'createFromFormation'
   | 'cancel'
   | 'create'
+  | 'playTypeLabel'
+  | 'playTypeNone'
+  | 'playTypeCustom'
+  | 'allPlayTypes'
+  | 'allFormations'
+  | 'allTags'
+  | 'groupByLabel'
+  | 'groupByNone'
+  | 'groupByFormation'
+  | 'groupByPlayType'
   | 'confirmDelete'
   | 'playersUnitCount';
 
@@ -202,6 +212,16 @@ export const PLAYBOOK_WOERTERBUCH: Record<UnterstuetzteSprache, Record<PlaybookT
     createFromFormation: 'Play aus Formation',
     cancel: 'Abbrechen',
     create: 'Erstellen',
+    playTypeLabel: 'Play-Type',
+    playTypeNone: 'Ohne Play-Type',
+    playTypeCustom: 'Eigener Typ…',
+    allPlayTypes: 'Alle Play-Types',
+    allFormations: 'Alle Formationen',
+    allTags: 'Alle Tags',
+    groupByLabel: 'Gruppierung',
+    groupByNone: 'Liste',
+    groupByFormation: 'Formation',
+    groupByPlayType: 'Play-Type',
     confirmDelete: 'Wirklich löschen?',
     playersUnitCount: 'Spieler',
   },
@@ -304,6 +324,16 @@ export const PLAYBOOK_WOERTERBUCH: Record<UnterstuetzteSprache, Record<PlaybookT
     createFromFormation: 'New Play from Formation',
     cancel: 'Cancel',
     create: 'Create',
+    playTypeLabel: 'Play Type',
+    playTypeNone: 'Uncategorized',
+    playTypeCustom: 'Custom type…',
+    allPlayTypes: 'All Play Types',
+    allFormations: 'All Formations',
+    allTags: 'All Tags',
+    groupByLabel: 'Group by',
+    groupByNone: 'List',
+    groupByFormation: 'Formation',
+    groupByPlayType: 'Play Type',
     confirmDelete: 'Delete permanently?',
     playersUnitCount: 'Players',
   },

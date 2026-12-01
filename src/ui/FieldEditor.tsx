@@ -54,6 +54,11 @@ import {
   ROUTE_NAMES,
   ROUTES,
 } from '../domain/routes.ts';
+import {
+  getPlayTypeOptions,
+  normalizePlayType,
+  playTypeLabel,
+} from '../domain/playTypes.ts';
 import { parseTags } from '../domain/tags.ts';
 import {
   DEFAULT_ROUTE_STROKE_WIDTH,
@@ -74,6 +79,7 @@ import {
   type PlayDiagram,
   type PlayRecord,
   type PlaySide,
+  type PlayUnit,
   type PlayerTuple,
   type RouteKind,
 } from '../domain/types.ts';
@@ -84,12 +90,15 @@ type SidebarTab = 'tools' | 'assignments' | 'details';
 interface FieldEditorProps {
   play: PlayRecord;
   formations: FormationRecord[];
+  unit?: PlayUnit;
+  locale?: string;
   readOnly: boolean;
   t: (key: string) => string;
   onBack: () => void;
   onSave: (payload: {
     name: string;
     formationName: string;
+    playType: string;
     ballHash: BallHash;
     tags: string[];
     diagram: PlayDiagram;
@@ -111,6 +120,8 @@ interface FieldEditorProps {
 export function FieldEditor({
   play,
   formations,
+  unit,
+  locale,
   readOnly,
   t,
   onBack,
@@ -123,6 +134,8 @@ export function FieldEditor({
 }: FieldEditorProps) {
   const [name, setName] = useState(play.name);
   const [formationName, setFormationName] = useState(play.formationName);
+  const [playType, setPlayType] = useState(play.playType ?? '');
+  const [customPlayTypeInput, setCustomPlayTypeInput] = useState(false);
   const [tagsInput, setTagsInput] = useState(play.tags.join(', '));
   const [notes, setNotes] = useState(play.notes);
   const [diagram, setDiagram] = useState<PlayDiagram>(play.diagram);
@@ -153,6 +166,8 @@ export function FieldEditor({
   useEffect(() => {
     setName(play.name);
     setFormationName(play.formationName);
+    setPlayType(play.playType ?? '');
+    setCustomPlayTypeInput(false);
     setTagsInput(play.tags.join(', '));
     setNotes(play.notes);
     setDiagram(play.diagram);
@@ -813,6 +828,7 @@ export function FieldEditor({
       await onSave({
         name: name.trim() || play.name,
         formationName: formationName.trim() || play.formationName,
+        playType: normalizePlayType(playType),
         ballHash: diagram.ballHash,
         tags: parseTags(tagsInput),
         diagram,
@@ -851,6 +867,7 @@ export function FieldEditor({
     ...play,
     name,
     formationName,
+    playType: normalizePlayType(playType) || undefined,
     ballHash: diagram.ballHash,
     tags: parseTags(tagsInput),
     diagram,
@@ -933,6 +950,14 @@ export function FieldEditor({
               <span>{isOffense ? t('offense') : t('defense')}</span>
               <span aria-hidden="true">·</span>
               <span>{formationName}</span>
+              {normalizePlayType(playType) && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-sl-primary font-medium">
+                    {playTypeLabel(playType, locale)}
+                  </span>
+                </>
+              )}
               {readOnly && (
                 <>
                   <span aria-hidden="true">·</span>
@@ -1966,6 +1991,73 @@ export function FieldEditor({
                     }}
                     className="w-full rounded-lg border border-sl-border bg-sl-canvas px-3 py-1.5 text-xs text-sl-primary focus:border-sl-accent focus:outline-none disabled:opacity-70"
                   />
+                </div>
+
+                {/* Issue #13: Play-Type-Kategorisierung */}
+                <div>
+                  <label className="block text-xs font-medium text-sl-muted mb-1">
+                    {t('playTypeLabel')}
+                  </label>
+                  {(() => {
+                    const presets = getPlayTypeOptions(diagram.primarySide, unit);
+                    const normalizedCurrent = normalizePlayType(playType);
+                    const isCustomExisting =
+                      normalizedCurrent !== '' &&
+                      !presets.some((p) => p.value === normalizedCurrent);
+
+                    if (customPlayTypeInput && !readOnly) {
+                      return (
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            maxLength={40}
+                            value={playType}
+                            onChange={(e) => {
+                              setPlayType(e.target.value);
+                              markDirty();
+                            }}
+                            placeholder="z. B. Goal-Line Run"
+                            className="w-full rounded-lg border border-sl-border bg-sl-canvas px-3 py-1.5 text-xs text-sl-primary focus:border-sl-accent focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setCustomPlayTypeInput(false)}
+                            className="rounded-lg border border-sl-border px-2 py-1.5 text-xs text-sl-muted hover:text-sl-primary"
+                            title={t('cancel')}
+                          >
+                            ×
+                          </button>
+                        </div>
+                      );
+                    }
+
+                    return (
+                      <select
+                        disabled={readOnly}
+                        value={normalizedCurrent}
+                        onChange={(e) => {
+                          if (e.target.value === '__CUSTOM__') {
+                            setCustomPlayTypeInput(true);
+                            return;
+                          }
+                          setPlayType(e.target.value);
+                          markDirty();
+                        }}
+                        className="w-full rounded-lg border border-sl-border bg-sl-canvas px-2.5 py-1.5 text-xs text-sl-primary focus:border-sl-accent focus:outline-none disabled:opacity-70"
+                      >
+                        <option value="">{t('playTypeNone')}</option>
+                        {presets.map((preset) => (
+                          <option key={preset.value} value={preset.value}>
+                            {locale === 'en' ? preset.labelEn : preset.labelDe}
+                          </option>
+                        ))}
+                        {isCustomExisting && (
+                          <option value={normalizedCurrent}>{normalizedCurrent}</option>
+                        )}
+                        {!readOnly && <option value="__CUSTOM__">{t('playTypeCustom')}</option>}
+                      </select>
+                    );
+                  })()}
                 </div>
 
                 <div>

@@ -25,6 +25,14 @@ import {
   serializePlayMarkdown,
 } from '../src/domain/playFile.ts';
 import {
+  filterPlays,
+  getPlayTypeOptions,
+  groupPlays,
+  normalizePlayType,
+  PLAY_TYPE_NONE_FILTER,
+  playTypeLabel,
+} from '../src/domain/playTypes.ts';
+import {
   clampRouteDepth,
   clampStrokeWidth,
   createDiagramRoute,
@@ -583,4 +591,89 @@ test('Redzone- & Goalline-Feldlayouts erweitern Viewport & Endzone sauber (Issue
   assert.equal(openSanitized?.fieldZone, undefined);
   assert.equal(openSanitized?.yardLine, undefined);
 });
+
+test('Play-Type-Presets, Filterung und Gruppierung nach Formation / Play-Type (Issue #13)', () => {
+  const offTypes = getPlayTypeOptions('offense', 'OFFENSE');
+  const defTypes = getPlayTypeOptions('defense', 'DEFENSE');
+  const stTypes = getPlayTypeOptions('offense', 'SPECIAL_TEAMS');
+  assert.ok(offTypes.some((p) => p.value === 'run'));
+  assert.ok(offTypes.some((p) => p.value === 'rpo'));
+  assert.ok(defTypes.some((p) => p.value === 'blitz'));
+  assert.ok(stTypes.some((p) => p.value === 'punt'));
+
+  assert.equal(playTypeLabel('run', 'de'), 'Run / Lauf');
+  assert.equal(playTypeLabel('run', 'en'), 'Run');
+  assert.equal(playTypeLabel('Goal-Line Special', 'de'), 'Goal-Line Special');
+  assert.equal(normalizePlayType('  rpo  '), 'rpo');
+
+  const { diagram } = buildInitialDiagram({
+    format: '11-man tackle',
+    primarySide: 'offense',
+    primaryPlayers: FORMATS['11-man tackle'].offense['Spread 2x2'],
+    ballHash: 'middle',
+  });
+  const base = {
+    playbookId: 'pb1',
+    teamId: 't1',
+    season: '2026',
+    side: 'offense',
+    ballHash: 'middle',
+    tags: [],
+    diagram,
+    notes: '',
+    assignments: [],
+    createdBy: 'u1',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+
+  const samplePlays = [
+    { ...base, id: 'p1', name: 'Inside Zone', formationName: 'Spread 2x2', playType: 'run' },
+    { ...base, id: 'p2', name: 'Mesh Rail', formationName: 'Shotgun Trips Right', playType: 'pass' },
+    { ...base, id: 'p3', name: 'Bubble Glance', formationName: 'Spread 2x2', playType: 'rpo' },
+    { ...base, id: 'p4', name: 'Draft Concept', formationName: 'Pistol', playType: '' },
+  ];
+
+  // Filter nach Play-Type und Uncategorized
+  assert.deepEqual(
+    filterPlays(samplePlays, { playType: 'run' }).map((p) => p.id),
+    ['p1']
+  );
+  assert.deepEqual(
+    filterPlays(samplePlays, { playType: PLAY_TYPE_NONE_FILTER }).map((p) => p.id),
+    ['p4']
+  );
+  // Suche findet auch lokalisierte Play-Type-Labels ("Lauf")
+  assert.deepEqual(
+    filterPlays(samplePlays, { search: 'lauf', locale: 'de' }).map((p) => p.id),
+    ['p1']
+  );
+
+  // Gruppierung nach Play-Type: "Ohne Play-Type" steht immer ganz am Ende
+  const byType = groupPlays(samplePlays, 'playType', {
+    uncategorizedLabel: 'Ohne Play-Type',
+    locale: 'de',
+  });
+  assert.deepEqual(
+    byType.map((g) => g.label),
+    ['Pass', 'RPO', 'Run / Lauf', 'Ohne Play-Type']
+  );
+
+  // Gruppierung nach Formation
+  const byFormation = groupPlays(samplePlays, 'formation', { locale: 'de' });
+  assert.deepEqual(
+    byFormation.map((g) => [g.label, g.plays.length]),
+    [
+      ['Pistol', 1],
+      ['Shotgun Trips Right', 1],
+      ['Spread 2x2', 2],
+    ]
+  );
+
+  // Roundtrip über .play.md behält playType bei
+  const md = serializePlayMarkdown(samplePlays[2]);
+  const parsed = parsePlayMarkdown(md);
+  assert.equal(parsed.playType, 'rpo');
+});
+
 
