@@ -13,10 +13,12 @@ import {
   FlipHorizontal2,
   FlipVertical2,
   Pencil,
+  Plus,
   Printer,
   RotateCcw,
   Save,
   Trash2,
+  X,
 } from 'lucide-react';
 import {
   extractFormationTuples,
@@ -33,17 +35,26 @@ import {
   swapSides,
 } from '../domain/mirror.ts';
 import {
+  clampRouteDepth,
   clampStrokeWidth,
   createDiagramRoute,
   DEFENSE_ACTION_KEYS,
+  depthToStepsHint,
   FOOTBALL_ACTIONS,
+  getDefaultRouteDepth,
+  getRouteOrigin,
   OFFENSE_BLOCK_ACTION_KEYS,
+  OFFENSE_MOTION_ACTION_KEYS,
+  ROUTE_DEPTH_PRESETS,
   ROUTE_NAMES,
+  ROUTES,
 } from '../domain/routes.ts';
 import { parseTags } from '../domain/tags.ts';
 import {
   DEFAULT_ROUTE_STROKE_WIDTH,
+  MAX_ROUTE_DEPTH_YARDS,
   MAX_ROUTE_STROKE_WIDTH,
+  MIN_ROUTE_DEPTH_YARDS,
   MIN_ROUTE_STROKE_WIDTH,
   type BallHash,
   type BlockDirection,
@@ -178,10 +189,14 @@ export function FieldEditor({
 
   // Sync Linienstärke & Block-Richtung beim Spielerwechsel für intuitive Rückmeldung
   useEffect(() => {
-    if (!selectedPlayer?.route) return;
-    setDrawingStrokeWidth(selectedPlayer.route.strokeWidth ?? DEFAULT_ROUTE_STROKE_WIDTH);
-    if (selectedPlayer.route.direction) {
-      setBlockDirection(selectedPlayer.route.direction);
+    const activeStroke =
+      selectedPlayer?.route?.strokeWidth ??
+      selectedPlayer?.preSnapMotion?.strokeWidth ??
+      DEFAULT_ROUTE_STROKE_WIDTH;
+    setDrawingStrokeWidth(activeStroke);
+    const activeDir = selectedPlayer?.route?.direction ?? selectedPlayer?.preSnapMotion?.direction;
+    if (activeDir) {
+      setBlockDirection(activeDir);
     }
   }, [selectedPlayer?.id]);
 
@@ -207,16 +222,125 @@ export function FieldEditor({
     markDirty();
   };
 
-  const handleApplyRouteTemplate = (templateName: string, overrideDir?: BlockDirection) => {
-    if (!selectedPlayer || readOnly) return;
-    const effectiveDir = overrideDir ?? blockDirection;
-    const route = createDiagramRoute(templateName, selectedPlayer.x, selectedPlayer.side, {
-      direction: effectiveDir,
-      strokeWidth: drawingStrokeWidth,
-    });
+  // Issue #3: Ausrichtung / Blickwinkel für Gegner-Dummies setzen oder deaktivieren
+  const handleSetPlayerRotation = (playerId: string, rotation: number | undefined) => {
+    if (readOnly) return;
     setDiagram((prev) => ({
       ...prev,
-      players: prev.players.map((p) => (p.id === selectedPlayer.id ? { ...p, route } : p)),
+      players: prev.players.map((p) => {
+        if (p.id !== playerId) return p;
+        if (rotation === undefined) {
+          const { rotation: _removed, ...rest } = p;
+          return rest;
+        }
+        const clamped = Math.max(-180, Math.min(180, Math.round(rotation)));
+        return { ...p, rotation: clamped };
+      }),
+    }));
+    markDirty();
+  };
+
+  // Issue #3: Einzelnen Gegner-Dummy direkt auf dem Spielfeld hinzufügen
+  const handleAddOpposingDummy = () => {
+    if (readOnly) return;
+    const existingOpp = diagram.players.filter((p) => p.side === opposingSide);
+    const nextIdx = existingOpp.length + 1;
+    const ballShift = hashShiftYards(formatDef, diagram.ballHash);
+    // Versetzt platzieren, damit mehrere Dummies nicht exakt übereinander liegen
+    const spreadOffset = ((existingOpp.length % 5) - 2) * 3;
+    const clampedX = Math.max(
+      -(formatDef.width / 2 - 2),
+      Math.min(formatDef.width / 2 - 2, Math.round((ballShift + spreadOffset) * 2) / 2)
+    );
+    const defaultY = opposingSide === 'defense' ? -2 : 2;
+    const defaultLabel = opposingSide === 'defense' ? 'DL' : 'WR';
+    const newId = `${opposingSide[0]}-dummy-${Date.now().toString(36)}-${nextIdx}`;
+
+    const newDummy: DiagramPlayer = {
+      id: newId,
+      label: defaultLabel,
+      assignmentKey: `${defaultLabel} ${nextIdx}`,
+      side: opposingSide,
+      x: clampedX,
+      y: defaultY,
+      rotation: 0,
+    };
+
+    setDiagram((prev) => ({
+      ...prev,
+      players: [...prev.players, newDummy],
+    }));
+    setSelectedPlayerId(newId);
+    setDrawingMode(false);
+    setDraftWaypoints([]);
+    setSidebarTab('tools');
+    markDirty();
+  };
+
+  // Issue #3: Ausgewählten Gegner-Dummy entfernen
+  const handleRemoveOpposingDummy = (playerId: string) => {
+    if (readOnly) return;
+    setDiagram((prev) => {
+      const remaining = prev.players.filter((p) => p.id !== playerId);
+      const stillHasOpposing = remaining.some((p) => p.side === opposingSide);
+      return {
+        ...prev,
+        ...(stillHasOpposing ? {} : { opposingFormation: undefined }),
+        players: remaining,
+      };
+    });
+    const fallbackPrimary = diagram.players.find((p) => p.side === diagram.primarySide)?.id ?? null;
+    setSelectedPlayerId(fallbackPrimary);
+    markDirty();
+  };
+
+  // Issues #6, #7, #8, #15: Vorlage anwenden — Pre-Snap Motion & Post-Snap Route sauber verketten
+  const handleApplyRouteTemplate = (
+    templateName: string,
+    overrideOptions?: { direction?: BlockDirection; depthYards?: number }
+  ) => {
+    if (!selectedPlayer || readOnly || selectedPlayer.side !== diagram.primarySide) return;
+    const effectiveDir = overrideOptions?.direction ?? blockDirection;
+    const isMotionTemplate = FOOTBALL_ACTIONS[templateName]?.kind === 'motion';
+
+    setDiagram((prev) => ({
+      ...prev,
+      players: prev.players.map((p) => {
+        if (p.id !== selectedPlayer.id) return p;
+
+        if (isMotionTemplate) {
+          // Issue #6: Pre-Snap Motion separat ablegen, bestehende Post-Snap Route erhalten
+          const motion = createDiagramRoute(templateName, p.x, p.side, {
+            direction: effectiveDir,
+            strokeWidth: drawingStrokeWidth,
+          });
+          // Falls bisher eine Legacy-Motion in `route` lag, entfernen damit nichts doppelt liegt
+          const keptRoute = p.route && p.route.kind !== 'motion' ? p.route : undefined;
+          const { route: _old, ...base } = p;
+          return {
+            ...base,
+            preSnapMotion: motion,
+            ...(keptRoute ? { route: keptRoute } : {}),
+          };
+        }
+
+        // Legacy-Motion aus `route` automatisch in `preSnapMotion` hochstufen
+        const effectiveMotion =
+          p.preSnapMotion ?? (p.route?.kind === 'motion' ? p.route : undefined);
+        const [originX] = getRouteOrigin({ x: p.x, y: p.y, preSnapMotion: effectiveMotion });
+
+        const route = createDiagramRoute(templateName, originX, p.side, {
+          direction: effectiveDir,
+          strokeWidth: drawingStrokeWidth,
+          depthYards: overrideOptions?.depthYards,
+        });
+
+        return {
+          ...p,
+          ...(effectiveMotion ? { preSnapMotion: effectiveMotion } : {}),
+          route,
+        };
+      }),
     }));
     setDrawingMode(false);
     setDraftWaypoints([]);
@@ -225,13 +349,25 @@ export function FieldEditor({
 
   const handleChangeBlockDirection = (nextDir: BlockDirection) => {
     setBlockDirection(nextDir);
-    if (
-      !readOnly &&
-      selectedPlayer?.route?.name &&
-      FOOTBALL_ACTIONS[selectedPlayer.route.name]?.directional
+    if (readOnly || !selectedPlayer || selectedPlayer.side !== diagram.primarySide) return;
+    if (selectedPlayer.route?.name && FOOTBALL_ACTIONS[selectedPlayer.route.name]?.directional) {
+      handleApplyRouteTemplate(selectedPlayer.route.name, { direction: nextDir });
+    } else if (
+      selectedPlayer.preSnapMotion?.name &&
+      FOOTBALL_ACTIONS[selectedPlayer.preSnapMotion.name]?.directional
     ) {
-      handleApplyRouteTemplate(selectedPlayer.route.name, nextDir);
+      handleApplyRouteTemplate(selectedPlayer.preSnapMotion.name, { direction: nextDir });
     }
+  };
+
+  // Issue #7: Tiefe (Yards / Steps) einer aktiven Standard-Passroute live anpassen
+  const handleChangeRouteDepth = (nextDepth: number) => {
+    if (readOnly || !selectedPlayer || selectedPlayer.side !== diagram.primarySide) return;
+    const routeName = selectedPlayer.route?.name;
+    if (!routeName || !ROUTES[routeName]) return;
+    const clamped = clampRouteDepth(nextDepth);
+    if (clamped === undefined) return;
+    handleApplyRouteTemplate(routeName, { depthYards: clamped });
   };
 
   const handleChangeStrokeWidth = (nextWidth: number) => {
@@ -240,23 +376,59 @@ export function FieldEditor({
       Math.min(MAX_ROUTE_STROKE_WIDTH, Math.round(nextWidth * 10) / 10)
     );
     setDrawingStrokeWidth(rounded);
-    if (!readOnly && selectedPlayer?.route) {
+    if (!readOnly && selectedPlayer && (selectedPlayer.route || selectedPlayer.preSnapMotion)) {
       const normalized = clampStrokeWidth(rounded);
       setDiagram((prev) => ({
         ...prev,
         players: prev.players.map((p) => {
-          if (p.id !== selectedPlayer.id || !p.route) return p;
-          const nextRoute = { ...p.route };
-          if (normalized === undefined) {
-            delete nextRoute.strokeWidth;
-          } else {
-            nextRoute.strokeWidth = normalized;
-          }
-          return { ...p, route: nextRoute };
+          if (p.id !== selectedPlayer.id) return p;
+          const patchStroke = (r: DiagramPlayer['route']) => {
+            if (!r) return undefined;
+            const next = { ...r };
+            if (normalized === undefined) {
+              delete next.strokeWidth;
+            } else {
+              next.strokeWidth = normalized;
+            }
+            return next;
+          };
+          return {
+            ...p,
+            ...(p.route ? { route: patchStroke(p.route) } : {}),
+            ...(p.preSnapMotion && !p.route ? { preSnapMotion: patchStroke(p.preSnapMotion) } : {}),
+          };
         }),
       }));
       markDirty();
     }
+  };
+
+  // Issue #6: Pre-Snap Motion unabhängig von Post-Snap Route entfernen
+  const handleClearMotionOnly = () => {
+    if (!selectedPlayer || readOnly) return;
+    setDiagram((prev) => ({
+      ...prev,
+      players: prev.players.map((p) => {
+        if (p.id !== selectedPlayer.id) return p;
+        const { preSnapMotion: _removed, ...rest } = p;
+        return rest;
+      }),
+    }));
+    markDirty();
+  };
+
+  // Issue #6: Post-Snap Route/Block unabhängig von Pre-Snap Motion entfernen
+  const handleClearPostSnapOnly = () => {
+    if (!selectedPlayer || readOnly) return;
+    setDiagram((prev) => ({
+      ...prev,
+      players: prev.players.map((p) => {
+        if (p.id !== selectedPlayer.id) return p;
+        const { route: _removed, ...rest } = p;
+        return rest;
+      }),
+    }));
+    markDirty();
   };
 
   const handleClearRoute = () => {
@@ -265,7 +437,7 @@ export function FieldEditor({
       ...prev,
       players: prev.players.map((p) => {
         if (p.id !== selectedPlayer.id) return p;
-        const { route: _removed, ...rest } = p;
+        const { route: _removedRoute, preSnapMotion: _removedMotion, ...rest } = p;
         return rest;
       }),
     }));
@@ -285,40 +457,80 @@ export function FieldEditor({
       setDraftWaypoints([]);
       return;
     }
-    const relPoints: [number, number][] = [
-      [0, 0],
-      ...draftWaypoints.map(([wx, wy]): [number, number] => [
-        Math.round((wx - selectedPlayer.x) * 10) / 10,
-        Math.round((wy - selectedPlayer.y) * 10) / 10,
-      ]),
-    ];
     const sw = clampStrokeWidth(drawingStrokeWidth);
-    const customLabel =
-      drawingRouteKind === 'zone'
-        ? 'Zone'
-        : drawingRouteKind === 'motion'
-          ? 'Motion'
+
+    if (drawingRouteKind === 'motion') {
+      // Issue #6: Frei gezeichnete Motion in `preSnapMotion` speichern, Post-Snap Route behalten
+      const motionPoints: [number, number][] = [
+        [0, 0],
+        ...draftWaypoints.map(([wx, wy]): [number, number] => [
+          Math.round((wx - selectedPlayer.x) * 10) / 10,
+          Math.round((wy - selectedPlayer.y) * 10) / 10,
+        ]),
+      ];
+      setDiagram((prev) => ({
+        ...prev,
+        players: prev.players.map((p) => {
+          if (p.id !== selectedPlayer.id) return p;
+          const keptRoute = p.route && p.route.kind !== 'motion' ? p.route : undefined;
+          const { route: _old, ...base } = p;
+          return {
+            ...base,
+            preSnapMotion: {
+              kind: 'motion',
+              name: 'Motion',
+              points: motionPoints,
+              ...(sw !== undefined ? { strokeWidth: sw } : {}),
+            },
+            ...(keptRoute ? { route: keptRoute } : {}),
+          };
+        }),
+      }));
+    } else {
+      // Post-Snap Route/Block/Zone startet bei vorhandener Pre-Snap Motion exakt am Snap-Punkt
+      const effectiveMotion =
+        selectedPlayer.preSnapMotion ??
+        (selectedPlayer.route?.kind === 'motion' ? selectedPlayer.route : undefined);
+      const [originX, originY] = getRouteOrigin({
+        x: selectedPlayer.x,
+        y: selectedPlayer.y,
+        preSnapMotion: effectiveMotion,
+      });
+
+      const relPoints: [number, number][] = [
+        [0, 0],
+        ...draftWaypoints.map(([wx, wy]): [number, number] => [
+          Math.round((wx - originX) * 10) / 10,
+          Math.round((wy - originY) * 10) / 10,
+        ]),
+      ];
+      const customLabel =
+        drawingRouteKind === 'zone'
+          ? 'Zone'
           : drawingRouteKind === 'block'
             ? 'Block'
             : 'Custom';
 
-    setDiagram((prev) => ({
-      ...prev,
-      players: prev.players.map((p) =>
-        p.id === selectedPlayer.id
-          ? {
-              ...p,
-              route: {
-                kind: drawingRouteKind,
-                name: customLabel,
-                points: relPoints,
-                ...(drawingRouteKind === 'zone' ? { zoneRadius: 4.5 } : {}),
-                ...(sw !== undefined ? { strokeWidth: sw } : {}),
-              },
-            }
-          : p
-      ),
-    }));
+      setDiagram((prev) => ({
+        ...prev,
+        players: prev.players.map((p) =>
+          p.id === selectedPlayer.id
+            ? {
+                ...p,
+                ...(effectiveMotion ? { preSnapMotion: effectiveMotion } : {}),
+                route: {
+                  kind: drawingRouteKind,
+                  name: customLabel,
+                  points: relPoints,
+                  ...(drawingRouteKind === 'zone' ? { zoneRadius: 4.5 } : {}),
+                  ...(sw !== undefined ? { strokeWidth: sw } : {}),
+                },
+              }
+            : p
+        ),
+      }));
+    }
+
     setDrawingMode(false);
     setDraftWaypoints([]);
     markDirty();
@@ -697,7 +909,7 @@ export function FieldEditor({
               </div>
             )}
 
-            {/* Gegner-Formation einblenden */}
+            {/* Gegner-Formation einblenden & einzelne Dummies hinzufügen (Issue #3) */}
             <div className="flex items-center gap-1.5">
               <label htmlFor="opp-formation-select" className="text-xs text-sl-muted whitespace-nowrap">
                 {t('opposingFormation')}:
@@ -716,6 +928,17 @@ export function FieldEditor({
                   </option>
                 ))}
               </select>
+              {!readOnly && (
+                <button
+                  type="button"
+                  onClick={handleAddOpposingDummy}
+                  title="Einzelnen Gegner-Dummy auf das Feld setzen"
+                  className="inline-flex items-center gap-0.5 rounded-md border border-sl-border bg-sl-canvas px-2 py-1 text-xs font-medium text-sl-primary hover:bg-sl-elevated transition-colors whitespace-nowrap"
+                >
+                  <Plus className="h-3 w-3" />
+                  Dummy
+                </button>
+              )}
             </div>
           </div>
 
@@ -752,8 +975,12 @@ export function FieldEditor({
                     {drawingMode
                       ? drawingRouteKind === 'zone'
                         ? 'Klicke Zielpunkt für Zone auf das Spielfeld, dann „Zeichnen beenden“.'
-                        : 'Klicke Wegpunkte auf das Spielfeld, dann „Zeichnen beenden“.'
-                      : 'Spieler ziehen · Freie Spielfläche vertikal ziehen verschiebt LOS.'}
+                        : drawingRouteKind === 'motion'
+                          ? 'Klicke Pre-Snap-Bewegungspunkte (verkettbar mit Route/Block), dann „Zeichnen beenden“.'
+                          : selectedPlayer?.preSnapMotion
+                            ? 'Klicke Wegpunkte ab Motion-Endpunkt, dann „Zeichnen beenden“.'
+                            : 'Klicke Wegpunkte auf das Spielfeld, dann „Zeichnen beenden“.'
+                      : 'Spieler & Gegner-Dummies ziehen · Freie Fläche vertikal ziehen verschiebt LOS.'}
                   </span>
                 </div>
                 {selectedPlayer && (
@@ -812,12 +1039,14 @@ export function FieldEditor({
 
           {/* Scrollbarer Sidebar-Inhalt */}
           <div className="p-3.5 space-y-3.5 overflow-y-auto flex-1">
-            {/* TAB 1: WERKZEUGE (#5, #8, #9, #15) */}
+            {/* TAB 1: WERKZEUGE (#3, #5, #6, #7, #8, #9, #15) */}
             {sidebarTab === 'tools' && !readOnly && (
               <>
                 <div className="flex items-center justify-between gap-2">
                   <h3 className="text-xs font-semibold uppercase tracking-wide text-sl-muted">
-                    {t('routeTools')} · {isOffense ? t('offense') : t('defense')}
+                    {selectedPlayer && selectedPlayer.side !== diagram.primarySide
+                      ? t('dummyPanelTitle')
+                      : `${t('routeTools')} · ${isOffense ? t('offense') : t('defense')}`}
                   </h3>
                   {selectedPlayer && (
                     <div className="flex items-center gap-1.5">
@@ -834,6 +1063,49 @@ export function FieldEditor({
 
                 {selectedPlayer && selectedPlayer.side === diagram.primarySide ? (
                   <>
+                    {/* Aktive Verkettungs-Übersicht für Motion + Route/Block (#6) */}
+                    {(selectedPlayer.preSnapMotion || selectedPlayer.route) && (
+                      <div className="rounded-lg border border-sl-border bg-sl-canvas px-2.5 py-2 space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          {selectedPlayer.preSnapMotion && (
+                            <span className="inline-flex items-center gap-1 rounded border border-sl-border-strong bg-sl-surface px-1.5 py-0.5 font-medium text-sl-primary">
+                              Motion: {selectedPlayer.preSnapMotion.name ?? 'Custom'}
+                              <button
+                                type="button"
+                                onClick={handleClearMotionOnly}
+                                title={t('clearMotionOnly')}
+                                className="text-sl-muted hover:text-sl-danger-text"
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                            </span>
+                          )}
+                          {selectedPlayer.preSnapMotion && selectedPlayer.route && (
+                            <span className="text-sl-muted" aria-hidden="true">→</span>
+                          )}
+                          {selectedPlayer.route && (
+                            <span className="inline-flex items-center gap-1 rounded border border-sl-accent/60 bg-sl-elevated px-1.5 py-0.5 font-medium text-sl-heading">
+                              {selectedPlayer.route.name ?? selectedPlayer.route.kind}
+                              {selectedPlayer.route.depthYards !== undefined
+                                ? ` (${selectedPlayer.route.depthYards} yd)`
+                                : ''}
+                              <button
+                                type="button"
+                                onClick={handleClearPostSnapOnly}
+                                title={t('clearPostSnapOnly')}
+                                className="text-sl-muted hover:text-sl-danger-text"
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                            </span>
+                          )}
+                        </div>
+                        {selectedPlayer.preSnapMotion && (
+                          <p className="text-[10px] text-sl-muted">{t('chainedRouteHint')}</p>
+                        )}
+                      </div>
+                    )}
+
                     {/* Kontext-getrennte Zeichenmodi (#5 & #9) */}
                     <div className="space-y-2 border-b border-sl-border pb-3">
                       <div
@@ -891,7 +1163,7 @@ export function FieldEditor({
                         <button
                           type="button"
                           onClick={handleClearRoute}
-                          disabled={!selectedPlayer.route && !drawingMode}
+                          disabled={!selectedPlayer.route && !selectedPlayer.preSnapMotion && !drawingMode}
                           className="inline-flex items-center gap-1 rounded-lg border border-sl-border bg-sl-canvas px-2.5 py-1.5 text-xs text-sl-muted hover:text-sl-danger-text disabled:opacity-40"
                           title={t('clearRoute')}
                         >
@@ -934,26 +1206,139 @@ export function FieldEditor({
                       </div>
                     </div>
 
-                    {/* OFFENSE-KONTEXT: Standard-Passrouten + O-Line-Blocks mit Links/Rechts-Steuerung (#8, #9) */}
+                    {/* OFFENSE-KONTEXT: Standard-Passrouten (+ Tiefe #7), Pre-Snap Motion (#6) & O-Line-Blocks (#8, #9) */}
                     {isOffense ? (
                       <>
-                        <div>
-                          <p className="text-xs text-sl-muted mb-1.5">Standard-Passrouten</p>
-                          <div className="grid grid-cols-3 gap-1.5">
-                            {ROUTE_NAMES.map((rName) => {
-                              const active = selectedPlayer.route?.name === rName;
+                        <div className="space-y-2.5">
+                          <div>
+                            <p className="text-xs text-sl-muted mb-1.5">Standard-Passrouten</p>
+                            <div className="grid grid-cols-3 gap-1.5">
+                              {ROUTE_NAMES.map((rName) => {
+                                const active = selectedPlayer.route?.name === rName;
+                                return (
+                                  <button
+                                    key={rName}
+                                    type="button"
+                                    onClick={() => handleApplyRouteTemplate(rName)}
+                                    className={`rounded-md border px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                                      active
+                                        ? 'border-sl-accent bg-sl-elevated text-sl-heading'
+                                        : 'border-sl-border bg-sl-canvas text-sl-primary hover:bg-sl-elevated'
+                                    }`}
+                                  >
+                                    {rName}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+
+                          {/* Issue #7: Einstellbare Tiefe / Steps für aktive Standard-Passroute */}
+                          {(() => {
+                            const activePassName =
+                              selectedPlayer.route?.name && ROUTES[selectedPlayer.route.name]
+                                ? selectedPlayer.route.name
+                                : null;
+                            const defaultDepth = getDefaultRouteDepth(activePassName ?? undefined) ?? 8;
+                            const currentDepth = selectedPlayer.route?.depthYards ?? defaultDepth;
+                            const isCustomDepth =
+                              activePassName !== null && Math.abs(currentDepth - defaultDepth) >= 0.05;
+
+                            return (
+                              <div
+                                className={`rounded-lg border border-sl-border bg-sl-canvas p-2.5 space-y-2 ${
+                                  activePassName ? '' : 'opacity-55'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-2 text-[11px]">
+                                  <label htmlFor="route-depth-slider" className="text-sl-muted">
+                                    {t('routeDepthLabel')}
+                                  </label>
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="font-mono tabular-nums text-sl-heading">
+                                      {activePassName
+                                        ? `${currentDepth} yd · ${depthToStepsHint(currentDepth)}`
+                                        : 'Passroute wählen'}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      disabled={!isCustomDepth}
+                                      onClick={() => handleChangeRouteDepth(defaultDepth)}
+                                      className="inline-flex items-center gap-0.5 rounded border border-sl-border px-1.5 py-0.5 text-[10px] text-sl-muted hover:text-sl-primary disabled:opacity-40"
+                                      title="Auf Standard-Tiefe der Route zurücksetzen"
+                                    >
+                                      <RotateCcw className="h-2.5 w-2.5" />
+                                      {t('routeDepthReset')}
+                                    </button>
+                                  </div>
+                                </div>
+
+                                <input
+                                  id="route-depth-slider"
+                                  type="range"
+                                  disabled={!activePassName}
+                                  min={MIN_ROUTE_DEPTH_YARDS}
+                                  max={Math.min(20, MAX_ROUTE_DEPTH_YARDS)}
+                                  step={1}
+                                  value={Math.min(20, currentDepth)}
+                                  onChange={(e) =>
+                                    handleChangeRouteDepth(Number.parseFloat(e.target.value))
+                                  }
+                                  className="w-full accent-sl-accent h-1.5 cursor-pointer disabled:cursor-not-allowed"
+                                />
+
+                                <div className="grid grid-cols-6 gap-1">
+                                  {ROUTE_DEPTH_PRESETS.map((yd) => (
+                                    <button
+                                      key={yd}
+                                      type="button"
+                                      disabled={!activePassName}
+                                      onClick={() => handleChangeRouteDepth(yd)}
+                                      className={`rounded border py-0.5 font-mono text-[10px] tabular-nums transition-colors ${
+                                        activePassName && Math.abs(currentDepth - yd) < 0.05
+                                          ? 'border-sl-accent bg-sl-elevated text-sl-heading font-semibold'
+                                          : 'border-sl-border bg-sl-surface text-sl-muted hover:text-sl-primary'
+                                      } disabled:opacity-40`}
+                                    >
+                                      {yd}y
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            );
+                          })()}
+                        </div>
+
+                        {/* Issue #6: Pre-Snap Motion Presets (verkettbar mit Post-Snap Routen/Blocks) */}
+                        <div className="space-y-1.5 border-t border-sl-border pt-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="text-xs text-sl-muted">{t('preSnapMotionTitle')}</p>
+                            {selectedPlayer.preSnapMotion && (
+                              <button
+                                type="button"
+                                onClick={handleClearMotionOnly}
+                                className="text-[11px] text-sl-muted hover:text-sl-danger-text"
+                              >
+                                {t('clearMotionOnly')}
+                              </button>
+                            )}
+                          </div>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            {OFFENSE_MOTION_ACTION_KEYS.map((mKey) => {
+                              const tpl = FOOTBALL_ACTIONS[mKey];
+                              const active = selectedPlayer.preSnapMotion?.name === mKey;
                               return (
                                 <button
-                                  key={rName}
+                                  key={mKey}
                                   type="button"
-                                  onClick={() => handleApplyRouteTemplate(rName)}
+                                  onClick={() => handleApplyRouteTemplate(mKey)}
                                   className={`rounded-md border px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
                                     active
                                       ? 'border-sl-accent bg-sl-elevated text-sl-heading'
                                       : 'border-sl-border bg-sl-canvas text-sl-primary hover:bg-sl-elevated'
                                   }`}
                                 >
-                                  {rName}
+                                  {tpl.labelDe}
                                 </button>
                               );
                             })}
@@ -963,7 +1348,7 @@ export function FieldEditor({
                         <div className="space-y-2 border-t border-sl-border pt-3">
                           <div className="flex items-center justify-between gap-2">
                             <p className="text-xs text-sl-muted">Offense-Blocks</p>
-                            {/* Block-Richtungssteuerung Links/Rechts für Reach & Pull (#8) */}
+                            {/* Richtungssteuerung Links/Rechts für Reach, Pull & Motion (#8) */}
                             <div className="inline-flex rounded-md bg-sl-canvas p-0.5 border border-sl-border">
                               {(['auto', 'left', 'right'] as const).map((dir) => (
                                 <button
@@ -1035,9 +1420,135 @@ export function FieldEditor({
                       </div>
                     )}
                   </>
+                ) : selectedPlayer && selectedPlayer.side !== diagram.primarySide ? (
+                  /* Issue #3: Dediziertes Panel für ausgewählten Gegner-Dummy */
+                  <div className="space-y-3">
+                    <p className="text-xs text-sl-muted">
+                      Gegner-Dummy direkt auf dem Feld ziehen, um Front, Shade oder Coverage-Look anzupassen.
+                    </p>
+
+                    {/* Schnell-Labels für gängige Gegner-Positionen */}
+                    <div>
+                      <p className="text-[11px] text-sl-muted mb-1.5">Schnell-Position</p>
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {(opposingSide === 'defense'
+                          ? ['NT', '3T', 'DE', 'DT', 'LB', 'NB', 'CB', 'S']
+                          : ['QB', 'RB', 'WR', 'TE', 'LT', 'C', 'RG', 'RT']
+                        ).map((presetLbl) => (
+                          <button
+                            key={presetLbl}
+                            type="button"
+                            onClick={() => handleRenamePlayerLabel(selectedPlayer.id, presetLbl)}
+                            className={`rounded-md border px-2 py-1 font-mono text-xs font-medium transition-colors ${
+                              selectedPlayer.label === presetLbl
+                                ? 'border-sl-accent bg-sl-elevated text-sl-heading'
+                                : 'border-sl-border bg-sl-canvas text-sl-primary hover:bg-sl-elevated'
+                            }`}
+                          >
+                            {presetLbl}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Ausrichtung / Blickwinkel (Rotation) */}
+                    <div className="rounded-lg border border-sl-border bg-sl-canvas p-2.5 space-y-2">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <label htmlFor="dummy-rotation-slider" className="text-sl-muted">
+                          {t('dummyRotationLabel')}
+                        </label>
+                        <span className="font-mono tabular-nums text-sl-heading">
+                          {typeof selectedPlayer.rotation === 'number'
+                            ? `${selectedPlayer.rotation > 0 ? '+' : ''}${selectedPlayer.rotation}°`
+                            : t('dummyRotationOff')}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-4 gap-1">
+                        {[
+                          { label: t('dummyRotationOff'), value: undefined },
+                          { label: '-45°', value: -45 },
+                          { label: '0°', value: 0 },
+                          { label: '+45°', value: 45 },
+                        ].map((preset) => {
+                          const active =
+                            preset.value === undefined
+                              ? selectedPlayer.rotation === undefined
+                              : selectedPlayer.rotation === preset.value;
+                          return (
+                            <button
+                              key={preset.label}
+                              type="button"
+                              onClick={() =>
+                                handleSetPlayerRotation(selectedPlayer.id, preset.value)
+                              }
+                              className={`rounded border py-1 text-[11px] font-medium transition-colors ${
+                                active
+                                  ? 'border-sl-accent bg-sl-elevated text-sl-heading'
+                                  : 'border-sl-border bg-sl-surface text-sl-muted hover:text-sl-primary'
+                              }`}
+                            >
+                              {preset.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <input
+                        id="dummy-rotation-slider"
+                        type="range"
+                        min={-180}
+                        max={180}
+                        step={15}
+                        value={selectedPlayer.rotation ?? 0}
+                        onChange={(e) =>
+                          handleSetPlayerRotation(
+                            selectedPlayer.id,
+                            Number.parseInt(e.target.value, 10)
+                          )
+                        }
+                        className="w-full accent-sl-accent h-1.5 cursor-pointer"
+                      />
+                    </div>
+
+                    {/* Aktionen für Gegner-Dummies */}
+                    <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-sl-border">
+                      <button
+                        type="button"
+                        onClick={handleAddOpposingDummy}
+                        className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg border border-sl-border bg-sl-canvas px-2.5 py-1.5 text-xs font-medium text-sl-primary hover:bg-sl-elevated transition-colors"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        Dummy
+                      </button>
+
+                      {diagram.opposingFormation && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleToggleOpposingFormation(diagram.opposingFormation ?? '')
+                          }
+                          className="inline-flex items-center gap-1 rounded-lg border border-sl-border bg-sl-canvas px-2.5 py-1.5 text-xs text-sl-muted hover:text-sl-primary transition-colors"
+                          title={t('resetOpposingFormation')}
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveOpposingDummy(selectedPlayer.id)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-sl-border bg-sl-canvas px-2.5 py-1.5 text-xs text-sl-muted hover:text-sl-danger-text transition-colors"
+                        title={t('removeDummy')}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        {t('removeDummy')}
+                      </button>
+                    </div>
+                  </div>
                 ) : (
                   <p className="text-xs text-sl-muted">
-                    Wähle einen Spieler der eigenen Unit auf dem Feld aus, um Aktionen zuzuweisen.
+                    Wähle einen Spieler der eigenen Unit oder einen Gegner-Dummy auf dem Feld aus.
                   </p>
                 )}
               </>
@@ -1053,6 +1564,18 @@ export function FieldEditor({
                   {primaryPlayers.map((player) => {
                     const entry = assignments.find((a) => a.playerId === player.id);
                     const isSelected = player.id === selectedPlayerId;
+                    const routeLabelParts: string[] = [];
+                    if (player.preSnapMotion?.name) {
+                      routeLabelParts.push(player.preSnapMotion.name);
+                    }
+                    if (player.route?.name) {
+                      routeLabelParts.push(
+                        player.route.depthYards !== undefined
+                          ? `${player.route.name} (${player.route.depthYards} yd)`
+                          : player.route.name
+                      );
+                    }
+                    const autoSummary = routeLabelParts.join(' → ');
                     return (
                       <div
                         key={player.id}
@@ -1066,7 +1589,7 @@ export function FieldEditor({
                         </span>
                         {readOnly ? (
                           <span className="text-xs text-sl-primary flex-1">
-                            {entry?.text || player.route?.name || '—'}
+                            {entry?.text || autoSummary || '—'}
                           </span>
                         ) : (
                           <input
@@ -1075,7 +1598,7 @@ export function FieldEditor({
                             onChange={(e) =>
                               handleUpdateAssignment(player.id, player.assignmentKey, e.target.value)
                             }
-                            placeholder={player.route?.name ? `${player.route.name}…` : 'Aufgabe…'}
+                            placeholder={autoSummary ? `${autoSummary}…` : 'Aufgabe…'}
                             className="flex-1 min-w-0 rounded border border-transparent bg-transparent px-2 py-1 text-xs text-sl-primary hover:border-sl-border focus:border-sl-accent focus:bg-sl-canvas focus:outline-none"
                           />
                         )}

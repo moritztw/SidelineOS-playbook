@@ -80,10 +80,21 @@ export function PrintPlaybookView({
                 <tbody>
                   {primaryPlayers.map((player) => {
                     const entry = play.assignments.find((a) => a.playerId === player.id);
+                    const actionParts: string[] = [];
+                    if (player.preSnapMotion?.name) {
+                      actionParts.push(player.preSnapMotion.name);
+                    }
+                    if (player.route?.name) {
+                      actionParts.push(
+                        player.route.depthYards !== undefined
+                          ? `${player.route.name} (${player.route.depthYards} yd)`
+                          : player.route.name
+                      );
+                    }
                     return (
                       <tr key={player.id} className="border-b border-black/20">
                         <td className="py-1 pr-3 font-mono font-semibold">{player.assignmentKey}</td>
-                        <td className="py-1 pr-3">{player.route?.name ?? '—'}</td>
+                        <td className="py-1 pr-3">{actionParts.join(' → ') || '—'}</td>
                         <td className="py-1">{entry?.text || '—'}</td>
                       </tr>
                     );

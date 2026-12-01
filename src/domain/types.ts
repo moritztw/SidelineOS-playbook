@@ -16,6 +16,9 @@ export const DEFAULT_ROUTE_STROKE_WIDTH = 2.4;
 export const MIN_ROUTE_STROKE_WIDTH = 1.5;
 export const MAX_ROUTE_STROKE_WIDTH = 5.0;
 
+export const MIN_ROUTE_DEPTH_YARDS = 1;
+export const MAX_ROUTE_DEPTH_YARDS = 25;
+
 export const PLAY_FILE_SCHEMA = 'sidelineos-play/v1';
 
 export type PlayerTuple = [label: string, x: number, depth: number];
@@ -35,7 +38,7 @@ export interface FormatDefinition {
 }
 
 export interface DiagramRoute {
-  /** Relative Wegpunkte in Offense-Yards ab Spielerposition: [[0,0], [dx, dy], ...] */
+  /** Relative Wegpunkte in Offense-Yards ab Startpunkt: [[0,0], [dx, dy], ...] */
   points: [number, number][];
   kind: RouteKind;
   name?: string;
@@ -44,8 +47,10 @@ export interface DiagramRoute {
   zoneRadius?: number;
   /** Optionale individuelle Linienstärke in SVG-Einheiten (1.5 bis 5.0, Default 2.4) */
   strokeWidth?: number;
-  /** Optionale explizite Block-Richtung für Reach/Pull (Issue #8) */
+  /** Optionale explizite Block-/Motion-Richtung für Reach/Pull/Motion (Issue #8) */
   direction?: 'left' | 'right';
+  /** Optionale benutzerdefinierte Routen-Tiefe / Break-Tiefe in Yards (Issue #7) */
+  depthYards?: number;
 }
 
 export interface DiagramPlayer {
@@ -58,6 +63,11 @@ export interface DiagramPlayer {
   x: number;
   /** y in Yards von der Line of Scrimmage (+ = Offense-Backfield, - = Defense-Seite) */
   y: number;
+  /** Optionale Ausrichtung / Blickrichtung in Grad (-180 bis 180, 0 = Richtung LOS) (Issue #3) */
+  rotation?: number;
+  /** Optionale Pre-Snap Motion, verkettbar mit anschließender Post-Snap Route/Block (Issue #6) */
+  preSnapMotion?: DiagramRoute;
+  /** Post-Snap Route, Block, Zone oder (Legacy) alleinige Motion */
   route?: DiagramRoute;
 }
 

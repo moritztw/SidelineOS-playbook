@@ -4,7 +4,7 @@
  */
 
 import { isValidFormat } from './formations.ts';
-import { clampStrokeWidth } from './routes.ts';
+import { clampRouteDepth, clampStrokeWidth } from './routes.ts';
 import { parseTags } from './tags.ts';
 import {
   PLAYBOOK_BUNDLE_TYPE,
@@ -67,6 +67,8 @@ function sanitizeRoute(raw: unknown): DiagramRoute | undefined {
   const strokeWidth =
     typeof r.strokeWidth === 'number' ? clampStrokeWidth(r.strokeWidth) : undefined;
   const direction = r.direction === 'left' || r.direction === 'right' ? r.direction : undefined;
+  const depthYards =
+    typeof r.depthYards === 'number' ? clampRouteDepth(r.depthYards) : undefined;
 
   return {
     points,
@@ -76,6 +78,7 @@ function sanitizeRoute(raw: unknown): DiagramRoute | undefined {
     ...(zoneRadius !== undefined ? { zoneRadius } : {}),
     ...(strokeWidth !== undefined ? { strokeWidth } : {}),
     ...(direction ? { direction } : {}),
+    ...(depthYards !== undefined ? { depthYards } : {}),
   };
 }
 
@@ -105,6 +108,11 @@ export function sanitizeDiagram(raw: unknown, fallbackFormat: PlayFormatKey): Pl
     const label = cleanText(item.label, 8) || `P${i + 1}`;
     const id = cleanText(item.id, 32) || `${side[0]}-${i + 1}`;
     const assignmentKey = cleanText(item.assignmentKey, 32) || label;
+    const rotation = finiteNumber(item.rotation, -180, 180) ?? undefined;
+    const rawPreSnap = sanitizeRoute(item.preSnapMotion);
+    const preSnapMotion: DiagramRoute | undefined = rawPreSnap
+      ? { ...rawPreSnap, kind: 'motion' }
+      : undefined;
     const route = sanitizeRoute(item.route);
     players.push({
       id,
@@ -113,6 +121,8 @@ export function sanitizeDiagram(raw: unknown, fallbackFormat: PlayFormatKey): Pl
       side,
       x,
       y,
+      ...(rotation !== undefined ? { rotation } : {}),
+      ...(preSnapMotion ? { preSnapMotion } : {}),
       ...(route ? { route } : {}),
     });
   }

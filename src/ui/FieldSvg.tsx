@@ -5,6 +5,7 @@ import {
   hashShiftYards,
   MAX_VIEW_OFFSET_Y,
 } from '../domain/formations.ts';
+import { getRouteOrigin } from '../domain/routes.ts';
 import {
   DEFAULT_ROUTE_STROKE_WIDTH,
   type DiagramPlayer,
@@ -141,7 +142,8 @@ export function FieldSvg({
     if (!interactive) return;
     e.stopPropagation();
     onSelectPlayer?.(player.id);
-    if (readOnly || drawingMode || player.side !== diagram.primarySide) return;
+    // Issue #3: Sowohl eigene Spieler als auch Gegner-Dummies sind frei verschiebbar
+    if (readOnly || drawingMode) return;
     (e.currentTarget as Element).setPointerCapture(e.pointerId);
     setDraggingId(player.id);
   };
@@ -380,90 +382,153 @@ export function FieldSvg({
         <line x1={-3} y1={0} x2={3} y2={0} stroke="#ffffff" strokeWidth={1} />
       </g>
 
-      {/* Routen & Zonen aller Spieler */}
+      {/* Pre-Snap Motions, Routen & Zonen aller Spieler (Issues #5, #6, #15) */}
       {sortedPlayers.map((player) => {
-        if (!player.route || player.route.points.length < 2) return null;
+        const hasMotion = Boolean(player.preSnapMotion && player.preSnapMotion.points.length >= 2);
+        const hasRoute = Boolean(player.route && player.route.points.length >= 2);
+        if (!hasMotion && !hasRoute) return null;
+
         const isPrimary = player.side === diagram.primarySide;
         const isSelected = player.id === selectedPlayerId;
-        const routeColor =
-          player.route.kind === 'motion'
-            ? routeMotionColor
-            : player.side === 'offense'
-              ? isSelected && !printMode
-                ? 'var(--sl-accent)'
-                : offenseColor
-              : defenseColor;
+        const [originX, originY] = getRouteOrigin(player);
 
-        const screenPts = player.route.points.map(([dx, dy]) =>
-          toSvg(player.x + dx, player.y + dy)
-        );
-        const pathD = buildRoutePath(screenPts, player.route.curved);
-        const lastPt = screenPts[screenPts.length - 1];
-        const angle = endSegmentAngle(screenPts);
-        const baseStroke = player.route.strokeWidth ?? DEFAULT_ROUTE_STROKE_WIDTH;
-        const strokeW = compact
-          ? Math.max(1.6, baseStroke * 0.85)
-          : isSelected && !printMode
-            ? baseStroke + 0.6
-            : baseStroke;
+        // 1. Optionale Pre-Snap Motion (verkettbar mit Post-Snap Route, Issue #6)
+        const motionNode = (() => {
+          if (!hasMotion || !player.preSnapMotion) return null;
+          const m = player.preSnapMotion;
+          const motionScreenPts = m.points.map(([dx, dy]) => toSvg(player.x + dx, player.y + dy));
+          const motionPathD = buildRoutePath(motionScreenPts, m.curved);
+          const motionLastPt = motionScreenPts[motionScreenPts.length - 1];
+          const motionAngle = endSegmentAngle(motionScreenPts);
+          const baseMotionStroke = m.strokeWidth ?? DEFAULT_ROUTE_STROKE_WIDTH;
+          const motionStrokeW = compact
+            ? Math.max(1.5, baseMotionStroke * 0.85)
+            : isSelected && !printMode
+              ? baseMotionStroke + 0.5
+              : baseMotionStroke;
+          const motionColor = isSelected && !printMode ? 'var(--sl-accent)' : routeMotionColor;
+
+          return (
+            <g key={`motion-${player.id}`} opacity={isPrimary ? 1 : 0.45}>
+              <path
+                d={motionPathD}
+                fill="none"
+                stroke={motionColor}
+                strokeWidth={motionStrokeW}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeDasharray="7 5"
+              />
+              {hasRoute ? (
+                /* Snap-Punkt-Übergang: kleiner Kreis + Richtungspfeil in den Übergang */
+                <circle
+                  cx={motionLastPt[0]}
+                  cy={motionLastPt[1]}
+                  r={compact ? 3 : 4}
+                  fill={fieldSurface}
+                  stroke={motionColor}
+                  strokeWidth={2}
+                />
+              ) : (
+                <polygon
+                  points="0,0 -10,-4.5 -10,4.5"
+                  fill={motionColor}
+                  transform={`translate(${motionLastPt[0]}, ${motionLastPt[1]}) rotate(${(motionAngle * 180) / Math.PI}) scale(${Math.max(0.85, motionStrokeW / DEFAULT_ROUTE_STROKE_WIDTH)})`}
+                />
+              )}
+            </g>
+          );
+        })();
+
+        // 2. Post-Snap Route / Block / Zone (startet bei vorhandener Pre-Snap Motion am Snap-Punkt)
+        const routeNode = (() => {
+          if (!hasRoute || !player.route) return null;
+          const r = player.route;
+          const routeColor =
+            r.kind === 'motion'
+              ? routeMotionColor
+              : player.side === 'offense'
+                ? isSelected && !printMode
+                  ? 'var(--sl-accent)'
+                  : offenseColor
+                : defenseColor;
+
+          const screenPts = r.points.map(([dx, dy]) => toSvg(originX + dx, originY + dy));
+          const pathD = buildRoutePath(screenPts, r.curved);
+          const lastPt = screenPts[screenPts.length - 1];
+          const angle = endSegmentAngle(screenPts);
+          const baseStroke = r.strokeWidth ?? DEFAULT_ROUTE_STROKE_WIDTH;
+          const strokeW = compact
+            ? Math.max(1.6, baseStroke * 0.85)
+            : isSelected && !printMode
+              ? baseStroke + 0.6
+              : baseStroke;
+
+          return (
+            <g key={`route-${player.id}`} opacity={isPrimary ? 1 : 0.45}>
+              {r.kind === 'zone' && (
+                <ellipse
+                  cx={lastPt[0]}
+                  cy={lastPt[1]}
+                  rx={(r.zoneRadius ?? 4.5) * SCALE}
+                  ry={(r.zoneRadius ?? 4.5) * 0.68 * SCALE}
+                  fill={zoneFill}
+                  stroke={routeColor}
+                  strokeWidth={Math.max(1.5, strokeW * 0.7)}
+                  strokeDasharray="5 4"
+                />
+              )}
+
+              <path
+                d={pathD}
+                fill="none"
+                stroke={routeColor}
+                strokeWidth={strokeW}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeDasharray={r.kind === 'motion' || r.kind === 'zone' ? '7 5' : undefined}
+              />
+
+              {/* End-Symbol: T-Balken für Block, Pfeilspitze für Pass/Motion */}
+              {r.kind === 'block' ? (
+                <line
+                  x1={lastPt[0] + Math.cos(angle + Math.PI / 2) * (7 + strokeW * 0.6)}
+                  y1={lastPt[1] + Math.sin(angle + Math.PI / 2) * (7 + strokeW * 0.6)}
+                  x2={lastPt[0] + Math.cos(angle - Math.PI / 2) * (7 + strokeW * 0.6)}
+                  y2={lastPt[1] + Math.sin(angle - Math.PI / 2) * (7 + strokeW * 0.6)}
+                  stroke={routeColor}
+                  strokeWidth={strokeW + 0.6}
+                  strokeLinecap="round"
+                />
+              ) : r.kind !== 'zone' ? (
+                <polygon
+                  points="0,0 -10,-4.5 -10,4.5"
+                  fill={routeColor}
+                  transform={`translate(${lastPt[0]}, ${lastPt[1]}) rotate(${(angle * 180) / Math.PI}) scale(${Math.max(0.85, strokeW / DEFAULT_ROUTE_STROKE_WIDTH)})`}
+                />
+              ) : null}
+            </g>
+          );
+        })();
 
         return (
-          <g key={`route-${player.id}`} opacity={isPrimary ? 1 : 0.35}>
-            {player.route.kind === 'zone' && (
-              <ellipse
-                cx={lastPt[0]}
-                cy={lastPt[1]}
-                rx={(player.route.zoneRadius ?? 4.5) * SCALE}
-                ry={(player.route.zoneRadius ?? 4.5) * 0.68 * SCALE}
-                fill={zoneFill}
-                stroke={routeColor}
-                strokeWidth={Math.max(1.5, strokeW * 0.7)}
-                strokeDasharray="5 4"
-              />
-            )}
-
-            <path
-              d={pathD}
-              fill="none"
-              stroke={routeColor}
-              strokeWidth={strokeW}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeDasharray={
-                player.route.kind === 'motion' || player.route.kind === 'zone'
-                  ? '7 5'
-                  : undefined
-              }
-            />
-
-            {/* End-Symbol: T-Balken für Block, Pfeilspitze für Pass/Motion */}
-            {player.route.kind === 'block' ? (
-              <line
-                x1={lastPt[0] + Math.cos(angle + Math.PI / 2) * (7 + strokeW * 0.6)}
-                y1={lastPt[1] + Math.sin(angle + Math.PI / 2) * (7 + strokeW * 0.6)}
-                x2={lastPt[0] + Math.cos(angle - Math.PI / 2) * (7 + strokeW * 0.6)}
-                y2={lastPt[1] + Math.sin(angle - Math.PI / 2) * (7 + strokeW * 0.6)}
-                stroke={routeColor}
-                strokeWidth={strokeW + 0.6}
-                strokeLinecap="round"
-              />
-            ) : player.route.kind !== 'zone' ? (
-              <polygon
-                points="0,0 -10,-4.5 -10,4.5"
-                fill={routeColor}
-                transform={`translate(${lastPt[0]}, ${lastPt[1]}) rotate(${(angle * 180) / Math.PI}) scale(${Math.max(0.85, strokeW / DEFAULT_ROUTE_STROKE_WIDTH)})`}
-              />
-            ) : null}
-          </g>
+          <React.Fragment key={`actions-${player.id}`}>
+            {motionNode}
+            {routeNode}
+          </React.Fragment>
         );
       })}
 
-      {/* Vorschau für aktuell gezeichnete Custom-Route oder Zone (Issues #5 & #15) */}
+      {/* Vorschau für aktuell gezeichnete Custom-Route, Motion oder Zone (Issues #5, #6, #15) */}
       {drawingMode && selectedPlayer && draftWaypoints.length > 0 && (
         <g>
           {(() => {
+            const [startX, startY] =
+              drawingRouteKind === 'motion'
+                ? [selectedPlayer.x, selectedPlayer.y]
+                : getRouteOrigin(selectedPlayer);
             const pts: [number, number][] = [
-              toSvg(selectedPlayer.x, selectedPlayer.y),
+              toSvg(startX, startY),
               ...draftWaypoints.map(([wx, wy]) => toSvg(wx, wy)),
             ];
             const last = pts[pts.length - 1];
@@ -501,7 +566,7 @@ export function FieldSvg({
         </g>
       )}
 
-      {/* Spieler-Symbole */}
+      {/* Spieler-Symbole (inkl. verschiebbarer Gegner-Dummies & Blickrichtungs-Indikator, Issue #3) */}
       {sortedPlayers.map((player) => {
         const [cx, cy] = toSvg(player.x, player.y);
         const isPrimary = player.side === diagram.primarySide;
@@ -519,21 +584,32 @@ export function FieldSvg({
             ? 'var(--sl-accent-contrast)'
             : strokeColor;
 
+        // Optionale Ausrichtung / Blickwinkel in SVG-Screen-Koordinaten umrechnen
+        const facingAngleDeg =
+          typeof player.rotation === 'number'
+            ? (() => {
+                const rad = (player.rotation * Math.PI) / 180;
+                const vx = Math.sin(rad) * dirX;
+                const vy = (player.side === 'defense' ? Math.cos(rad) : -Math.cos(rad)) * dirY;
+                return (Math.atan2(vy, vx) * 180) / Math.PI;
+              })()
+            : null;
+
         return (
           <g
             key={player.id}
             transform={`translate(${cx}, ${cy})`}
-            opacity={isPrimary ? 1 : 0.35}
+            opacity={isPrimary ? 1 : printMode ? 0.5 : isSelected ? 0.94 : 0.58}
             onPointerDown={(e) => handlePointerDownPlayer(e, player)}
             onPointerMove={(e) => handlePointerMovePlayer(e, player)}
             onPointerUp={handlePointerUpPlayer}
             onClick={(e) => e.stopPropagation()}
             className={
-              interactive && !readOnly && isPrimary && !drawingMode
+              interactive && !readOnly && !drawingMode
                 ? draggingId === player.id
                   ? 'cursor-grabbing'
                   : 'cursor-grab'
-                : interactive && isPrimary
+                : interactive
                   ? 'cursor-pointer'
                   : ''
             }
@@ -547,6 +623,15 @@ export function FieldSvg({
                 stroke="var(--sl-accent)"
                 strokeWidth={2}
                 strokeDasharray="4 3"
+              />
+            )}
+
+            {/* Blickrichtungs-Zeiger (Issue #3) — Text bleibt dabei immer aufrecht lesbar */}
+            {facingAngleDeg !== null && (
+              <polygon
+                points={`${playerRadius + 9},0 ${playerRadius + 1.5},-4.5 ${playerRadius + 1.5},4.5`}
+                fill={isSelected ? 'var(--sl-accent)' : strokeColor}
+                transform={`rotate(${facingAngleDeg.toFixed(1)})`}
               />
             )}
 

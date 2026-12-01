@@ -54,6 +54,18 @@ export type PlaybookTextKey =
   | 'dirAuto'
   | 'dirLeft'
   | 'dirRight'
+  | 'routeDepthLabel'
+  | 'routeDepthReset'
+  | 'preSnapMotionTitle'
+  | 'chainedRouteHint'
+  | 'clearMotionOnly'
+  | 'clearPostSnapOnly'
+  | 'addDummy'
+  | 'dummyPanelTitle'
+  | 'dummyRotationLabel'
+  | 'dummyRotationOff'
+  | 'removeDummy'
+  | 'resetOpposingFormation'
   | 'assignments'
   | 'coachingNotes'
   | 'tagsLabel'
@@ -133,6 +145,18 @@ export const PLAYBOOK_WOERTERBUCH: Record<UnterstuetzteSprache, Record<PlaybookT
     dirAuto: 'Auto',
     dirLeft: 'Links',
     dirRight: 'Rechts',
+    routeDepthLabel: 'Routen-Tiefe / Steps',
+    routeDepthReset: 'Standard',
+    preSnapMotionTitle: 'Pre-Snap Motion (verkettbar)',
+    chainedRouteHint: 'Route startet am Endpunkt der Motion',
+    clearMotionOnly: 'Motion entfernen',
+    clearPostSnapOnly: 'Route/Block entfernen',
+    addDummy: '+ Dummy',
+    dummyPanelTitle: 'Gegner-Dummy bearbeiten',
+    dummyRotationLabel: 'Ausrichtung / Blickwinkel',
+    dummyRotationOff: 'Aus',
+    removeDummy: 'Dummy entfernen',
+    resetOpposingFormation: 'Gegner zurücksetzen',
     assignments: 'Spieler-Assignments',
     coachingNotes: 'Coaching-Notizen & Reads',
     tagsLabel: 'Tags (kommagetrennt)',
@@ -211,6 +235,18 @@ export const PLAYBOOK_WOERTERBUCH: Record<UnterstuetzteSprache, Record<PlaybookT
     dirAuto: 'Auto',
     dirLeft: 'Left',
     dirRight: 'Right',
+    routeDepthLabel: 'Route Depth / Steps',
+    routeDepthReset: 'Default',
+    preSnapMotionTitle: 'Pre-Snap Motion (chainable)',
+    chainedRouteHint: 'Route starts at end of motion',
+    clearMotionOnly: 'Remove motion',
+    clearPostSnapOnly: 'Remove route/block',
+    addDummy: '+ Dummy',
+    dummyPanelTitle: 'Edit Opponent Dummy',
+    dummyRotationLabel: 'Facing / Shade Angle',
+    dummyRotationOff: 'Off',
+    removeDummy: 'Remove Dummy',
+    resetOpposingFormation: 'Reset Opponent',
     assignments: 'Player Assignments',
     coachingNotes: 'Coaching Notes & Reads',
     tagsLabel: 'Tags (comma-separated)',

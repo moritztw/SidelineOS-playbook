@@ -6,9 +6,12 @@
 
 import {
   DEFAULT_ROUTE_STROKE_WIDTH,
+  MAX_ROUTE_DEPTH_YARDS,
   MAX_ROUTE_STROKE_WIDTH,
+  MIN_ROUTE_DEPTH_YARDS,
   MIN_ROUTE_STROKE_WIDTH,
   type BlockDirection,
+  type DiagramPlayer,
   type DiagramRoute,
   type PlaySide,
   type RouteKind,
@@ -28,20 +31,32 @@ export interface RouteTemplate {
   zoneRadius?: number;
 }
 
+export interface PassRouteDef {
+  points: [number, number][];
+  curved?: boolean;
+  /** Standard-Break- bzw. Gesamttiefe in Yards (Issue #7) */
+  defaultDepth: number;
+  /**
+   * 'stem': Punkt [1] ist der Break-Punkt; Folgepunkte behalten ihren exakten Break-Winkel bei.
+   * 'scale': Vertikale Komponenten skalieren proportional zur Zieltiefe (Go, Flat, Wheel).
+   */
+  depthMode: 'stem' | 'scale';
+}
+
 /** Standard-Passrouten in Yards: [zur eigenen Seitenlinie, downfield] */
-export const ROUTES: Record<string, { points: [number, number][]; curved?: boolean }> = {
-  Go: { points: [[0, 0], [0, 15]] },
-  Slant: { points: [[0, 0], [0, 3], [-5, 8]] },
-  Hitch: { points: [[0, 0], [0, 6], [-1, 4.5]] },
-  Out: { points: [[0, 0], [0, 6], [5, 6]] },
-  In: { points: [[0, 0], [0, 8], [-7, 8]] },
-  Curl: { points: [[0, 0], [0, 10], [-1.5, 8.5]] },
-  Comeback: { points: [[0, 0], [0, 12], [2, 10]] },
-  Post: { points: [[0, 0], [0, 10], [-5, 15]] },
-  Corner: { points: [[0, 0], [0, 10], [5, 15]] },
-  Drag: { points: [[0, 0], [0, 2], [-12, 3]] },
-  Flat: { points: [[0, 0], [1, 1], [5, 1.5]] },
-  Wheel: { points: [[0, 0], [4, 1], [6, 3], [6.5, 12]], curved: true },
+export const ROUTES: Record<string, PassRouteDef> = {
+  Go: { points: [[0, 0], [0, 15]], defaultDepth: 15, depthMode: 'scale' },
+  Slant: { points: [[0, 0], [0, 3], [-5, 8]], defaultDepth: 3, depthMode: 'stem' },
+  Hitch: { points: [[0, 0], [0, 6], [-1, 4.5]], defaultDepth: 6, depthMode: 'stem' },
+  Out: { points: [[0, 0], [0, 6], [5, 6]], defaultDepth: 6, depthMode: 'stem' },
+  In: { points: [[0, 0], [0, 8], [-7, 8]], defaultDepth: 8, depthMode: 'stem' },
+  Curl: { points: [[0, 0], [0, 10], [-1.5, 8.5]], defaultDepth: 10, depthMode: 'stem' },
+  Comeback: { points: [[0, 0], [0, 12], [2, 10]], defaultDepth: 12, depthMode: 'stem' },
+  Post: { points: [[0, 0], [0, 10], [-5, 15]], defaultDepth: 10, depthMode: 'stem' },
+  Corner: { points: [[0, 0], [0, 10], [5, 15]], defaultDepth: 10, depthMode: 'stem' },
+  Drag: { points: [[0, 0], [0, 2], [-12, 3]], defaultDepth: 2, depthMode: 'stem' },
+  Flat: { points: [[0, 0], [1, 1], [5, 1.5]], defaultDepth: 2, depthMode: 'scale' },
+  Wheel: { points: [[0, 0], [4, 1], [6, 3], [6.5, 12]], curved: true, defaultDepth: 12, depthMode: 'scale' },
 };
 
 /** Zusätzliche Coaching-Aktionen für Offense & Defense */
@@ -77,6 +92,15 @@ export const FOOTBALL_ACTIONS: Record<string, RouteTemplate> = {
     side: 'offense',
     directional: true,
     points: [[0, 0], [-9, -0.4]],
+  },
+  'Orbit Motion': {
+    name: 'Orbit Motion',
+    labelDe: 'Orbit Motion',
+    kind: 'motion',
+    side: 'offense',
+    directional: true,
+    points: [[0, 0], [-3, -2.5], [-7, -3.5], [-11, -1.5]],
+    curved: true,
   },
   Blitz: {
     name: 'Blitz',
@@ -116,14 +140,79 @@ export const ROUTE_NAMES = Object.keys(ROUTES);
 /** Kontext-spezifische Block-Presets für den Offense-Editor (ohne doppeltes Motion-Preset, Issue #9) */
 export const OFFENSE_BLOCK_ACTION_KEYS = ['Block', 'Reach Block', 'Pull'] as const;
 
+/** Pre-Snap Motion Presets (verkettbar mit Post-Snap Routen/Blocks, Issue #6) */
+export const OFFENSE_MOTION_ACTION_KEYS = ['Jet Motion', 'Orbit Motion'] as const;
+
 /** Kontext-spezifische Aktionen für den Defense-Editor (Issue #9) */
 export const DEFENSE_ACTION_KEYS = ['Blitz', 'Flat Zone', 'Deep Third', 'Hook/Curl'] as const;
+
+/** Schnellauswahl-Tiefen in Yards für Passrouten (Issue #7) */
+export const ROUTE_DEPTH_PRESETS = [3, 5, 8, 10, 12, 15] as const;
 
 export function clampStrokeWidth(raw: number | undefined): number | undefined {
   if (typeof raw !== 'number' || !Number.isFinite(raw)) return undefined;
   const clamped = Math.max(MIN_ROUTE_STROKE_WIDTH, Math.min(MAX_ROUTE_STROKE_WIDTH, Math.round(raw * 10) / 10));
   if (Math.abs(clamped - DEFAULT_ROUTE_STROKE_WIDTH) < 0.05) return undefined;
   return clamped;
+}
+
+export function clampRouteDepth(raw: number | undefined): number | undefined {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return undefined;
+  const clamped = Math.max(MIN_ROUTE_DEPTH_YARDS, Math.min(MAX_ROUTE_DEPTH_YARDS, Math.round(raw * 2) / 2));
+  return clamped;
+}
+
+export function getDefaultRouteDepth(routeName: string | undefined): number | undefined {
+  if (!routeName) return undefined;
+  return ROUTES[routeName]?.defaultDepth;
+}
+
+/** Übersetzt Yard-Tiefe in typische Football-Steps (Orientierung für Coaches, Issue #7). */
+export function depthToStepsHint(depthYards: number): string {
+  if (depthYards <= 3.5) return '1–3 Steps';
+  if (depthYards <= 6.5) return '3–5 Steps';
+  if (depthYards <= 10.5) return '5-Step';
+  if (depthYards <= 14.5) return '7-Step';
+  return 'Deep';
+}
+
+/**
+ * Liefert den effektiven Startpunkt für Post-Snap-Routen eines Spielers.
+ * Bei vorhandener Pre-Snap Motion (Issue #6) startet die Route exakt am Endpunkt der Motion.
+ */
+export function getRouteOrigin(player: Pick<DiagramPlayer, 'x' | 'y' | 'preSnapMotion'>): [number, number] {
+  const motionPts = player.preSnapMotion?.points;
+  if (!motionPts || motionPts.length < 2) {
+    return [player.x, player.y];
+  }
+  const end = motionPts[motionPts.length - 1];
+  return [
+    Math.round((player.x + end[0]) * 100) / 100 + 0,
+    Math.round((player.y + end[1]) * 100) / 100 + 0,
+  ];
+}
+
+/** Passt die Basis-Punkte einer Standard-Passroute auf eine Zieltiefe (in Yards) an (Issue #7). */
+function applyDepthToPassRoute(def: PassRouteDef, targetDepth: number): [number, number][] {
+  if (Math.abs(targetDepth - def.defaultDepth) < 0.05) {
+    return def.points;
+  }
+
+  if (def.depthMode === 'stem' && def.points.length >= 3) {
+    const origStemY = def.points[1][1];
+    const deltaY = targetDepth - origStemY;
+    return def.points.map(([out, down], idx) => {
+      if (idx === 0) return [out, down];
+      if (idx === 1) return [out, targetDepth];
+      return [out, Math.round((down + deltaY) * 10) / 10 + 0];
+    });
+  }
+
+  const ratio = def.defaultDepth > 0 ? targetDepth / def.defaultDepth : 1;
+  return def.points.map(([out, down], idx) => {
+    if (idx === 0) return [out, down];
+    return [out, Math.round(down * ratio * 10) / 10 + 0];
+  });
 }
 
 /**
@@ -138,13 +227,17 @@ export function routePoints(
   y: number,
   outside: 1 | -1,
   forward: 1 | -1,
-  yd: number
+  yd: number,
+  depthYards?: number
 ): [number, number][] {
   const def = ROUTES[route];
   if (!def) {
     throw new Error(`Unbekannte Route: "${route}"`);
   }
-  return def.points.map(([out, down]) => [
+  const clampedDepth = clampRouteDepth(depthYards);
+  const basePts =
+    clampedDepth !== undefined ? applyDepthToPassRoute(def, clampedDepth) : def.points;
+  return basePts.map(([out, down]) => [
     Math.round((x + out * outside * yd) * 100) / 100 + 0,
     Math.round((y + down * forward * yd) * 100) / 100 + 0,
   ]);
@@ -155,6 +248,8 @@ export interface CreateRouteOptions {
   direction?: BlockDirection;
   /** Individuelle Linienstärke (Issue #15) */
   strokeWidth?: number;
+  /** Individuelle Routen-Tiefe / Break-Tiefe in Yards für Standard-Passrouten (Issue #7) */
+  depthYards?: number;
 }
 
 /**
@@ -178,9 +273,9 @@ function resolveHorizontalSign(
 }
 
 /**
- * Erzeugt eine DiagramRoute (relative Yard-Offsets ab Spieler) für einen Spieler
+ * Erzeugt eine DiagramRoute (relative Yard-Offsets ab Startpunkt) für einen Spieler
  * basierend auf seiner Seite (Offense/Defense), horizontalen Position (x)
- * sowie optionaler Block-Richtung und Linienstärke.
+ * sowie optionaler Block-Richtung, Routen-Tiefe und Linienstärke.
  */
 export function createDiagramRoute(
   templateName: string,
@@ -196,12 +291,18 @@ export function createDiagramRoute(
 
   if (ROUTES[templateName]) {
     const def = ROUTES[templateName];
+    const requestedDepth = clampRouteDepth(options?.depthYards);
+    const effectiveDepth = requestedDepth ?? def.defaultDepth;
+    const isCustomDepth = Math.abs(effectiveDepth - def.defaultDepth) >= 0.05;
+    const basePts = applyDepthToPassRoute(def, effectiveDepth);
+
     return {
       name: templateName,
       kind: 'pass',
       ...(def.curved ? { curved: true } : {}),
       ...(strokeWidth !== undefined ? { strokeWidth } : {}),
-      points: def.points.map(([out, down]) => [
+      ...(isCustomDepth ? { depthYards: effectiveDepth } : {}),
+      points: basePts.map(([out, down]) => [
         Math.round(out * outside * 10) / 10 + 0,
         Math.round(down * forward * 10) / 10 + 0,
       ]),

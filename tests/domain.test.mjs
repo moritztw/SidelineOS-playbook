@@ -23,10 +23,15 @@ import {
   serializePlayMarkdown,
 } from '../src/domain/playFile.ts';
 import {
+  clampRouteDepth,
   clampStrokeWidth,
   createDiagramRoute,
   DEFENSE_ACTION_KEYS,
+  depthToStepsHint,
+  getDefaultRouteDepth,
+  getRouteOrigin,
   OFFENSE_BLOCK_ACTION_KEYS,
+  OFFENSE_MOTION_ACTION_KEYS,
   routePoints,
   ROUTES,
 } from '../src/domain/routes.ts';
@@ -116,7 +121,86 @@ test('Issue #8 & #15: Reach/Pull Richtung Links/Rechts und Linienstärke funktio
 
 test('Issue #9: Offense- und Defense-Aktionspaletten sind sauber getrennt', () => {
   assert.deepEqual([...OFFENSE_BLOCK_ACTION_KEYS], ['Block', 'Reach Block', 'Pull']);
+  assert.deepEqual([...OFFENSE_MOTION_ACTION_KEYS], ['Jet Motion', 'Orbit Motion']);
   assert.deepEqual([...DEFENSE_ACTION_KEYS], ['Blitz', 'Flat Zone', 'Deep Third', 'Hook/Curl']);
+});
+
+test('Issue #7: Einstellbare Tiefe / Steps für Standard-Passrouten skaliert Stem- und Scale-Routen exakt', () => {
+  assert.equal(getDefaultRouteDepth('Out'), 6);
+  assert.equal(getDefaultRouteDepth('Go'), 15);
+  assert.equal(clampRouteDepth(0), 1);
+  assert.equal(clampRouteDepth(40), 25);
+  assert.equal(depthToStepsHint(3), '1–3 Steps');
+  assert.equal(depthToStepsHint(10), '5-Step');
+
+  // Standard-Out (6 yd) vs. 10-yd Out auf rechter Seite (+x)
+  const defaultOut = createDiagramRoute('Out', 18, 'offense');
+  assert.equal(defaultOut.depthYards, undefined);
+  assert.deepEqual(defaultOut.points, [[0, 0], [0, -6], [5, -6]]);
+
+  const deepOut = createDiagramRoute('Out', 18, 'offense', { depthYards: 10 });
+  assert.equal(deepOut.depthYards, 10);
+  assert.deepEqual(deepOut.points, [[0, 0], [0, -10], [5, -10]]);
+
+  // Post (Standard Break 10 yd, End 15 yd) mit Break auf 12 yd -> behält +5 yd Break-Winkel bei (End 17 yd)
+  const deepPost = createDiagramRoute('Post', 18, 'offense', { depthYards: 12 });
+  assert.equal(deepPost.depthYards, 12);
+  assert.deepEqual(deepPost.points, [[0, 0], [0, -12], [-5, -17]]);
+
+  // Go (scale-Modus) auf 20 yd
+  const longGo = createDiagramRoute('Go', -18, 'offense', { depthYards: 20 });
+  assert.equal(longGo.depthYards, 20);
+  assert.deepEqual(longGo.points, [[0, 0], [0, -20]]);
+});
+
+test('Issue #3 & #6: Pre-Snap Motion + Post-Snap Route Verkettung, Gegner-Dummy-Rotation und Spiegelung', () => {
+  const { diagram } = buildInitialDiagram({
+    format: '11-man tackle',
+    primarySide: 'offense',
+    primaryPlayers: FORMATS['11-man tackle'].offense['Shotgun Trips Right'],
+    opposingPlayers: FORMATS['11-man tackle'].defense['4-3 Over'],
+    opposingFormation: '4-3 Over',
+    ballHash: 'middle',
+  });
+
+  // WR rechts (x > 0) bekommt Jet Motion nach links und danach eine Out-Route ab Snap-Punkt
+  const wr = diagram.players.find((p) => p.side === 'offense' && p.x > 10);
+  assert.ok(wr);
+  wr.preSnapMotion = createDiagramRoute('Jet Motion', wr.x, 'offense', { direction: 'left' });
+  const [snapX, snapY] = getRouteOrigin(wr);
+  assert.ok(snapX < wr.x, 'Jet Motion nach links verschiebt Snap-X nach links');
+  assert.ok(snapY > wr.y, 'Jet Motion bewegt sich leicht ins Backfield (+y)');
+
+  wr.route = createDiagramRoute('Out', snapX, 'offense', { depthYards: 8 });
+  assert.equal(wr.route.depthYards, 8);
+
+  // Defense-Dummy mit Ausrichtung (+45° Shade) versehen
+  const defDummy = diagram.players.find((p) => p.side === 'defense');
+  assert.ok(defDummy);
+  defDummy.rotation = 45;
+  defDummy.label = '3T';
+
+  // Spiegeln: Motion-Richtung, Motion-Punkte, Route-Punkte und Dummy-Rotation spiegeln sauber
+  const mirrored = mirrorDiagram(diagram);
+  const mirroredWr = mirrored.players.find((p) => p.id === wr.id);
+  const mirroredDef = mirrored.players.find((p) => p.id === defDummy.id);
+  assert.ok(mirroredWr?.preSnapMotion);
+  assert.equal(mirroredWr.preSnapMotion.direction, 'right');
+  assert.equal(
+    mirroredWr.preSnapMotion.points[1][0],
+    -wr.preSnapMotion.points[1][0]
+  );
+  assert.equal(mirroredWr.route?.depthYards, 8);
+  assert.equal(mirroredDef?.rotation, -45);
+
+  // Sanitization behält preSnapMotion, depthYards und rotation bei
+  const sanitized = sanitizeDiagram(diagram, '11-man tackle');
+  assert.ok(sanitized);
+  const sanWr = sanitized.players.find((p) => p.id === wr.id);
+  const sanDef = sanitized.players.find((p) => p.id === defDummy.id);
+  assert.equal(sanWr?.preSnapMotion?.kind, 'motion');
+  assert.equal(sanWr?.route?.depthYards, 8);
+  assert.equal(sanDef?.rotation, 45);
 });
 
 test('swapSides, mirroredName und mirrorDiagram spiegeln konsistent links/rechts', () => {
@@ -159,12 +243,21 @@ test('Kanonisches .play.md Dateiformat und Git-kompatible Storage-Pfade sind ver
     format: '11-man tackle',
     primarySide: 'offense',
     primaryPlayers: FORMATS['11-man tackle'].offense['Shotgun Trips Right'],
+    opposingPlayers: FORMATS['11-man tackle'].defense['4-3 Over'],
+    opposingFormation: '4-3 Over',
     ballHash: 'middle',
   });
   diagram.players[0].route = createDiagramRoute('Reach Block', diagram.players[0].x, 'offense', {
     direction: 'right',
     strokeWidth: 3.9,
   });
+  // Verkettete Motion + Custom Depth Route + Gegner-Dummy-Rotation im Roundtrip testen
+  const wr = diagram.players.find((p) => p.side === 'offense' && p.x > 10);
+  wr.preSnapMotion = createDiagramRoute('Orbit Motion', wr.x, 'offense', { direction: 'left' });
+  wr.route = createDiagramRoute('In', getRouteOrigin(wr)[0], 'offense', { depthYards: 12 });
+  const def = diagram.players.find((p) => p.side === 'defense');
+  def.rotation = -45;
+
   const filledAssignments = assignments.map((a, idx) =>
     idx === 0 ? { ...a, text: 'Reach rechts auf 3-Tech' } : a
   );
@@ -200,9 +293,15 @@ test('Kanonisches .play.md Dateiformat und Git-kompatible Storage-Pfade sind ver
   assert.equal(parsed.diagram.players[0].route?.strokeWidth, 3.9);
   assert.equal(parsed.diagram.players[0].route?.direction, 'right');
 
+  const parsedWr = parsed.diagram.players.find((p) => p.id === wr.id);
+  const parsedDef = parsed.diagram.players.find((p) => p.id === def.id);
+  assert.equal(parsedWr?.preSnapMotion?.name, 'Orbit Motion');
+  assert.equal(parsedWr?.route?.depthYards, 12);
+  assert.equal(parsedDef?.rotation, -45);
+
   // Git-kompatible Pfade prüfen
   const pbPath = buildPlaybookStoragePath({ id: 'pb_abcdef1234', season: '2026', name: 'Seniors Offense' });
-  assert.equal(pbPath, '2026/seniors-offense__ef1234/playbook.json'.replace('ef1234', 'cdef1234'));
+  assert.equal(pbPath, '2026/seniors-offense__cdef1234/playbook.json');
   const playPath = buildPlayStoragePath(
     { id: 'pb_abcdef1234', season: '2026', name: 'Seniors Offense' },
     { id: 'pl_99887766', name: 'Trips Right Mesh' }

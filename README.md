@@ -8,11 +8,11 @@ Interaktives American-Football-Playbook- und Taktik-Editor-Plugin für [Sideline
 - **Interaktiver Vektor-Feld-Editor (SVG) mit responsiver Sidebar:**
   - Kompaktes 2-Spalten-Layout mit fester Werkzeug-Sidebar (Werkzeuge, Assignments, Details) für schnelles Arbeiten ohne unnötiges Scrollen.
   - Kontextgetrennte Offense- und Defense-Werkzeugleisten mit eindeutigen Zeichenmodi (`Route`, `Block`, `Motion` vs. `Laufweg / Blitz`, `Zone`).
-  - Spieler direkt per Drag & Drop positionieren (0,5-Yard-Raster, Maus & Touch) sowie vertikales Feld-Panning & vertikale Spiegelung an der LOS.
-  - 1-Klick-Passrouten (`Go`, `Slant`, `Hitch`, `Out`, `In`, `Curl`, `Comeback`, `Post`, `Corner`, `Drag`, `Flat`, `Wheel`), O-Line-Blocks (`Drive Block`, `Reach`, `Pull` mit Links-/Rechts-Richtungssteuerung) sowie Defense-Coverage & Blitz.
+  - Spieler **und Gegner-Dummies** direkt per Drag & Drop positionieren (0,5-Yard-Raster, Maus & Touch), einzelne Dummies hinzufügen/entfernen, Positionen/Blickwinkel (Shade/Ausrichtung) anpassen sowie vertikales Feld-Panning & Spiegelung an der LOS.
+  - 1-Klick-Passrouten (`Go`, `Slant`, `Hitch`, `Out`, `In`, `Curl`, `Comeback`, `Post`, `Corner`, `Drag`, `Flat`, `Wheel`) mit **einstellbarer Routen-Tiefe / Steps** (`1–25 yd`), **verkettbare Pre-Snap Motion** (`Jet Motion`, `Orbit Motion` oder frei gezeichnet) + anschließender Post-Snap Route/Block, O-Line-Blocks (`Drive Block`, `Reach`, `Pull` mit Links-/Rechts-Richtungssteuerung) sowie Defense-Coverage & Blitz.
   - Individuell einstellbare Linienstärke inkl. Reset auf Standard.
   - Ball-Hash-Umschaltung (`Links` / `Mitte` / `Rechts`) mit automatischer Core-/Sideline-Skalierung (`onHash`).
-  - Links/Rechts-Spiegelung von Diagramm, Play-Name, Hash und Assignment-Texten (direkt oder als Kopie).
+  - Links/Rechts-Spiegelung von Diagramm, Pre-Snap Motion, Ausrichtung, Play-Name, Hash und Assignment-Texten (direkt oder als Kopie).
 - **Hybrid-Speicherung (`.play.md` im Team-Storage + SQL-Index):**
   - Jedes Play wird im kanonischen, menschen- und maschinenlesbaren `.play.md`-Format (YAML-Frontmatter + Markdown-Notizen/Assignments + `play-diagram`-JSON-Block) per Presigned URL im internen SidelineOS-Storage (`storage:team-rw`) unter Git-kompatiblen Pfaden abgelegt (`<saison>/<playbook>/plays/<play>.play.md`) – inklusive `storage_key`- und `content_sha256`-Tracking für künftige GitHub-Sync-Funktionen.
   - Graceful Degradation: Auch ohne konfigurierten Storage-Provider bleibt das Plugin über den SQL-Cache (`db:plugin-schema`) voll funktionsfähig.

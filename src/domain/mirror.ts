@@ -4,7 +4,7 @@
  * Quelle: https://github.com/AdrianMelendez/obsidian-football-playbook
  */
 
-import type { BallHash, PlayAssignment, PlayDiagram } from './types.ts';
+import type { BallHash, DiagramRoute, PlayAssignment, PlayDiagram } from './types.ts';
 
 const SWAP: Record<string, string> = {
   right: 'left',
@@ -43,9 +43,17 @@ export function mirrorBallHash(hash: BallHash): BallHash {
   return 'middle';
 }
 
+function mirrorRoute(route: DiagramRoute, flipNum: (v: number) => number): DiagramRoute {
+  return {
+    ...route,
+    ...(route.direction ? { direction: route.direction === 'left' ? 'right' : 'left' } : {}),
+    points: route.points.map(([dx, dy]) => [flipNum(dx), dy]),
+  };
+}
+
 /**
  * Spiegelt das gesamte Vektor-Diagramm an der Feldmitte (x = 0):
- * Spieler-X-Koordinaten, Routen-X-Offsets, Ball-Hash und Positionslabels (LT <-> RT).
+ * Spieler-X-Koordinaten, Ausrichtung (Rotation), Pre-Snap Motion, Routen-X-Offsets, Ball-Hash und Positionslabels.
  */
 export function mirrorDiagram(diagram: PlayDiagram): PlayDiagram {
   const flipNum = (v: number) => Math.round(-v * 100) / 100 + 0;
@@ -56,20 +64,23 @@ export function mirrorDiagram(diagram: PlayDiagram): PlayDiagram {
     opposingFormation: diagram.opposingFormation
       ? swapSides(diagram.opposingFormation)
       : undefined,
-    players: diagram.players.map((p) => ({
-      ...p,
-      label: swapSides(p.label),
-      assignmentKey: swapSides(p.assignmentKey),
-      x: flipNum(p.x),
-      ...(p.route
-        ? {
-            route: {
-              ...p.route,
-              points: p.route.points.map(([dx, dy]) => [flipNum(dx), dy]),
-            },
-          }
-        : {}),
-    })),
+    players: diagram.players.map((p) => {
+      const mirroredRotation =
+        typeof p.rotation === 'number'
+          ? Math.abs(p.rotation) === 180
+            ? 180
+            : flipNum(p.rotation)
+          : undefined;
+      return {
+        ...p,
+        label: swapSides(p.label),
+        assignmentKey: swapSides(p.assignmentKey),
+        x: flipNum(p.x),
+        ...(mirroredRotation !== undefined ? { rotation: mirroredRotation } : {}),
+        ...(p.preSnapMotion ? { preSnapMotion: mirrorRoute(p.preSnapMotion, flipNum) } : {}),
+        ...(p.route ? { route: mirrorRoute(p.route, flipNum) } : {}),
+      };
+    }),
   };
 }
 
