@@ -83,8 +83,11 @@ test('plugin.json erfüllt alle Validierungsregeln von SidelineOS-Core v0.2.0 (S
 
 test('dist/client.js ist ein gültiges SDK-v2.0-ESM-Bundle mit Core-Externals und sl-Tokens', async () => {
   const bundleCode = await fs.readFile(path.join(ROOT_DIR, 'dist/client.js'), 'utf8');
-  assert.match(bundleCode, /from\s+["']@sidelineos\/plugin-sdk["']/);
-  assert.match(bundleCode, /\bdefinierePlugin\b/);
+  assert.doesNotMatch(
+    bundleCode,
+    /from\s+["']@sidelineos\/plugin-sdk["']/,
+    'dist/client.js darf keine Runtime-Imports aus @sidelineos/plugin-sdk erzwingen'
+  );
   assert.doesNotMatch(bundleCode, /\buebersetzeSchluessel\b/);
   assert.match(bundleCode, /from\s+["']react\/jsx-runtime["']/);
   assert.doesNotMatch(bundleCode, /dangerouslySetInnerHTML/);
@@ -100,6 +103,13 @@ test('dist/client.js ist ein gültiges SDK-v2.0-ESM-Bundle mit Core-Externals un
 });
 
 test('dist/server.js exportiert gültiges SDK-v2.0-BackendPlugin ohne Migrations-Prüfsummenkonflikt', async () => {
+  const serverBundle = await fs.readFile(path.join(ROOT_DIR, 'dist/server.js'), 'utf8');
+  assert.doesNotMatch(
+    serverBundle,
+    /from\s+["']@sidelineos\/plugin-sdk["']/,
+    'dist/server.js darf keine Runtime-Imports aus @sidelineos/plugin-sdk enthalten'
+  );
+
   const serverMod = await import(path.join(ROOT_DIR, 'dist/server.js'));
   const plugin = serverMod.default;
   assert.equal(plugin.manifest.id, 'playbook');

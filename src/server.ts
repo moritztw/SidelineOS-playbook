@@ -1,8 +1,8 @@
-import {
-  definiereBackendPlugin,
-  type PluginBackendAntwort,
-  type PluginBackendKontext,
-  type PluginManifest,
+import type {
+  PluginBackendAntwort,
+  PluginBackendKontext,
+  PluginManifest,
+  SidelineBackendPlugin,
 } from '@sidelineos/plugin-sdk';
 import manifest from '../plugin.json' with { type: 'json' };
 import {
@@ -288,7 +288,7 @@ async function deleteStorageObjectSafe(
   }
 }
 
-export default definiereBackendPlugin({
+const backendPlugin: SidelineBackendPlugin = {
   manifest: manifest as PluginManifest,
 
   // Hinweis: SQL-Migrationen liegen ausschließlich unter migrations/ (Single Source of Truth),
@@ -1468,4 +1468,6 @@ export default definiereBackendPlugin({
 
     return { status: 404, body: { fehler: `Unbekannter Endpunkt: ${method} ${path}` } };
   },
-});
+};
+
+export default backendPlugin;

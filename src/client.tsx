@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import {
-  definierePlugin,
-  type PluginAnsichtProps,
-  type PluginManifest,
+import type {
+  PluginAnsichtProps,
+  PluginManifest,
+  SidelinePlugin,
 } from '@sidelineos/plugin-sdk';
 import manifest from '../plugin.json';
 import type {
@@ -398,7 +398,9 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
   );
 }
 
-export default definierePlugin({
+const plugin: SidelinePlugin = {
   manifest: manifest as PluginManifest,
   HauptAnsicht: PlaybookMainView,
-});
+};
+
+export default plugin;
