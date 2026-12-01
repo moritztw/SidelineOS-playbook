@@ -102,7 +102,7 @@ test('dist/client.js ist ein gültiges SDK-v2.0-ESM-Bundle mit Core-Externals un
   assert.match(bundleCode, /export\s*\{[\s\S]*default[\s\S]*\}/);
 });
 
-test('dist/server.js exportiert gültiges SDK-v2.0-BackendPlugin ohne Migrations-Prüfsummenkonflikt', async () => {
+test('dist/server.js exportiert gültiges SDK-v2.0-BackendPlugin inkl. prüfsummengleicher SQL-Migrationen', async () => {
   const serverBundle = await fs.readFile(path.join(ROOT_DIR, 'dist/server.js'), 'utf8');
   assert.doesNotMatch(
     serverBundle,
@@ -115,13 +115,30 @@ test('dist/server.js exportiert gültiges SDK-v2.0-BackendPlugin ohne Migrations
   assert.equal(plugin.manifest.id, 'playbook');
   assert.equal(plugin.manifest.sdkVersion, '2.0');
   assert.equal(typeof plugin.handleRequest, 'function');
-  assert.equal(plugin.migrations, undefined, 'Keine Inline-Migrationen neben migrations/*.sql erlaubt');
 
   const mig001 = await fs.readFile(path.join(ROOT_DIR, 'migrations/001_playbook_init.sql'), 'utf8');
   const mig002 = await fs.readFile(path.join(ROOT_DIR, 'migrations/002_playbook_v2_metadata.sql'), 'utf8');
   assert.match(mig001, /CREATE TABLE IF NOT EXISTS mod_playbook_playbooks/);
   assert.match(mig002, /ADD COLUMN IF NOT EXISTS storage_key TEXT/);
   assert.match(mig002, /ADD COLUMN IF NOT EXISTS play_type TEXT/);
+
+  assert.ok(Array.isArray(plugin.migrations), 'backendPlugin.migrations muss für Core v0.2.0 gesetzt sein');
+  assert.deepEqual(
+    plugin.migrations.map((m) => m.name),
+    ['001_playbook_init.sql', '002_playbook_v2_metadata.sql']
+  );
+
+  const sha256 = (value) => crypto.createHash('sha256').update(value).digest('hex');
+  assert.equal(
+    sha256(plugin.migrations[0].sql),
+    sha256(mig001),
+    '001_playbook_init.sql muss byte-identisch (SHA-256) eingebettet sein'
+  );
+  assert.equal(
+    sha256(plugin.migrations[1].sql),
+    sha256(mig002),
+    '002_playbook_v2_metadata.sql muss byte-identisch (SHA-256) eingebettet sein'
+  );
 });
 
 test('src/sdk.d.ts bildet den vollständigen SDK-v2.0-Vertrag ab', async () => {

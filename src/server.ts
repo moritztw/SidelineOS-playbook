@@ -5,6 +5,8 @@ import type {
   SidelineBackendPlugin,
 } from '@sidelineos/plugin-sdk';
 import manifest from '../plugin.json' with { type: 'json' };
+import sql001PlaybookInit from '../migrations/001_playbook_init.sql';
+import sql002PlaybookV2Metadata from '../migrations/002_playbook_v2_metadata.sql';
 import {
   buildInitialDiagram,
   FORMATS,
@@ -290,9 +292,11 @@ async function deleteStorageObjectSafe(
 
 const backendPlugin: SidelineBackendPlugin = {
   manifest: manifest as PluginManifest,
+  migrations: [
+    { name: '001_playbook_init.sql', sql: sql001PlaybookInit },
+    { name: '002_playbook_v2_metadata.sql', sql: sql002PlaybookV2Metadata },
+  ],
 
-  // Hinweis: SQL-Migrationen liegen ausschließlich unter migrations/ (Single Source of Truth),
-  // damit kein Prüfsummen-Konflikt zwischen PluginInstallerService und BackendHost entsteht.
   async handleRequest(req, ctx) {
     if (!ctx.team) {
       return { status: 400, body: { fehler: 'Team-Kontext fehlt für Playbook-Anfrage.' } };

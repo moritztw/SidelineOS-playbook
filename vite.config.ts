@@ -9,6 +9,14 @@ export default defineConfig(() => {
     plugins: [
       react(),
       tailwindcss(),
+      {
+        name: 'raw-sql-loader',
+        load(id: string) {
+          if (!id.endsWith('.sql')) return null;
+          const sql = fs.readFileSync(id, 'utf8');
+          return `export default ${JSON.stringify(sql)};`;
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.

@@ -605,3 +605,9 @@ declare module '@sidelineos/plugin-sdk' {
   export function definierePlugin(plugin: SidelinePlugin): SidelinePlugin;
   export function definiereBackendPlugin(plugin: SidelineBackendPlugin): SidelineBackendPlugin;
 }
+
+declare module '*.sql' {
+  const sql: string;
+  export default sql;
+}
+

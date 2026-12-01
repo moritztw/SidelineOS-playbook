@@ -43,6 +43,9 @@ async function runBuild() {
     sourcemap: false,
     minify: false,
     external: ['@sidelineos/plugin-sdk'],
+    loader: {
+      '.sql': 'text',
+    },
   });
 
   // 3. Optionales Plugin-Stylesheet (dist/client.css) für Druckansicht
