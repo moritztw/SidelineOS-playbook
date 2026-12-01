@@ -43,6 +43,9 @@ export function PrintPlaybookView({
                 <p className="text-xs text-black">
                   {teamName} · Saison {season} · {playbook?.name ?? 'Playbook'} · {formatDef.labelDe} ·{' '}
                   {play.formationName} · Hash: {play.ballHash}
+                  {play.diagram.fieldZone && play.diagram.fieldZone !== 'open'
+                    ? ` · ${play.diagram.fieldZone === 'goalline' ? 'Goalline' : 'Redzone'} (${play.diagram.yardLine ?? (play.diagram.fieldZone === 'goalline' ? 3 : 15)} yd)`
+                    : ''}
                 </p>
               </div>
               {play.tags.length > 0 && (
@@ -73,7 +76,7 @@ export function PrintPlaybookView({
                 <thead>
                   <tr className="border-b border-black text-left">
                     <th className="py-1 pr-3 w-28">Position</th>
-                    <th className="py-1 pr-3 w-28">Route / Aktion</th>
+                    <th className="py-1 pr-3 w-36">Route / Aktion</th>
                     <th className="py-1">Aufgabe</th>
                   </tr>
                 </thead>
@@ -84,12 +87,20 @@ export function PrintPlaybookView({
                     if (player.preSnapMotion?.name) {
                       actionParts.push(player.preSnapMotion.name);
                     }
-                    if (player.route?.name) {
-                      actionParts.push(
-                        player.route.depthYards !== undefined
-                          ? `${player.route.name} (${player.route.depthYards} yd)`
-                          : player.route.name
-                      );
+                    if (player.route) {
+                      if (player.route.kind === 'man') {
+                        const tag = player.route.manTag ?? 'MAN';
+                        const target = player.route.targetPlayerId
+                          ? play.diagram.players.find((p) => p.id === player.route?.targetPlayerId)
+                          : null;
+                        actionParts.push(target ? `${tag} → ${target.label}` : player.route.name ?? tag);
+                      } else if (player.route.name) {
+                        actionParts.push(
+                          player.route.depthYards !== undefined
+                            ? `${player.route.name} (${player.route.depthYards} yd)`
+                            : player.route.name
+                        );
+                      }
                     }
                     return (
                       <tr key={player.id} className="border-b border-black/20">

@@ -42,8 +42,10 @@ export type PlaybookTextKey =
   | 'drawModeMotion'
   | 'drawModeDefensePath'
   | 'drawModeZone'
+  | 'drawModeMan'
   | 'startDrawingRoute'
   | 'startDrawingZone'
+  | 'startDrawingMan'
   | 'startDrawingBlock'
   | 'startDrawingMotion'
   | 'finishDrawing'
@@ -66,6 +68,16 @@ export type PlaybookTextKey =
   | 'dummyRotationOff'
   | 'removeDummy'
   | 'resetOpposingFormation'
+  | 'zoneSizeTitle'
+  | 'zoneWidthLabel'
+  | 'zoneDepthLabel'
+  | 'manCoverageTitle'
+  | 'manTagLabel'
+  | 'fieldZoneLabel'
+  | 'fieldZoneOpen'
+  | 'fieldZoneRedzone'
+  | 'fieldZoneGoalline'
+  | 'yardLineLabel'
   | 'assignments'
   | 'coachingNotes'
   | 'tagsLabel'
@@ -131,10 +143,12 @@ export const PLAYBOOK_WOERTERBUCH: Record<UnterstuetzteSprache, Record<PlaybookT
     drawModeRoute: 'Route (Pfeil)',
     drawModeBlock: 'Block (T-Balken)',
     drawModeMotion: 'Motion (Pre-Snap)',
-    drawModeDefensePath: 'Laufweg / Blitz',
-    drawModeZone: 'Zone (Fläche)',
+    drawModeDefensePath: 'Blitz / Pfad',
+    drawModeZone: 'Zone',
+    drawModeMan: 'Man-to-Man',
     startDrawingRoute: 'Laufweg / Route zeichnen',
     startDrawingZone: 'Zone auf Feld setzen',
+    startDrawingMan: 'Man-Ziel auf Feld wählen',
     startDrawingBlock: 'Block-Linie zeichnen',
     startDrawingMotion: 'Pre-Snap Motion zeichnen',
     finishDrawing: 'Zeichnen beenden',
@@ -157,6 +171,16 @@ export const PLAYBOOK_WOERTERBUCH: Record<UnterstuetzteSprache, Record<PlaybookT
     dummyRotationOff: 'Aus',
     removeDummy: 'Dummy entfernen',
     resetOpposingFormation: 'Gegner zurücksetzen',
+    zoneSizeTitle: 'Zonen-Größe (oder per Handle ziehen)',
+    zoneWidthLabel: 'Breite',
+    zoneDepthLabel: 'Tiefe',
+    manCoverageTitle: 'Man-to-Man Coverage',
+    manTagLabel: 'Coverage-Tag',
+    fieldZoneLabel: 'Feld',
+    fieldZoneOpen: 'Offen',
+    fieldZoneRedzone: 'Redzone',
+    fieldZoneGoalline: 'Goalline',
+    yardLineLabel: 'LOS-Linie',
     assignments: 'Spieler-Assignments',
     coachingNotes: 'Coaching-Notizen & Reads',
     tagsLabel: 'Tags (kommagetrennt)',
@@ -221,10 +245,12 @@ export const PLAYBOOK_WOERTERBUCH: Record<UnterstuetzteSprache, Record<PlaybookT
     drawModeRoute: 'Route (Arrow)',
     drawModeBlock: 'Block (T-Bar)',
     drawModeMotion: 'Motion (Pre-Snap)',
-    drawModeDefensePath: 'Path / Blitz',
-    drawModeZone: 'Zone (Area)',
+    drawModeDefensePath: 'Blitz / Path',
+    drawModeZone: 'Zone',
+    drawModeMan: 'Man-to-Man',
     startDrawingRoute: 'Draw Route / Path',
     startDrawingZone: 'Define Zone on Field',
+    startDrawingMan: 'Pick Man Target on Field',
     startDrawingBlock: 'Draw Block Path',
     startDrawingMotion: 'Draw Pre-Snap Motion',
     finishDrawing: 'Finish Drawing',
@@ -247,6 +273,16 @@ export const PLAYBOOK_WOERTERBUCH: Record<UnterstuetzteSprache, Record<PlaybookT
     dummyRotationOff: 'Off',
     removeDummy: 'Remove Dummy',
     resetOpposingFormation: 'Reset Opponent',
+    zoneSizeTitle: 'Zone Size (or drag handles)',
+    zoneWidthLabel: 'Width',
+    zoneDepthLabel: 'Depth',
+    manCoverageTitle: 'Man-to-Man Coverage',
+    manTagLabel: 'Coverage Tag',
+    fieldZoneLabel: 'Field',
+    fieldZoneOpen: 'Open',
+    fieldZoneRedzone: 'Redzone',
+    fieldZoneGoalline: 'Goalline',
+    yardLineLabel: 'LOS Yard Line',
     assignments: 'Player Assignments',
     coachingNotes: 'Coaching Notes & Reads',
     tagsLabel: 'Tags (comma-separated)',

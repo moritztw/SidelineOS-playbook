@@ -4,9 +4,11 @@ import {
   buildInitialDiagram,
   computeFieldViewport,
   FORMATS,
+  getDefaultYardLineForZone,
   hashShiftYards,
   onHash,
   playerNames,
+  resolveFieldZoneBounds,
 } from '../src/domain/formations.ts';
 import {
   mirrorAssignments,
@@ -27,9 +29,12 @@ import {
   clampStrokeWidth,
   createDiagramRoute,
   DEFENSE_ACTION_KEYS,
+  DEFENSE_MAN_ACTION_KEYS,
   depthToStepsHint,
   getDefaultRouteDepth,
   getRouteOrigin,
+  getZoneRadii,
+  MAN_COVERAGE_TAGS,
   OFFENSE_BLOCK_ACTION_KEYS,
   OFFENSE_MOTION_ACTION_KEYS,
   routePoints,
@@ -425,3 +430,157 @@ test('computeFieldViewport zentriert Defense-Plays korrekt und spiegelt an der L
   assert.equal(sanitized?.flipVertical, true);
   assert.equal(sanitized?.viewOffsetY, -4.5);
 });
+
+test('Defense-Zonen unterstützen unabhängige Breite/Tiefe & Roundtrip (Issue #4)', () => {
+  const flatZone = createDiagramRoute('Flat Zone', -10, 'defense');
+  assert.equal(flatZone.kind, 'zone');
+  assert.deepEqual(getZoneRadii(flatZone), [4.5, 3.1]);
+
+  const customZone = {
+    kind: 'zone',
+    name: 'Deep Half',
+    points: [[0, 0], [0, -10]],
+    zoneRadius: 11.5,
+    zoneRadiusY: 6.5,
+  };
+  assert.deepEqual(getZoneRadii(customZone), [11.5, 6.5]);
+
+  // Extremwerte werden sauber geclampt
+  assert.deepEqual(
+    getZoneRadii({ kind: 'zone', points: [[0, 0]], zoneRadius: 99, zoneRadiusY: 0.2 }),
+    [18, 1.5]
+  );
+
+  const { diagram } = buildInitialDiagram({
+    format: '11-man tackle',
+    primarySide: 'defense',
+    primaryPlayers: FORMATS['11-man tackle'].defense['4-3 Over'],
+    ballHash: 'middle',
+  });
+  diagram.players[0].route = customZone;
+
+  const sanitized = sanitizeDiagram(diagram, '11-man tackle');
+  assert.equal(sanitized?.players[0].route?.zoneRadius, 11.5);
+  assert.equal(sanitized?.players[0].route?.zoneRadiusY, 6.5);
+
+  const md = serializePlayMarkdown({
+    id: 'pl-zone',
+    name: 'Cover 2',
+    season: '2026',
+    side: 'defense',
+    formationName: '4-3 Over',
+    ballHash: 'middle',
+    tags: ['zone'],
+    diagram: sanitized,
+    notes: '',
+    assignments: [],
+  });
+  const parsed = parsePlayMarkdown(md);
+  assert.equal(parsed.diagram.players[0].route?.zoneRadius, 11.5);
+  assert.equal(parsed.diagram.players[0].route?.zoneRadiusY, 6.5);
+});
+
+test('Man-to-Man Coverage unterstützt Presets, Tags, Spieler-Verknüpfung & Spiegelung (Issue #10)', () => {
+  assert.deepEqual(DEFENSE_MAN_ACTION_KEYS, ['Man Lock', 'Bracket', 'QB Spy']);
+  assert.ok(MAN_COVERAGE_TAGS.includes('LOCK'));
+  assert.ok(MAN_COVERAGE_TAGS.includes('SPY'));
+
+  const lockRoute = createDiagramRoute('Man Lock', 12, 'defense');
+  assert.equal(lockRoute.kind, 'man');
+  assert.equal(lockRoute.manTag, 'LOCK');
+
+  const spyRoute = createDiagramRoute('QB Spy', 0, 'defense');
+  assert.equal(spyRoute.kind, 'man');
+  assert.equal(spyRoute.manTag, 'SPY');
+
+  const { diagram } = buildInitialDiagram({
+    format: '11-man tackle',
+    primarySide: 'defense',
+    primaryPlayers: FORMATS['11-man tackle'].defense['4-3 Over'],
+    opposingPlayers: FORMATS['11-man tackle'].offense['Spread 2x2'],
+    opposingFormationName: 'Spread 2x2',
+    ballHash: 'middle',
+  });
+  const cb = diagram.players.find((p) => p.side === 'defense' && p.label === 'C');
+  const wr = diagram.players.find((p) => p.side === 'offense' && p.label === 'X');
+  assert.ok(cb && wr);
+
+  cb.route = {
+    kind: 'man',
+    name: 'LOCK',
+    manTag: 'LOCK',
+    targetPlayerId: wr.id,
+    points: [
+      [0, 0],
+      [wr.x - cb.x, wr.y - cb.y],
+    ],
+  };
+
+  const sanitized = sanitizeDiagram(diagram, '11-man tackle');
+  const sanCb = sanitized?.players.find((p) => p.id === cb.id);
+  assert.equal(sanCb?.route?.kind, 'man');
+  assert.equal(sanCb?.route?.manTag, 'LOCK');
+  assert.equal(sanCb?.route?.targetPlayerId, wr.id);
+
+  // Spiegelung erhält targetPlayerId und spiegelt X-Koordinaten konsistent
+  const mirrored = mirrorDiagram(sanitized);
+  const mirCb = mirrored.players.find((p) => p.id === cb.id);
+  const mirWr = mirrored.players.find((p) => p.id === wr.id);
+  assert.equal(mirCb?.route?.targetPlayerId, mirWr?.id);
+  assert.equal(mirCb?.route?.manTag, 'LOCK');
+  assert.equal(mirCb?.route?.points[1][0], -(wr.x - cb.x));
+});
+
+test('Redzone- & Goalline-Feldlayouts erweitern Viewport & Endzone sauber (Issue #11)', () => {
+  assert.equal(getDefaultYardLineForZone('goalline'), 3);
+  assert.equal(getDefaultYardLineForZone('redzone'), 15);
+  assert.equal(resolveFieldZoneBounds({ fieldZone: 'open' }), null);
+
+  const glBounds = resolveFieldZoneBounds({ fieldZone: 'goalline', yardLine: 3 });
+  assert.deepEqual(glBounds, {
+    fieldZone: 'goalline',
+    yardLine: 3,
+    goalLineY: -3,
+    endzoneBackY: -13,
+  });
+
+  // Redzone bei 15 yd: Endzone reicht bis -25 yd -> Viewport umfasst Back-Line + 1 yd Puffer (-26)
+  const rzOffVp = computeFieldViewport({
+    primarySide: 'offense',
+    fieldZone: 'redzone',
+    yardLine: 15,
+  });
+  assert.ok(rzOffVp.topYards <= -26, `topYards=${rzOffVp.topYards} muss Endzone abdecken`);
+  assert.equal(rzOffVp.bottomYards, 9);
+
+  // Defense-Sicht (dirY = -1): Endzone liegt im positiven Screen-Bereich unten
+  const rzDefVp = computeFieldViewport({
+    primarySide: 'defense',
+    fieldZone: 'redzone',
+    yardLine: 15,
+  });
+  assert.equal(rzDefVp.dirY, -1);
+  assert.ok(rzDefVp.bottomYards >= 26, `bottomYards=${rzDefVp.bottomYards} muss Endzone abdecken`);
+
+  const { diagram } = buildInitialDiagram({
+    format: '11-man tackle',
+    primarySide: 'offense',
+    primaryPlayers: FORMATS['11-man tackle'].offense['Spread 2x2'],
+    ballHash: 'middle',
+  });
+  const sanitized = sanitizeDiagram(
+    { ...diagram, fieldZone: 'goalline', yardLine: 2 },
+    '11-man tackle'
+  );
+  assert.equal(sanitized?.fieldZone, 'goalline');
+  assert.equal(sanitized?.yardLine, 2);
+
+  // Offenes Feld entfernt optionale Redzone-Felder sauber
+  const openSanitized = sanitizeDiagram(
+    { ...diagram, fieldZone: 'open', yardLine: 15 },
+    '11-man tackle'
+  );
+  assert.equal(openSanitized?.fieldZone, undefined);
+  assert.equal(openSanitized?.yardLine, undefined);
+});
+

@@ -9,8 +9,10 @@ export type PlayFormatKey = '11-man tackle' | '9-man tackle' | '5v5 flag';
 export type PlaySide = 'offense' | 'defense';
 export type PlayUnit = 'OFFENSE' | 'DEFENSE' | 'SPECIAL_TEAMS';
 export type BallHash = 'left' | 'middle' | 'right';
-export type RouteKind = 'pass' | 'block' | 'motion' | 'zone';
+export type RouteKind = 'pass' | 'block' | 'motion' | 'zone' | 'man';
 export type BlockDirection = 'auto' | 'left' | 'right';
+export type ManCoverageTag = 'MAN' | 'LOCK' | 'BRACKET' | 'SPY' | 'PRESS';
+export type FieldZoneMode = 'open' | 'redzone' | 'goalline';
 
 export const DEFAULT_ROUTE_STROKE_WIDTH = 2.4;
 export const MIN_ROUTE_STROKE_WIDTH = 1.5;
@@ -18,6 +20,11 @@ export const MAX_ROUTE_STROKE_WIDTH = 5.0;
 
 export const MIN_ROUTE_DEPTH_YARDS = 1;
 export const MAX_ROUTE_DEPTH_YARDS = 25;
+
+export const MIN_ZONE_RADIUS = 1.5;
+export const MAX_ZONE_RADIUS_X = 18;
+export const MAX_ZONE_RADIUS_Y = 14;
+export const ENDZONE_DEPTH_YARDS = 10;
 
 export const PLAY_FILE_SCHEMA = 'sidelineos-play/v1';
 
@@ -43,14 +50,20 @@ export interface DiagramRoute {
   kind: RouteKind;
   name?: string;
   curved?: boolean;
-  /** Optionaler Radius in Yards bei Zone-Coverage */
+  /** Optionaler horizontaler Radius in Yards bei Zone-Coverage (Issue #4) */
   zoneRadius?: number;
+  /** Optionaler vertikaler Radius in Yards bei Zone-Coverage (Issue #4) */
+  zoneRadiusY?: number;
   /** Optionale individuelle Linienstärke in SVG-Einheiten (1.5 bis 5.0, Default 2.4) */
   strokeWidth?: number;
   /** Optionale explizite Block-/Motion-Richtung für Reach/Pull/Motion (Issue #8) */
   direction?: 'left' | 'right';
   /** Optionale benutzerdefinierte Routen-Tiefe / Break-Tiefe in Yards (Issue #7) */
   depthYards?: number;
+  /** Man-to-Man Coverage-Technik-Tag (LOCK, BRACKET, SPY, PRESS, MAN) (Issue #10) */
+  manTag?: ManCoverageTag;
+  /** Optionale Spieler-ID des gedeckten Gegenspielers bei Man-to-Man-Coverage (Issue #10) */
+  targetPlayerId?: string;
 }
 
 export interface DiagramPlayer {
@@ -67,7 +80,7 @@ export interface DiagramPlayer {
   rotation?: number;
   /** Optionale Pre-Snap Motion, verkettbar mit anschließender Post-Snap Route/Block (Issue #6) */
   preSnapMotion?: DiagramRoute;
-  /** Post-Snap Route, Block, Zone oder (Legacy) alleinige Motion */
+  /** Post-Snap Route, Block, Zone, Man-Coverage oder (Legacy) alleinige Motion */
   route?: DiagramRoute;
 }
 
@@ -78,6 +91,10 @@ export interface PlayDiagram {
   ballHash: BallHash;
   /** Optional eingeblendete Gegner-Formation (abgeblendet dargestellt) */
   opposingFormation?: string;
+  /** Spielfeld-Ausschnitt: Offenes Feld, Redzone oder Goalline inkl. Endzone (Issue #11) */
+  fieldZone?: FieldZoneMode;
+  /** Abstand der Line of Scrimmage zur Goalline in Yards bei Redzone/Goalline (1–25 yd) (Issue #11) */
+  yardLine?: number;
   /** Spiegelt die Darstellung vertikal an der Line of Scrimmage (y = 0) */
   flipVertical?: boolean;
   /** Vertikaler Ausschnitts-Versatz der LOS in Yards (-12 bis +12) */

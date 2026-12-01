@@ -7,12 +7,17 @@ import { isValidFormat } from './formations.ts';
 import { clampRouteDepth, clampStrokeWidth } from './routes.ts';
 import { parseTags } from './tags.ts';
 import {
+  MAX_ZONE_RADIUS_X,
+  MAX_ZONE_RADIUS_Y,
+  MIN_ZONE_RADIUS,
   PLAYBOOK_BUNDLE_TYPE,
   PLAYBOOK_BUNDLE_VERSION,
   type BallHash,
   type DiagramPlayer,
   type DiagramRoute,
+  type FieldZoneMode,
   type FormationRecord,
+  type ManCoverageTag,
   type PlayAssignment,
   type PlayDiagram,
   type PlayFormatKey,
@@ -32,7 +37,9 @@ const MAX_FORMATIONS_PER_BUNDLE = 100;
 const VALID_SIDES = new Set<PlaySide>(['offense', 'defense']);
 const VALID_UNITS = new Set<PlayUnit>(['OFFENSE', 'DEFENSE', 'SPECIAL_TEAMS']);
 const VALID_HASHES = new Set<BallHash>(['left', 'middle', 'right']);
-const VALID_ROUTE_KINDS = new Set<RouteKind>(['pass', 'block', 'motion', 'zone']);
+const VALID_ROUTE_KINDS = new Set<RouteKind>(['pass', 'block', 'motion', 'zone', 'man']);
+const VALID_MAN_TAGS = new Set<ManCoverageTag>(['MAN', 'LOCK', 'BRACKET', 'SPY', 'PRESS']);
+const VALID_FIELD_ZONES = new Set<FieldZoneMode>(['open', 'redzone', 'goalline']);
 
 function cleanText(raw: unknown, maxLen: number): string {
   if (typeof raw !== 'string') return '';
@@ -63,12 +70,19 @@ function sanitizeRoute(raw: unknown): DiagramRoute | undefined {
     points.push([dx, dy]);
   }
   const name = cleanText(r.name, 40) || undefined;
-  const zoneRadius = finiteNumber(r.zoneRadius, 1, 15) ?? undefined;
+  const zoneRadius = finiteNumber(r.zoneRadius, MIN_ZONE_RADIUS, MAX_ZONE_RADIUS_X) ?? undefined;
+  const zoneRadiusY = finiteNumber(r.zoneRadiusY, MIN_ZONE_RADIUS, MAX_ZONE_RADIUS_Y) ?? undefined;
   const strokeWidth =
     typeof r.strokeWidth === 'number' ? clampStrokeWidth(r.strokeWidth) : undefined;
   const direction = r.direction === 'left' || r.direction === 'right' ? r.direction : undefined;
   const depthYards =
     typeof r.depthYards === 'number' ? clampRouteDepth(r.depthYards) : undefined;
+  const manTag =
+    kind === 'man' && VALID_MAN_TAGS.has(r.manTag as ManCoverageTag)
+      ? (r.manTag as ManCoverageTag)
+      : undefined;
+  const targetPlayerId =
+    kind === 'man' ? cleanText(r.targetPlayerId, 32) || undefined : undefined;
 
   return {
     points,
@@ -76,9 +90,12 @@ function sanitizeRoute(raw: unknown): DiagramRoute | undefined {
     ...(name ? { name } : {}),
     ...(r.curved === true ? { curved: true } : {}),
     ...(zoneRadius !== undefined ? { zoneRadius } : {}),
+    ...(zoneRadiusY !== undefined ? { zoneRadiusY } : {}),
     ...(strokeWidth !== undefined ? { strokeWidth } : {}),
     ...(direction ? { direction } : {}),
     ...(depthYards !== undefined ? { depthYards } : {}),
+    ...(manTag ? { manTag } : {}),
+    ...(targetPlayerId ? { targetPlayerId } : {}),
   };
 }
 
@@ -128,6 +145,12 @@ export function sanitizeDiagram(raw: unknown, fallbackFormat: PlayFormatKey): Pl
   }
   if (players.length === 0) return null;
   const opposingFormation = cleanText(d.opposingFormation, 80) || undefined;
+  const rawFieldZone = VALID_FIELD_ZONES.has(d.fieldZone as FieldZoneMode)
+    ? (d.fieldZone as FieldZoneMode)
+    : undefined;
+  const fieldZone = rawFieldZone && rawFieldZone !== 'open' ? rawFieldZone : undefined;
+  const rawYardLine = finiteNumber(d.yardLine, 1, 25);
+  const yardLine = fieldZone && rawYardLine !== null ? Math.round(rawYardLine) : undefined;
   const flipVertical = d.flipVertical === true ? true : undefined;
   const rawOffset = finiteNumber(d.viewOffsetY, -12, 12);
   const viewOffsetY = rawOffset !== null && rawOffset !== 0 ? rawOffset : undefined;
@@ -136,6 +159,8 @@ export function sanitizeDiagram(raw: unknown, fallbackFormat: PlayFormatKey): Pl
     primarySide,
     ballHash,
     ...(opposingFormation ? { opposingFormation } : {}),
+    ...(fieldZone ? { fieldZone } : {}),
+    ...(yardLine !== undefined ? { yardLine } : {}),
     ...(flipVertical ? { flipVertical } : {}),
     ...(viewOffsetY !== undefined ? { viewOffsetY } : {}),
     players,

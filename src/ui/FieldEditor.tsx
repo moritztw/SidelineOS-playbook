@@ -23,10 +23,12 @@ import {
 import {
   extractFormationTuples,
   FORMATS,
+  getDefaultYardLineForZone,
   hashShiftYards,
   MAX_VIEW_OFFSET_Y,
   onHash,
   playerNames,
+  resolveFieldZoneBounds,
 } from '../domain/formations.ts';
 import {
   mirrorAssignments,
@@ -39,10 +41,13 @@ import {
   clampStrokeWidth,
   createDiagramRoute,
   DEFENSE_ACTION_KEYS,
+  DEFENSE_MAN_ACTION_KEYS,
   depthToStepsHint,
   FOOTBALL_ACTIONS,
   getDefaultRouteDepth,
   getRouteOrigin,
+  getZoneRadii,
+  MAN_COVERAGE_TAGS,
   OFFENSE_BLOCK_ACTION_KEYS,
   OFFENSE_MOTION_ACTION_KEYS,
   ROUTE_DEPTH_PRESETS,
@@ -54,12 +59,17 @@ import {
   DEFAULT_ROUTE_STROKE_WIDTH,
   MAX_ROUTE_DEPTH_YARDS,
   MAX_ROUTE_STROKE_WIDTH,
+  MAX_ZONE_RADIUS_X,
+  MAX_ZONE_RADIUS_Y,
   MIN_ROUTE_DEPTH_YARDS,
   MIN_ROUTE_STROKE_WIDTH,
+  MIN_ZONE_RADIUS,
   type BallHash,
   type BlockDirection,
   type DiagramPlayer,
+  type FieldZoneMode,
   type FormationRecord,
+  type ManCoverageTag,
   type PlayAssignment,
   type PlayDiagram,
   type PlayRecord,
@@ -67,7 +77,7 @@ import {
   type PlayerTuple,
   type RouteKind,
 } from '../domain/types.ts';
-import { FieldSvg } from './FieldSvg.tsx';
+import { FieldSvg, type ZoneUpdatePatch } from './FieldSvg.tsx';
 
 type SidebarTab = 'tools' | 'assignments' | 'details';
 
@@ -121,12 +131,13 @@ export function FieldEditor({
     play.diagram.players.find((p) => p.side === play.diagram.primarySide)?.id ?? null
   );
 
-  // Paket 1: Sidebar-Tab (#12), kontextsensitiver Zeichenmodus (#5, #9), Block-Richtung (#8), Linienstärke (#15)
+  // Paket 1–3: Sidebar-Tab (#12), Zeichenmodus (#5, #9, #10), Block-Richtung (#8), Linienstärke (#15)
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>(readOnly ? 'assignments' : 'tools');
   const [drawingMode, setDrawingMode] = useState(false);
   const [drawingRouteKind, setDrawingRouteKind] = useState<RouteKind>('pass');
   const [drawingStrokeWidth, setDrawingStrokeWidth] = useState<number>(DEFAULT_ROUTE_STROKE_WIDTH);
   const [blockDirection, setBlockDirection] = useState<BlockDirection>('auto');
+  const [manCoverageTag, setManCoverageTag] = useState<ManCoverageTag>('LOCK');
   const [draftWaypoints, setDraftWaypoints] = useState<[number, number][]>([]);
 
   const [saving, setSaving] = useState(false);
@@ -153,6 +164,7 @@ export function FieldEditor({
     setDrawingRouteKind('pass');
     setDraftWaypoints([]);
     setBlockDirection('auto');
+    setManCoverageTag('LOCK');
     setDrawingStrokeWidth(DEFAULT_ROUTE_STROKE_WIDTH);
     setDirty(false);
     setFeedback(null);
@@ -160,9 +172,9 @@ export function FieldEditor({
     setConfirmDelete(false);
   }, [play.id]);
 
-  // Sicherstellen, dass im Offense-/Defense-Kontext nur gültige Zeichenmodi aktiv sind (#9)
+  // Sicherstellen, dass im Offense-/Defense-Kontext nur gültige Zeichenmodi aktiv sind (#9, #10)
   useEffect(() => {
-    if (isOffense && drawingRouteKind === 'zone') {
+    if (isOffense && (drawingRouteKind === 'zone' || drawingRouteKind === 'man')) {
       setDrawingRouteKind('pass');
     } else if (!isOffense && (drawingRouteKind === 'block' || drawingRouteKind === 'motion')) {
       setDrawingRouteKind('pass');
@@ -187,7 +199,7 @@ export function FieldEditor({
     [diagram.players, diagram.primarySide]
   );
 
-  // Sync Linienstärke & Block-Richtung beim Spielerwechsel für intuitive Rückmeldung
+  // Sync Linienstärke, Block-Richtung & Man-Tag beim Spielerwechsel für intuitive Rückmeldung
   useEffect(() => {
     const activeStroke =
       selectedPlayer?.route?.strokeWidth ??
@@ -197,6 +209,9 @@ export function FieldEditor({
     const activeDir = selectedPlayer?.route?.direction ?? selectedPlayer?.preSnapMotion?.direction;
     if (activeDir) {
       setBlockDirection(activeDir);
+    }
+    if (selectedPlayer?.route?.manTag) {
+      setManCoverageTag(selectedPlayer.route.manTag);
     }
   }, [selectedPlayer?.id]);
 
@@ -277,11 +292,17 @@ export function FieldEditor({
     markDirty();
   };
 
-  // Issue #3: Ausgewählten Gegner-Dummy entfernen
+  // Issue #3: Ausgewählten Gegner-Dummy entfernen (und evtl. Man-Verknüpfung sauber entkoppeln)
   const handleRemoveOpposingDummy = (playerId: string) => {
     if (readOnly) return;
     setDiagram((prev) => {
-      const remaining = prev.players.filter((p) => p.id !== playerId);
+      const remaining = prev.players
+        .filter((p) => p.id !== playerId)
+        .map((p) => {
+          if (p.route?.targetPlayerId !== playerId) return p;
+          const { targetPlayerId: _detached, ...restRoute } = p.route;
+          return { ...p, route: restRoute };
+        });
       const stillHasOpposing = remaining.some((p) => p.side === opposingSide);
       return {
         ...prev,
@@ -342,6 +363,10 @@ export function FieldEditor({
         };
       }),
     }));
+    const tplTag = FOOTBALL_ACTIONS[templateName]?.manTag;
+    if (tplTag) {
+      setManCoverageTag(tplTag);
+    }
     setDrawingMode(false);
     setDraftWaypoints([]);
     markDirty();
@@ -507,9 +532,11 @@ export function FieldEditor({
       const customLabel =
         drawingRouteKind === 'zone'
           ? 'Zone'
-          : drawingRouteKind === 'block'
-            ? 'Block'
-            : 'Custom';
+          : drawingRouteKind === 'man'
+            ? manCoverageTag
+            : drawingRouteKind === 'block'
+              ? 'Block'
+              : 'Custom';
 
       setDiagram((prev) => ({
         ...prev,
@@ -522,7 +549,8 @@ export function FieldEditor({
                   kind: drawingRouteKind,
                   name: customLabel,
                   points: relPoints,
-                  ...(drawingRouteKind === 'zone' ? { zoneRadius: 4.5 } : {}),
+                  ...(drawingRouteKind === 'zone' ? { zoneRadius: 4.5, zoneRadiusY: 3.5 } : {}),
+                  ...(drawingRouteKind === 'man' ? { manTag: manCoverageTag } : {}),
                   ...(sw !== undefined ? { strokeWidth: sw } : {}),
                 },
               }
@@ -533,6 +561,135 @@ export function FieldEditor({
 
     setDrawingMode(false);
     setDraftWaypoints([]);
+    markDirty();
+  };
+
+  // Issue #4: Defense-Zone direkt auf dem Feld oder über Regler verschieben / skalieren
+  const handleUpdateZone = (playerId: string, patch: ZoneUpdatePatch) => {
+    if (readOnly) return;
+    setDiagram((prev) => ({
+      ...prev,
+      players: prev.players.map((p) => {
+        if (p.id !== playerId || p.route?.kind !== 'zone') return p;
+        const [originX, originY] = getRouteOrigin(p);
+        let nextPoints = p.route.points;
+        if (patch.centerX !== undefined && patch.centerY !== undefined) {
+          const dx = Math.round((patch.centerX - originX) * 10) / 10;
+          const dy = Math.round((patch.centerY - originY) * 10) / 10;
+          if (p.route.points.length >= 2) {
+            nextPoints = [...p.route.points.slice(0, -1), [dx, dy]];
+          } else {
+            nextPoints = [
+              [0, 0],
+              [dx, dy],
+            ];
+          }
+        }
+        const nextRx =
+          patch.zoneRadius !== undefined
+            ? Math.max(MIN_ZONE_RADIUS, Math.min(MAX_ZONE_RADIUS_X, Math.round(patch.zoneRadius * 2) / 2))
+            : p.route.zoneRadius;
+        const nextRy =
+          patch.zoneRadiusY !== undefined
+            ? Math.max(
+                MIN_ZONE_RADIUS,
+                Math.min(MAX_ZONE_RADIUS_Y, Math.round(patch.zoneRadiusY * 2) / 2)
+              )
+            : p.route.zoneRadiusY;
+
+        return {
+          ...p,
+          route: {
+            ...p.route,
+            points: nextPoints,
+            ...(nextRx !== undefined ? { zoneRadius: nextRx } : {}),
+            ...(nextRy !== undefined ? { zoneRadiusY: nextRy } : {}),
+          },
+        };
+      }),
+    }));
+    markDirty();
+  };
+
+  // Issue #10: Man-to-Man Coverage direkt an gegnerischen Spieler anknüpfen
+  const handleLinkManTarget = (targetPlayerId: string) => {
+    if (readOnly || !selectedPlayer || selectedPlayer.side !== diagram.primarySide) return;
+    const target = diagram.players.find((p) => p.id === targetPlayerId);
+    if (!target || target.side === selectedPlayer.side) return;
+    const [originX, originY] = getRouteOrigin(selectedPlayer);
+    const dx = Math.round((target.x - originX) * 10) / 10;
+    const dy = Math.round((target.y - originY) * 10) / 10;
+    const sw = clampStrokeWidth(drawingStrokeWidth);
+
+    setDiagram((prev) => ({
+      ...prev,
+      players: prev.players.map((p) =>
+        p.id === selectedPlayer.id
+          ? {
+              ...p,
+              route: {
+                kind: 'man',
+                name: manCoverageTag,
+                manTag: manCoverageTag,
+                targetPlayerId,
+                points: [
+                  [0, 0],
+                  [dx, dy],
+                ],
+                ...(sw !== undefined ? { strokeWidth: sw } : {}),
+              },
+            }
+          : p
+      ),
+    }));
+    setDrawingMode(false);
+    setDraftWaypoints([]);
+    markDirty();
+  };
+
+  // Issue #10: Coverage-Tag (LOCK, BRACKET, SPY, PRESS, MAN) live umschalten
+  const handleChangeManTag = (nextTag: ManCoverageTag) => {
+    setManCoverageTag(nextTag);
+    if (readOnly || !selectedPlayer || selectedPlayer.route?.kind !== 'man') return;
+    setDiagram((prev) => ({
+      ...prev,
+      players: prev.players.map((p) => {
+        if (p.id !== selectedPlayer.id || p.route?.kind !== 'man') return p;
+        const wasTagName =
+          !p.route.name || (MAN_COVERAGE_TAGS as readonly string[]).includes(p.route.name);
+        return {
+          ...p,
+          route: {
+            ...p.route,
+            manTag: nextTag,
+            ...(wasTagName ? { name: nextTag } : {}),
+          },
+        };
+      }),
+    }));
+    markDirty();
+  };
+
+  // Issue #11: Feld-Layout (Offenes Feld, Redzone, Goalline) & Yard-Linie umschalten
+  const handleChangeFieldZone = (nextZone: FieldZoneMode) => {
+    if (readOnly) return;
+    setDiagram((prev) => ({
+      ...prev,
+      fieldZone: nextZone === 'open' ? undefined : nextZone,
+      yardLine: nextZone === 'open' ? undefined : getDefaultYardLineForZone(nextZone),
+      viewOffsetY: undefined,
+    }));
+    markDirty();
+  };
+
+  const handleChangeYardLine = (nextYardLine: number) => {
+    if (readOnly) return;
+    const clamped = Math.max(1, Math.min(25, Math.round(nextYardLine)));
+    setDiagram((prev) => ({
+      ...prev,
+      yardLine: clamped,
+      viewOffsetY: undefined,
+    }));
     markDirty();
   };
 
@@ -701,7 +858,7 @@ export function FieldEditor({
     assignments,
   };
 
-  // Kontext-spezifische Zeichenmodi (#5 & #9)
+  // Kontext-spezifische Zeichenmodi (#5, #9 & #10)
   const drawModeOptions: Array<{ kind: RouteKind; label: string; ctaLabel: string }> = isOffense
     ? [
         { kind: 'pass', label: t('drawModeRoute'), ctaLabel: t('startDrawingRoute') },
@@ -711,10 +868,35 @@ export function FieldEditor({
     : [
         { kind: 'pass', label: t('drawModeDefensePath'), ctaLabel: t('startDrawingRoute') },
         { kind: 'zone', label: t('drawModeZone'), ctaLabel: t('startDrawingZone') },
+        { kind: 'man', label: t('drawModeMan'), ctaLabel: t('startDrawingMan') },
       ];
 
   const activeDrawOption =
     drawModeOptions.find((opt) => opt.kind === drawingRouteKind) ?? drawModeOptions[0];
+
+  const activeFieldZone: FieldZoneMode = diagram.fieldZone ?? 'open';
+  const fieldZoneBounds = resolveFieldZoneBounds(diagram);
+  const yardLinePresets = activeFieldZone === 'goalline' ? [1, 2, 3, 5, 7] : [5, 10, 12, 15, 20, 25];
+
+  const formatRouteLabel = (player: DiagramPlayer): string | null => {
+    const r = player.route;
+    if (!r) return null;
+    if (r.kind === 'man') {
+      const tag = r.manTag ?? 'MAN';
+      const target = r.targetPlayerId
+        ? diagram.players.find((p) => p.id === r.targetPlayerId)
+        : null;
+      if (target) return `${tag} → ${target.label}`;
+      if (r.name && r.name !== tag) return `${r.name} (${tag})`;
+      return tag;
+    }
+    if (r.kind === 'zone') {
+      const [rx, ry] = getZoneRadii(r);
+      return `${r.name ?? 'Zone'} (${rx}×${ry} yd)`;
+    }
+    const base = r.name ?? r.kind;
+    return r.depthYards !== undefined ? `${base} (${r.depthYards} yd)` : base;
+  };
 
   return (
     <div className="space-y-3">
@@ -870,6 +1052,53 @@ export function FieldEditor({
               </div>
             </div>
 
+            {/* Feld-Bereich: Offenes Feld, Redzone, Goalline (#11) */}
+            <div className="flex items-center gap-1.5">
+              <span className="text-xs text-sl-muted">{t('fieldZoneLabel')}:</span>
+              <div className="inline-flex rounded-md bg-sl-canvas p-0.5 border border-sl-border">
+                {(['open', 'redzone', 'goalline'] as const).map((fz) => {
+                  const label =
+                    fz === 'open'
+                      ? t('fieldZoneOpen')
+                      : fz === 'redzone'
+                        ? t('fieldZoneRedzone')
+                        : t('fieldZoneGoalline');
+                  return (
+                    <button
+                      key={fz}
+                      type="button"
+                      disabled={readOnly}
+                      onClick={() => handleChangeFieldZone(fz)}
+                      className={`px-2 py-0.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                        activeFieldZone === fz
+                          ? 'bg-sl-elevated text-sl-heading'
+                          : 'text-sl-muted hover:text-sl-primary'
+                      } disabled:opacity-40`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+              {fieldZoneBounds && (
+                <select
+                  aria-label={t('yardLineLabel')}
+                  disabled={readOnly}
+                  value={fieldZoneBounds.yardLine}
+                  onChange={(e) => handleChangeYardLine(Number.parseInt(e.target.value, 10))}
+                  className="rounded-md border border-sl-border bg-sl-canvas px-1.5 py-0.5 font-mono text-xs tabular-nums text-sl-primary focus:border-sl-accent focus:outline-none disabled:opacity-60"
+                >
+                  {Array.from(new Set([...yardLinePresets, fieldZoneBounds.yardLine]))
+                    .sort((a, b) => a - b)
+                    .map((yd) => (
+                      <option key={yd} value={yd}>
+                        {yd} yd
+                      </option>
+                    ))}
+                </select>
+              )}
+            </div>
+
             {/* LOS-Position / Feld-Ausschnitt verschieben */}
             {!readOnly && (
               <div className="flex items-center gap-1.5">
@@ -951,6 +1180,7 @@ export function FieldEditor({
               selectedPlayerId={selectedPlayerId}
               drawingMode={drawingMode}
               drawingRouteKind={drawingRouteKind}
+              drawingManTag={manCoverageTag}
               drawingStrokeWidth={drawingStrokeWidth}
               draftWaypoints={draftWaypoints}
               className="lg:max-h-[calc(100vh-14.5rem)] mx-auto"
@@ -960,6 +1190,8 @@ export function FieldEditor({
                 setDraftWaypoints([]);
               }}
               onMovePlayer={handleMovePlayer}
+              onUpdateZone={handleUpdateZone}
+              onLinkManTarget={handleLinkManTarget}
               onFieldClick={handleFieldClickWaypoint}
               onPanView={handlePanView}
             />
@@ -975,12 +1207,16 @@ export function FieldEditor({
                     {drawingMode
                       ? drawingRouteKind === 'zone'
                         ? 'Klicke Zielpunkt für Zone auf das Spielfeld, dann „Zeichnen beenden“.'
-                        : drawingRouteKind === 'motion'
-                          ? 'Klicke Pre-Snap-Bewegungspunkte (verkettbar mit Route/Block), dann „Zeichnen beenden“.'
-                          : selectedPlayer?.preSnapMotion
-                            ? 'Klicke Wegpunkte ab Motion-Endpunkt, dann „Zeichnen beenden“.'
-                            : 'Klicke Wegpunkte auf das Spielfeld, dann „Zeichnen beenden“.'
-                      : 'Spieler & Gegner-Dummies ziehen · Freie Fläche vertikal ziehen verschiebt LOS.'}
+                        : drawingRouteKind === 'man'
+                          ? 'Klicke einen Gegner-Spieler (automatisch verknüpft) oder einen freien Zielpunkt auf dem Feld.'
+                          : drawingRouteKind === 'motion'
+                            ? 'Klicke Pre-Snap-Bewegungspunkte (verkettbar mit Route/Block), dann „Zeichnen beenden“.'
+                            : selectedPlayer?.preSnapMotion
+                              ? 'Klicke Wegpunkte ab Motion-Endpunkt, dann „Zeichnen beenden“.'
+                              : 'Klicke Wegpunkte auf das Spielfeld, dann „Zeichnen beenden“.'
+                      : isOffense
+                        ? 'Spieler & Gegner-Dummies ziehen · Freie Fläche vertikal ziehen verschiebt LOS.'
+                        : 'Spieler & Zonen ziehen (Anfasser skalieren Größe) · Freie Fläche vertikal ziehen verschiebt LOS.'}
                   </span>
                 </div>
                 {selectedPlayer && (
@@ -1085,10 +1321,7 @@ export function FieldEditor({
                           )}
                           {selectedPlayer.route && (
                             <span className="inline-flex items-center gap-1 rounded border border-sl-accent/60 bg-sl-elevated px-1.5 py-0.5 font-medium text-sl-heading">
-                              {selectedPlayer.route.name ?? selectedPlayer.route.kind}
-                              {selectedPlayer.route.depthYards !== undefined
-                                ? ` (${selectedPlayer.route.depthYards} yd)`
-                                : ''}
+                              {formatRouteLabel(selectedPlayer)}
                               <button
                                 type="button"
                                 onClick={handleClearPostSnapOnly}
@@ -1394,28 +1627,140 @@ export function FieldEditor({
                         </div>
                       </>
                     ) : (
-                      /* DEFENSE-KONTEXT: Nur Defense-Coverage & Blitz (#9) */
-                      <div>
-                        <p className="text-xs text-sl-muted mb-1.5">Defense-Coverage & Blitz</p>
-                        <div className="grid grid-cols-2 gap-1.5">
-                          {DEFENSE_ACTION_KEYS.map((aName) => {
-                            const tpl = FOOTBALL_ACTIONS[aName];
-                            const active = selectedPlayer.route?.name === aName;
-                            return (
-                              <button
-                                key={aName}
-                                type="button"
-                                onClick={() => handleApplyRouteTemplate(aName)}
-                                className={`rounded-md border px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                                  active
-                                    ? 'border-sl-accent bg-sl-elevated text-sl-heading'
-                                    : 'border-sl-border bg-sl-canvas text-sl-primary hover:bg-sl-elevated'
-                                }`}
-                              >
-                                {tpl.labelDe}
-                              </button>
-                            );
-                          })}
+                      /* DEFENSE-KONTEXT: Zone-Coverage (#4), Blitz (#9) & Man-to-Man (#10) */
+                      <div className="space-y-3">
+                        <div>
+                          <p className="text-xs text-sl-muted mb-1.5">Defense-Coverage & Blitz</p>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            {DEFENSE_ACTION_KEYS.map((aName) => {
+                              const tpl = FOOTBALL_ACTIONS[aName];
+                              const active = selectedPlayer.route?.name === aName;
+                              return (
+                                <button
+                                  key={aName}
+                                  type="button"
+                                  onClick={() => handleApplyRouteTemplate(aName)}
+                                  className={`rounded-md border px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                                    active
+                                      ? 'border-sl-accent bg-sl-elevated text-sl-heading'
+                                      : 'border-sl-border bg-sl-canvas text-sl-primary hover:bg-sl-elevated'
+                                  }`}
+                                >
+                                  {tpl.labelDe}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        {/* Issue #4: Zonen-Größe (Breite & Tiefe) feinjustieren */}
+                        {selectedPlayer.route?.kind === 'zone' && (() => {
+                          const [rx, ry] = getZoneRadii(selectedPlayer.route);
+                          return (
+                            <div className="rounded-lg border border-sl-border bg-sl-canvas p-2.5 space-y-2">
+                              <div className="flex items-center justify-between text-[11px]">
+                                <span className="font-medium text-sl-heading">{t('zoneSizeTitle')}</span>
+                                <span className="font-mono tabular-nums text-sl-muted">
+                                  {rx} × {ry} yd
+                                </span>
+                              </div>
+
+                              <div className="space-y-1">
+                                <div className="flex items-center justify-between text-[11px]">
+                                  <label htmlFor="zone-width-slider" className="text-sl-muted">
+                                    {t('zoneWidthLabel')}
+                                  </label>
+                                  <span className="font-mono tabular-nums text-sl-primary">{rx} yd</span>
+                                </div>
+                                <input
+                                  id="zone-width-slider"
+                                  type="range"
+                                  min={MIN_ZONE_RADIUS}
+                                  max={MAX_ZONE_RADIUS_X}
+                                  step={0.5}
+                                  value={rx}
+                                  onChange={(e) =>
+                                    handleUpdateZone(selectedPlayer.id, {
+                                      zoneRadius: Number.parseFloat(e.target.value),
+                                    })
+                                  }
+                                  className="w-full accent-sl-accent h-1.5 cursor-pointer"
+                                />
+                              </div>
+
+                              <div className="space-y-1">
+                                <div className="flex items-center justify-between text-[11px]">
+                                  <label htmlFor="zone-depth-slider" className="text-sl-muted">
+                                    {t('zoneDepthLabel')}
+                                  </label>
+                                  <span className="font-mono tabular-nums text-sl-primary">{ry} yd</span>
+                                </div>
+                                <input
+                                  id="zone-depth-slider"
+                                  type="range"
+                                  min={MIN_ZONE_RADIUS}
+                                  max={MAX_ZONE_RADIUS_Y}
+                                  step={0.5}
+                                  value={ry}
+                                  onChange={(e) =>
+                                    handleUpdateZone(selectedPlayer.id, {
+                                      zoneRadiusY: Number.parseFloat(e.target.value),
+                                    })
+                                  }
+                                  className="w-full accent-sl-accent h-1.5 cursor-pointer"
+                                />
+                              </div>
+                            </div>
+                          );
+                        })()}
+
+                        {/* Issue #10: Man-to-Man Coverage Presets & Coverage-Tag */}
+                        <div className="space-y-2 border-t border-sl-border pt-3">
+                          <p className="text-xs text-sl-muted">{t('manCoverageTitle')}</p>
+                          <div className="grid grid-cols-3 gap-1.5">
+                            {DEFENSE_MAN_ACTION_KEYS.map((mName) => {
+                              const tpl = FOOTBALL_ACTIONS[mName];
+                              const active = selectedPlayer.route?.name === mName;
+                              return (
+                                <button
+                                  key={mName}
+                                  type="button"
+                                  onClick={() => handleApplyRouteTemplate(mName)}
+                                  className={`rounded-md border px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                                    active
+                                      ? 'border-sl-accent bg-sl-elevated text-sl-heading'
+                                      : 'border-sl-border bg-sl-canvas text-sl-primary hover:bg-sl-elevated'
+                                  }`}
+                                >
+                                  {tpl.labelDe}
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          <div className="space-y-1">
+                            <span className="text-[11px] text-sl-muted">{t('manTagLabel')}</span>
+                            <div className="grid grid-cols-5 gap-1">
+                              {MAN_COVERAGE_TAGS.map((tag) => (
+                                <button
+                                  key={tag}
+                                  type="button"
+                                  onClick={() => handleChangeManTag(tag)}
+                                  className={`rounded border py-1 font-mono text-[10px] font-semibold transition-colors ${
+                                    manCoverageTag === tag
+                                      ? 'border-sl-accent bg-sl-elevated text-sl-heading'
+                                      : 'border-sl-border bg-sl-canvas text-sl-muted hover:text-sl-primary'
+                                  }`}
+                                >
+                                  {tag}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <p className="text-[10px] text-sl-muted">
+                            Tipp: Modus „{t('drawModeMan')}“ starten und Offense-Gegner auf dem Feld anklicken für dynamische Verknüpfung.
+                          </p>
                         </div>
                       </div>
                     )}
@@ -1568,12 +1913,9 @@ export function FieldEditor({
                     if (player.preSnapMotion?.name) {
                       routeLabelParts.push(player.preSnapMotion.name);
                     }
-                    if (player.route?.name) {
-                      routeLabelParts.push(
-                        player.route.depthYards !== undefined
-                          ? `${player.route.name} (${player.route.depthYards} yd)`
-                          : player.route.name
-                      );
+                    const formattedRoute = formatRouteLabel(player);
+                    if (formattedRoute) {
+                      routeLabelParts.push(formattedRoute);
                     }
                     const autoSummary = routeLabelParts.join(' → ');
                     return (

@@ -459,12 +459,43 @@ export function extractFormationTuples(diagram: PlayDiagram, side: PlaySide): Pl
 
 export const MAX_VIEW_OFFSET_Y = 12;
 
+export function getDefaultYardLineForZone(fieldZone: PlayDiagram['fieldZone']): number | undefined {
+  if (fieldZone === 'goalline') return 3;
+  if (fieldZone === 'redzone') return 15;
+  return undefined;
+}
+
+/**
+ * Liefert Goalline- und Endzonen-Grenzen in Offense-Yards (negativ = Downfield)
+ * oder `null` im Standard-Modus („Offenes Feld“).
+ */
+export function resolveFieldZoneBounds(
+  diagram: Pick<PlayDiagram, 'fieldZone' | 'yardLine'>
+): { fieldZone: 'redzone' | 'goalline'; yardLine: number; goalLineY: number; endzoneBackY: number } | null {
+  if (diagram.fieldZone !== 'redzone' && diagram.fieldZone !== 'goalline') {
+    return null;
+  }
+  const fallback = diagram.fieldZone === 'goalline' ? 3 : 15;
+  const raw =
+    typeof diagram.yardLine === 'number' && Number.isFinite(diagram.yardLine)
+      ? diagram.yardLine
+      : fallback;
+  const yardLine = Math.max(1, Math.min(25, Math.round(raw)));
+  return {
+    fieldZone: diagram.fieldZone,
+    yardLine,
+    goalLineY: -yardLine,
+    endzoneBackY: -(yardLine + 10),
+  };
+}
+
 /**
  * Berechnet Achsenrichtungen und sichtbares Yard-Fenster für Offense/Defense,
- * vertikale LOS-Spiegelung (`flipVertical`) und vertikales Feld-Panning (`viewOffsetY`).
+ * vertikale LOS-Spiegelung (`flipVertical`), vertikales Feld-Panning (`viewOffsetY`)
+ * sowie Redzone-/Goalline-Endzonen-Layouts (Issue #11).
  */
 export function computeFieldViewport(
-  diagram: Pick<PlayDiagram, 'primarySide' | 'flipVertical' | 'viewOffsetY'>
+  diagram: Pick<PlayDiagram, 'primarySide' | 'flipVertical' | 'viewOffsetY' | 'fieldZone' | 'yardLine'>
 ): {
   dirX: 1 | -1;
   dirY: 1 | -1;
@@ -476,10 +507,18 @@ export function computeFieldViewport(
   const baseDirY: 1 | -1 = diagram.primarySide === 'offense' ? 1 : -1;
   const dirY: 1 | -1 = diagram.flipVertical ? (baseDirY === 1 ? -1 : 1) : baseDirY;
 
-  // Die tiefere Seite (Defense / Downfield-Routen) erhält automatisch 18 yd,
-  // das Offense-Backfield 10 yd — unabhängig von Perspektive oder LOS-Spiegelung.
-  const baseTop = dirY === 1 ? -18 : -10;
-  const baseBottom = dirY === 1 ? 10 : 18;
+  const zoneBounds = resolveFieldZoneBounds(diagram);
+  // Standard-Modus: 18 yd Downfield, 10 yd Backfield.
+  // Redzone/Goalline: Downfield deckt automatisch die komplette Endzone + 1 yd Puffer ab.
+  const downfieldSpan = zoneBounds
+    ? zoneBounds.fieldZone === 'goalline'
+      ? Math.max(15, Math.abs(zoneBounds.endzoneBackY) + 2)
+      : Math.max(18, Math.abs(zoneBounds.endzoneBackY) + 1)
+    : 18;
+  const backfieldSpan = zoneBounds?.fieldZone === 'redzone' ? 9 : 10;
+
+  const baseTop = dirY === 1 ? -downfieldSpan : -backfieldSpan;
+  const baseBottom = dirY === 1 ? backfieldSpan : downfieldSpan;
 
   const rawOffset =
     typeof diagram.viewOffsetY === 'number' && Number.isFinite(diagram.viewOffsetY)

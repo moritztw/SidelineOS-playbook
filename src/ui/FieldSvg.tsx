@@ -1,17 +1,29 @@
-import React, { useRef, useState } from 'react';
+import React, { useId, useRef, useState } from 'react';
 import {
   computeFieldViewport,
   FORMATS,
   hashShiftYards,
   MAX_VIEW_OFFSET_Y,
+  resolveFieldZoneBounds,
 } from '../domain/formations.ts';
-import { getRouteOrigin } from '../domain/routes.ts';
+import { getRouteOrigin, getZoneRadii } from '../domain/routes.ts';
 import {
   DEFAULT_ROUTE_STROKE_WIDTH,
+  MAX_ZONE_RADIUS_X,
+  MAX_ZONE_RADIUS_Y,
+  MIN_ZONE_RADIUS,
   type DiagramPlayer,
+  type ManCoverageTag,
   type PlayDiagram,
   type RouteKind,
 } from '../domain/types.ts';
+
+export interface ZoneUpdatePatch {
+  centerX?: number;
+  centerY?: number;
+  zoneRadius?: number;
+  zoneRadiusY?: number;
+}
 
 interface FieldSvgProps {
   diagram: PlayDiagram;
@@ -21,12 +33,15 @@ interface FieldSvgProps {
   drawingMode?: boolean;
   drawingRouteKind?: RouteKind;
   drawingStrokeWidth?: number;
+  drawingManTag?: ManCoverageTag;
   draftWaypoints?: [number, number][];
   printMode?: boolean;
   compact?: boolean;
   className?: string;
   onSelectPlayer?: (playerId: string | null) => void;
   onMovePlayer?: (playerId: string, x: number, y: number) => void;
+  onUpdateZone?: (playerId: string, patch: ZoneUpdatePatch) => void;
+  onLinkManTarget?: (targetPlayerId: string) => void;
   onFieldClick?: (yardX: number, yardY: number) => void;
   onPanView?: (viewOffsetY: number) => void;
 }
@@ -67,6 +82,12 @@ function endSegmentAngle(pts: [number, number][]): number {
   return Math.atan2(y2 - y1, x2 - x1);
 }
 
+type ZoneDragState = {
+  playerId: string;
+  mode: 'move' | 'resize-x' | 'resize-y';
+  pointerId: number;
+};
+
 export function FieldSvg({
   diagram,
   interactive = false,
@@ -75,17 +96,22 @@ export function FieldSvg({
   drawingMode = false,
   drawingRouteKind = 'pass',
   drawingStrokeWidth = DEFAULT_ROUTE_STROKE_WIDTH,
+  drawingManTag = 'LOCK',
   draftWaypoints = [],
   printMode = false,
   compact = false,
   className = '',
   onSelectPlayer,
   onMovePlayer,
+  onUpdateZone,
+  onLinkManTarget,
   onFieldClick,
   onPanView,
 }: FieldSvgProps) {
+  const patternId = useId().replace(/:/g, '');
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [zoneDrag, setZoneDrag] = useState<ZoneDragState | null>(null);
   const [panning, setPanning] = useState(false);
   const panStateRef = useRef<{
     pointerId: number;
@@ -98,6 +124,7 @@ export function FieldSvg({
   const formatDef = FORMATS[diagram.format] ?? FORMATS['11-man tackle'];
   const halfW = formatDef.width / 2;
   const { dirX, dirY, topYards, bottomYards, viewOffsetY } = computeFieldViewport(diagram);
+  const zoneBounds = resolveFieldZoneBounds(diagram);
   const spanYards = bottomYards - topYards;
 
   // Offense-relative Yards -> SVG-Koordinaten
@@ -133,14 +160,37 @@ export function FieldSvg({
   };
 
   const clampYardY = (rawYardY: number, margin: number): number => {
-    const screenY = rawYardY * dirY;
+    let clampedOffY = rawYardY;
+    // Bei Redzone/Goalline bleibt der Spieler innerhalb der Endzonen-Rücklinie
+    if (zoneBounds) {
+      clampedOffY = Math.max(zoneBounds.endzoneBackY + 0.5, clampedOffY);
+    }
+    const screenY = clampedOffY * dirY;
     const clampedScreenY = Math.max(topYards + margin, Math.min(bottomYards - margin, screenY));
     return roundHalfYard(clampedScreenY * dirY);
   };
 
+  const selectedPlayer = selectedPlayerId
+    ? diagram.players.find((p) => p.id === selectedPlayerId) ?? null
+    : null;
+
   const handlePointerDownPlayer = (e: React.PointerEvent, player: DiagramPlayer) => {
     if (!interactive) return;
     e.stopPropagation();
+
+    // Issue #10: Im Man-to-Man-Zeichenmodus klickt der Coach direkt auf den zu deckenden Gegenspieler
+    if (
+      !readOnly &&
+      drawingMode &&
+      drawingRouteKind === 'man' &&
+      selectedPlayer &&
+      player.side !== selectedPlayer.side &&
+      onLinkManTarget
+    ) {
+      onLinkManTarget(player.id);
+      return;
+    }
+
     onSelectPlayer?.(player.id);
     // Issue #3: Sowohl eigene Spieler als auch Gegner-Dummies sind frei verschiebbar
     if (readOnly || drawingMode) return;
@@ -169,8 +219,61 @@ export function FieldSvg({
     }
   };
 
+  // Issue #4: Defensive Zonen direkt auf dem Feld verschieben & über Handles skalieren
+  const handlePointerDownZone = (
+    e: React.PointerEvent,
+    player: DiagramPlayer,
+    mode: ZoneDragState['mode']
+  ) => {
+    if (!interactive || readOnly || drawingMode || !onUpdateZone) return;
+    e.stopPropagation();
+    onSelectPlayer?.(player.id);
+    (e.currentTarget as Element).setPointerCapture(e.pointerId);
+    setZoneDrag({ playerId: player.id, mode, pointerId: e.pointerId });
+  };
+
+  const handlePointerMoveZone = (e: React.PointerEvent, player: DiagramPlayer) => {
+    if (!zoneDrag || zoneDrag.playerId !== player.id || !onUpdateZone || !player.route) return;
+    const svgCoords = clientToSvgCoords(e.clientX, e.clientY);
+    if (!svgCoords) return;
+    const [rawYx, rawYy] = toYards(svgCoords[0], svgCoords[1]);
+    const [originX, originY] = getRouteOrigin(player);
+    const lastOffset = player.route.points[player.route.points.length - 1] ?? [0, 0];
+    const centerX = originX + lastOffset[0];
+    const centerY = originY + lastOffset[1];
+
+    if (zoneDrag.mode === 'move') {
+      const nextX = Math.max(-(halfW - 1), Math.min(halfW - 1, roundHalfYard(rawYx)));
+      const nextY = clampYardY(rawYy, 1);
+      onUpdateZone(player.id, { centerX: nextX, centerY: nextY });
+    } else if (zoneDrag.mode === 'resize-x') {
+      const nextRx = Math.max(
+        MIN_ZONE_RADIUS,
+        Math.min(MAX_ZONE_RADIUS_X, roundHalfYard(Math.abs(rawYx - centerX)))
+      );
+      onUpdateZone(player.id, { zoneRadius: nextRx });
+    } else if (zoneDrag.mode === 'resize-y') {
+      const nextRy = Math.max(
+        MIN_ZONE_RADIUS,
+        Math.min(MAX_ZONE_RADIUS_Y, roundHalfYard(Math.abs(rawYy - centerY)))
+      );
+      onUpdateZone(player.id, { zoneRadiusY: nextRy });
+    }
+  };
+
+  const handlePointerUpZone = (e: React.PointerEvent) => {
+    if (!zoneDrag) return;
+    suppressClickRef.current = true;
+    try {
+      (e.currentTarget as Element).releasePointerCapture(zoneDrag.pointerId);
+    } catch {
+      // Bereits freigegeben
+    }
+    setZoneDrag(null);
+  };
+
   const handlePointerDownField = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (!interactive || readOnly || drawingMode || !onPanView || draggingId) return;
+    if (!interactive || readOnly || drawingMode || !onPanView || draggingId || zoneDrag) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     panStateRef.current = {
       pointerId: e.pointerId,
@@ -232,17 +335,31 @@ export function FieldSvg({
     onSelectPlayer?.(null);
   };
 
-  // Dynamische 5-Yard-Linien & 1-Yard-Hash-Ticks passend zum aktuellen Sichtfenster
+  // Dynamische 5-Yard-Linien & 1-Yard-Hash-Ticks passend zum Sichtfenster & Feld-Modus (#11)
   const firstYard = Math.ceil(topYards);
   const lastYard = Math.floor(bottomYards);
-  const yardLines: number[] = [];
+  const yardLines: Array<{ screenY: number; label: string }> = [];
   const hashTicks: number[] = [];
-  for (let y = firstYard; y <= lastYard; y += 1) {
-    if (y === 0) continue;
-    if (y % 5 === 0) {
-      yardLines.push(y);
+
+  for (let sy = firstYard; sy <= lastYard; sy += 1) {
+    const offenseYard = sy * dirY;
+    if (zoneBounds) {
+      // Keine Yard-Linien/Hashes innerhalb oder hinter der Endzone zeichnen
+      if (offenseYard <= zoneBounds.goalLineY) continue;
+      const distFromGoal = offenseYard - zoneBounds.goalLineY;
+      if (distFromGoal % 5 === 0) {
+        yardLines.push({ screenY: sy, label: `${distFromGoal}` });
+      } else if (sy !== 0) {
+        hashTicks.push(sy);
+      }
     } else {
-      hashTicks.push(y);
+      if (sy === 0) continue;
+      if (sy % 5 === 0) {
+        const label = offenseYard < 0 ? `+${Math.abs(offenseYard)} yd` : `-${offenseYard} yd`;
+        yardLines.push({ screenY: sy, label });
+      } else {
+        hashTicks.push(sy);
+      }
     }
   }
 
@@ -250,11 +367,15 @@ export function FieldSvg({
   const fieldBg = printMode ? '#ffffff' : 'var(--sl-bg-canvas)';
   const fieldSurface = printMode ? '#ffffff' : 'var(--sl-bg-surface)';
   const lineColor = printMode ? '#cbd5e1' : 'var(--sl-border-strong)';
+  const goalLineColor = printMode ? '#0f172a' : 'var(--sl-text-heading)';
   const losColor = printMode ? '#0f172a' : 'var(--sl-accent)';
   const offenseColor = printMode ? '#111827' : 'var(--sl-text-heading)';
   const defenseColor = printMode ? '#b91c1c' : '#ef4444';
+  const manColor = printMode ? '#991b1b' : '#f97316';
   const routeMotionColor = printMode ? '#475569' : 'var(--sl-text-muted)';
   const zoneFill = printMode ? 'rgba(185, 28, 28, 0.12)' : 'rgba(239, 68, 68, 0.16)';
+  const endzoneFill = printMode ? 'rgba(15, 23, 42, 0.05)' : 'rgba(245, 158, 11, 0.08)';
+  const endzoneStripe = printMode ? 'rgba(15, 23, 42, 0.09)' : 'rgba(245, 158, 11, 0.14)';
 
   const playerRadius = compact ? 13 : 15;
   const labelFontSize = compact ? 10 : 11;
@@ -265,8 +386,27 @@ export function FieldSvg({
     return aPrimary - bPrimary;
   });
 
-  const selectedPlayer = selectedPlayerId
-    ? diagram.players.find((p) => p.id === selectedPlayerId) ?? null
+  // Redzone / Goalline SVG-Geometrie (#11)
+  const ezGeom = zoneBounds
+    ? (() => {
+        const goalSvgY = zoneBounds.goalLineY * dirY * SCALE;
+        const backSvgY = zoneBounds.endzoneBackY * dirY * SCALE;
+        const ezTop = Math.min(goalSvgY, backSvgY);
+        const ezBottom = Math.max(goalSvgY, backSvgY);
+        const ezHeight = Math.abs(backSvgY - goalSvgY);
+        // Spielfeld-Körper (ohne Aus-Bereich hinter der Endzone)
+        const playFieldTop = dirY === 1 ? ezTop : minY;
+        const playFieldBottom = dirY === 1 ? minY + heightSvg : ezBottom;
+        return {
+          goalSvgY,
+          backSvgY,
+          ezTop,
+          ezBottom,
+          ezHeight,
+          playFieldTop,
+          playFieldHeight: Math.max(0, playFieldBottom - playFieldTop),
+        };
+      })()
     : null;
 
   return (
@@ -291,48 +431,139 @@ export function FieldSvg({
             : ''
       } ${className}`}
     >
+      {ezGeom && (
+        <defs>
+          <pattern
+            id={`ez-hatch-${patternId}`}
+            width="18"
+            height="18"
+            patternUnits="userSpaceOnUse"
+            patternTransform="rotate(45)"
+          >
+            <rect width="18" height="18" fill={endzoneFill} />
+            <line x1="0" y1="0" x2="0" y2="18" stroke={endzoneStripe} strokeWidth="4" />
+          </pattern>
+        </defs>
+      )}
+
       {/* Außenbereich & Spielfeld */}
       <rect x={minX} y={minY} width={widthSvg} height={heightSvg} fill={fieldBg} />
       <rect
         x={-halfW * SCALE}
-        y={minY}
+        y={ezGeom ? ezGeom.playFieldTop : minY}
         width={formatDef.width * SCALE}
-        height={heightSvg}
+        height={ezGeom ? ezGeom.playFieldHeight : heightSvg}
         fill={fieldSurface}
         stroke={lineColor}
         strokeWidth={2}
       />
 
-      {/* 5-Yard-Linien */}
-      {yardLines.map((yl) => {
-        const offenseYard = yl * dirY;
-        const labelText =
-          offenseYard < 0 ? `+${Math.abs(offenseYard)} yd` : `-${offenseYard} yd`;
-        return (
-          <g key={yl}>
-            <line
-              x1={-halfW * SCALE}
-              y1={yl * SCALE}
-              x2={halfW * SCALE}
-              y2={yl * SCALE}
-              stroke={lineColor}
-              strokeWidth={1}
-              strokeOpacity={printMode ? 0.8 : 0.55}
+      {/* Endzone, Goalline, End Line & 4 Pylons bei Redzone/Goalline (Issue #11) */}
+      {ezGeom && zoneBounds && (
+        <g>
+          <rect
+            x={-halfW * SCALE}
+            y={ezGeom.ezTop}
+            width={formatDef.width * SCALE}
+            height={ezGeom.ezHeight}
+            fill={`url(#ez-hatch-${patternId})`}
+          />
+
+          {/* Dezenter ENDZONE-Schriftzug */}
+          <text
+            x={0}
+            y={ezGeom.ezTop + ezGeom.ezHeight / 2}
+            textAnchor="middle"
+            dominantBaseline="central"
+            fill={printMode ? '#94a3b8' : 'var(--sl-text-subtle)'}
+            fillOpacity={printMode ? 0.5 : 0.35}
+            fontSize={compact ? 24 : 36}
+            fontWeight={800}
+            letterSpacing="0.45em"
+            fontFamily="var(--font-display, sans-serif)"
+          >
+            ENDZONE
+          </text>
+
+          {/* Goalline (kräftig durchgezogen) */}
+          <line
+            x1={-halfW * SCALE}
+            y1={ezGeom.goalSvgY}
+            x2={halfW * SCALE}
+            y2={ezGeom.goalSvgY}
+            stroke={goalLineColor}
+            strokeWidth={3.5}
+          />
+          {!compact && (
+            <text
+              x={-halfW * SCALE + 10}
+              y={ezGeom.goalSvgY + (dirY === 1 ? 13 : -6)}
+              fill={goalLineColor}
+              fontSize={10}
+              fontWeight={700}
+              fontFamily="var(--font-mono)"
+            >
+              GL
+            </text>
+          )}
+
+          {/* End Line (Endzonen-Rücklinie) */}
+          <line
+            x1={-halfW * SCALE}
+            y1={ezGeom.backSvgY}
+            x2={halfW * SCALE}
+            y2={ezGeom.backSvgY}
+            stroke={goalLineColor}
+            strokeWidth={3}
+          />
+
+          {/* 4 orange Eck-Pylons */}
+          {[
+            [-halfW * SCALE, ezGeom.goalSvgY],
+            [halfW * SCALE, ezGeom.goalSvgY],
+            [-halfW * SCALE, ezGeom.backSvgY],
+            [halfW * SCALE, ezGeom.backSvgY],
+          ].map(([px, py], idx) => (
+            <rect
+              key={`pylon-${idx}`}
+              x={px - 4.5}
+              y={py - 4.5}
+              width={9}
+              height={9}
+              rx={1.5}
+              fill="#f97316"
+              stroke={printMode ? '#111827' : '#fff7ed'}
+              strokeWidth={1.2}
             />
-            {!compact && (
-              <text
-                x={-halfW * SCALE + 10}
-                y={yl * SCALE - 4}
-                fill={printMode ? '#64748b' : 'var(--sl-text-subtle)'}
-                fontSize={10}
-                fontFamily="var(--font-mono)"
-              >
-                {labelText}
-              </text>
-            )}
-          </g>
-        );
-      })}
+          ))}
+        </g>
+      )}
+
+      {/* 5-Yard-Linien */}
+      {yardLines.map(({ screenY, label }) => (
+        <g key={screenY}>
+          <line
+            x1={-halfW * SCALE}
+            y1={screenY * SCALE}
+            x2={halfW * SCALE}
+            y2={screenY * SCALE}
+            stroke={lineColor}
+            strokeWidth={1}
+            strokeOpacity={printMode ? 0.8 : 0.55}
+          />
+          {!compact && (
+            <text
+              x={-halfW * SCALE + 10}
+              y={screenY * SCALE - 4}
+              fill={printMode ? '#64748b' : 'var(--sl-text-subtle)'}
+              fontSize={10}
+              fontFamily="var(--font-mono)"
+            >
+              {label}
+            </text>
+          )}
+        </g>
+      ))}
 
       {/* Hashmarks (nur bei Formaten mit Hash) */}
       {formatDef.hash && (
@@ -382,7 +613,7 @@ export function FieldSvg({
         <line x1={-3} y1={0} x2={3} y2={0} stroke="#ffffff" strokeWidth={1} />
       </g>
 
-      {/* Pre-Snap Motions, Routen & Zonen aller Spieler (Issues #5, #6, #15) */}
+      {/* Pre-Snap Motions, Routen, Zonen (#4) & Man-to-Man Coverage (#10) */}
       {sortedPlayers.map((player) => {
         const hasMotion = Boolean(player.preSnapMotion && player.preSnapMotion.points.length >= 2);
         const hasRoute = Boolean(player.route && player.route.points.length >= 2);
@@ -420,7 +651,6 @@ export function FieldSvg({
                 strokeDasharray="7 5"
               />
               {hasRoute ? (
-                /* Snap-Punkt-Übergang: kleiner Kreis + Richtungspfeil in den Übergang */
                 <circle
                   cx={motionLastPt[0]}
                   cy={motionLastPt[1]}
@@ -440,10 +670,113 @@ export function FieldSvg({
           );
         })();
 
-        // 2. Post-Snap Route / Block / Zone (startet bei vorhandener Pre-Snap Motion am Snap-Punkt)
+        // 2. Post-Snap Route / Block / Zone / Man-to-Man
         const routeNode = (() => {
           if (!hasRoute || !player.route) return null;
           const r = player.route;
+          const baseStroke = r.strokeWidth ?? DEFAULT_ROUTE_STROKE_WIDTH;
+          const strokeW = compact
+            ? Math.max(1.6, baseStroke * 0.85)
+            : isSelected && !printMode
+              ? baseStroke + 0.6
+              : baseStroke;
+
+          // Issue #10: Man-to-Man Coverage-Verbindungslinie + Tag (LOCK / BRACKET / SPY / PRESS / MAN)
+          if (r.kind === 'man') {
+            const linkedTarget = r.targetPlayerId
+              ? diagram.players.find((p) => p.id === r.targetPlayerId) ?? null
+              : null;
+            const startSvg = toSvg(originX, originY);
+            const rawEndSvg = linkedTarget
+              ? toSvg(linkedTarget.x, linkedTarget.y)
+              : toSvg(
+                  originX + r.points[r.points.length - 1][0],
+                  originY + r.points[r.points.length - 1][1]
+                );
+            const dxSvg = rawEndSvg[0] - startSvg[0];
+            const dySvg = rawEndSvg[1] - startSvg[1];
+            const dist = Math.hypot(dxSvg, dySvg);
+            const trimEnd = linkedTarget && dist > playerRadius + 10 ? playerRadius + 6 : 0;
+            const endSvg: [number, number] =
+              trimEnd > 0
+                ? [rawEndSvg[0] - (dxSvg / dist) * trimEnd, rawEndSvg[1] - (dySvg / dist) * trimEnd]
+                : rawEndSvg;
+            const angle = Math.atan2(endSvg[1] - startSvg[1], endSvg[0] - startSvg[0]);
+            const midX = startSvg[0] + (endSvg[0] - startSvg[0]) * 0.52;
+            const midY = startSvg[1] + (endSvg[1] - startSvg[1]) * 0.52;
+            const tagText = r.manTag ?? 'MAN';
+            const badgeW = Math.max(30, tagText.length * 6.5 + 10);
+            const covColor = isSelected && !printMode ? 'var(--sl-accent)' : manColor;
+
+            return (
+              <g key={`route-${player.id}`} opacity={isPrimary ? 1 : 0.45}>
+                <line
+                  x1={startSvg[0]}
+                  y1={startSvg[1]}
+                  x2={endSvg[0]}
+                  y2={endSvg[1]}
+                  stroke={covColor}
+                  strokeWidth={strokeW}
+                  strokeDasharray="4 3"
+                  strokeLinecap="round"
+                />
+                {/* Ziel-Markierung: Halo um gedeckten Spieler oder Ziel-Kreis auf freiem Feld */}
+                {linkedTarget ? (
+                  <circle
+                    cx={rawEndSvg[0]}
+                    cy={rawEndSvg[1]}
+                    r={playerRadius + 5}
+                    fill="none"
+                    stroke={covColor}
+                    strokeWidth={2}
+                    strokeDasharray="3 2"
+                  />
+                ) : (
+                  <circle
+                    cx={endSvg[0]}
+                    cy={endSvg[1]}
+                    r={6}
+                    fill="none"
+                    stroke={covColor}
+                    strokeWidth={2}
+                  />
+                )}
+                <polygon
+                  points="0,0 -9,-4 -9,4"
+                  fill={covColor}
+                  transform={`translate(${endSvg[0]}, ${endSvg[1]}) rotate(${(angle * 180) / Math.PI})`}
+                />
+                {/* Coverage-Tag-Badge (LOCK / BRACKET / SPY / PRESS / MAN) */}
+                {!compact && (
+                  <g transform={`translate(${midX}, ${midY})`}>
+                    <rect
+                      x={-badgeW / 2}
+                      y={-8.5}
+                      width={badgeW}
+                      height={17}
+                      rx={4}
+                      fill={printMode ? '#ffffff' : 'var(--sl-bg-canvas)'}
+                      stroke={covColor}
+                      strokeWidth={1.3}
+                    />
+                    <text
+                      x={0}
+                      y={0.5}
+                      textAnchor="middle"
+                      dominantBaseline="central"
+                      fill={covColor}
+                      fontSize={9}
+                      fontWeight={700}
+                      fontFamily="var(--font-mono)"
+                    >
+                      {tagText}
+                    </text>
+                  </g>
+                )}
+              </g>
+            );
+          }
+
           const routeColor =
             r.kind === 'motion'
               ? routeMotionColor
@@ -457,26 +790,82 @@ export function FieldSvg({
           const pathD = buildRoutePath(screenPts, r.curved);
           const lastPt = screenPts[screenPts.length - 1];
           const angle = endSegmentAngle(screenPts);
-          const baseStroke = r.strokeWidth ?? DEFAULT_ROUTE_STROKE_WIDTH;
-          const strokeW = compact
-            ? Math.max(1.6, baseStroke * 0.85)
-            : isSelected && !printMode
-              ? baseStroke + 0.6
-              : baseStroke;
+          const [zoneRxYards, zoneRyYards] = getZoneRadii(r);
+          const zoneRxPx = zoneRxYards * SCALE;
+          const zoneRyPx = zoneRyYards * SCALE;
+          const canEditZone = interactive && !readOnly && !drawingMode && isPrimary && Boolean(onUpdateZone);
 
           return (
             <g key={`route-${player.id}`} opacity={isPrimary ? 1 : 0.45}>
               {r.kind === 'zone' && (
-                <ellipse
-                  cx={lastPt[0]}
-                  cy={lastPt[1]}
-                  rx={(r.zoneRadius ?? 4.5) * SCALE}
-                  ry={(r.zoneRadius ?? 4.5) * 0.68 * SCALE}
-                  fill={zoneFill}
-                  stroke={routeColor}
-                  strokeWidth={Math.max(1.5, strokeW * 0.7)}
-                  strokeDasharray="5 4"
-                />
+                <>
+                  <ellipse
+                    cx={lastPt[0]}
+                    cy={lastPt[1]}
+                    rx={zoneRxPx}
+                    ry={zoneRyPx}
+                    fill={zoneFill}
+                    stroke={isSelected && !printMode ? 'var(--sl-accent)' : routeColor}
+                    strokeWidth={Math.max(1.5, strokeW * 0.75)}
+                    strokeDasharray="5 4"
+                    onPointerDown={
+                      canEditZone ? (e) => handlePointerDownZone(e, player, 'move') : undefined
+                    }
+                    onPointerMove={
+                      canEditZone ? (e) => handlePointerMoveZone(e, player) : undefined
+                    }
+                    onPointerUp={canEditZone ? handlePointerUpZone : undefined}
+                    onClick={canEditZone ? (e) => e.stopPropagation() : undefined}
+                    className={
+                      canEditZone
+                        ? zoneDrag?.playerId === player.id && zoneDrag.mode === 'move'
+                          ? 'cursor-grabbing'
+                          : 'cursor-move'
+                        : undefined
+                    }
+                  />
+
+                  {/* Interaktive Resize-Handles (Breite & Tiefe) bei ausgewähltem Zone-Verteidiger (#4) */}
+                  {canEditZone && isSelected && !printMode && (
+                    <g>
+                      <circle
+                        cx={lastPt[0]}
+                        cy={lastPt[1]}
+                        r={3.5}
+                        fill="var(--sl-accent)"
+                        pointerEvents="none"
+                      />
+                      {/* Horizontaler Breiten-Handle (rechts) */}
+                      <circle
+                        cx={lastPt[0] + zoneRxPx}
+                        cy={lastPt[1]}
+                        r={6}
+                        fill="var(--sl-bg-canvas)"
+                        stroke="var(--sl-accent)"
+                        strokeWidth={2}
+                        className="cursor-ew-resize"
+                        onPointerDown={(e) => handlePointerDownZone(e, player, 'resize-x')}
+                        onPointerMove={(e) => handlePointerMoveZone(e, player)}
+                        onPointerUp={handlePointerUpZone}
+                        onClick={(e) => e.stopPropagation()}
+                      />
+                      {/* Vertikaler Tiefen-Handle (oben) */}
+                      <circle
+                        cx={lastPt[0]}
+                        cy={lastPt[1] - zoneRyPx}
+                        r={6}
+                        fill="var(--sl-bg-canvas)"
+                        stroke="var(--sl-accent)"
+                        strokeWidth={2}
+                        className="cursor-ns-resize"
+                        onPointerDown={(e) => handlePointerDownZone(e, player, 'resize-y')}
+                        onPointerMove={(e) => handlePointerMoveZone(e, player)}
+                        onPointerUp={handlePointerUpZone}
+                        onClick={(e) => e.stopPropagation()}
+                      />
+                    </g>
+                  )}
+                </>
               )}
 
               <path
@@ -487,6 +876,7 @@ export function FieldSvg({
                 strokeLinecap="round"
                 strokeLinejoin="round"
                 strokeDasharray={r.kind === 'motion' || r.kind === 'zone' ? '7 5' : undefined}
+                pointerEvents="none"
               />
 
               {/* End-Symbol: T-Balken für Block, Pfeilspitze für Pass/Motion */}
@@ -519,7 +909,7 @@ export function FieldSvg({
         );
       })}
 
-      {/* Vorschau für aktuell gezeichnete Custom-Route, Motion oder Zone (Issues #5, #6, #15) */}
+      {/* Vorschau für aktuell gezeichnete Custom-Route, Motion, Zone oder Man-Coverage */}
       {drawingMode && selectedPlayer && draftWaypoints.length > 0 && (
         <g>
           {(() => {
@@ -546,17 +936,42 @@ export function FieldSvg({
                     strokeDasharray="5 4"
                   />
                 )}
+                {drawingRouteKind === 'man' && (
+                  <circle
+                    cx={last[0]}
+                    cy={last[1]}
+                    r={7}
+                    fill="none"
+                    stroke="var(--sl-accent)"
+                    strokeWidth={2}
+                  />
+                )}
                 <path
                   d={buildRoutePath(pts, false)}
                   fill="none"
                   stroke="var(--sl-accent)"
                   strokeWidth={drawingStrokeWidth}
                   strokeDasharray={
-                    drawingRouteKind === 'motion' || drawingRouteKind === 'zone'
+                    drawingRouteKind === 'motion' ||
+                    drawingRouteKind === 'zone' ||
+                    drawingRouteKind === 'man'
                       ? '7 5'
                       : '4 3'
                   }
                 />
+                {drawingRouteKind === 'man' && (
+                  <text
+                    x={(pts[0][0] + last[0]) / 2}
+                    y={(pts[0][1] + last[1]) / 2 - 8}
+                    textAnchor="middle"
+                    fill="var(--sl-accent)"
+                    fontSize={10}
+                    fontWeight={700}
+                    fontFamily="var(--font-mono)"
+                  >
+                    {drawingManTag}
+                  </text>
+                )}
                 {pts.slice(1).map(([px, py], idx) => (
                   <circle key={idx} cx={px} cy={py} r={4} fill="var(--sl-accent)" />
                 ))}
@@ -571,6 +986,13 @@ export function FieldSvg({
         const [cx, cy] = toSvg(player.x, player.y);
         const isPrimary = player.side === diagram.primarySide;
         const isSelected = player.id === selectedPlayerId && !printMode;
+        const isManTargetCandidate =
+          interactive &&
+          !readOnly &&
+          drawingMode &&
+          drawingRouteKind === 'man' &&
+          selectedPlayer !== null &&
+          player.side !== selectedPlayer.side;
         const isCenter = player.side === 'offense' && player.label.toUpperCase() === 'C';
         const strokeColor = player.side === 'offense' ? offenseColor : defenseColor;
         const fillColor = printMode
@@ -599,19 +1021,29 @@ export function FieldSvg({
           <g
             key={player.id}
             transform={`translate(${cx}, ${cy})`}
-            opacity={isPrimary ? 1 : printMode ? 0.5 : isSelected ? 0.94 : 0.58}
+            opacity={
+              isPrimary
+                ? 1
+                : printMode
+                  ? 0.5
+                  : isSelected || isManTargetCandidate
+                    ? 0.94
+                    : 0.58
+            }
             onPointerDown={(e) => handlePointerDownPlayer(e, player)}
             onPointerMove={(e) => handlePointerMovePlayer(e, player)}
             onPointerUp={handlePointerUpPlayer}
             onClick={(e) => e.stopPropagation()}
             className={
-              interactive && !readOnly && !drawingMode
-                ? draggingId === player.id
-                  ? 'cursor-grabbing'
-                  : 'cursor-grab'
-                : interactive
-                  ? 'cursor-pointer'
-                  : ''
+              isManTargetCandidate
+                ? 'cursor-crosshair'
+                : interactive && !readOnly && !drawingMode
+                  ? draggingId === player.id
+                    ? 'cursor-grabbing'
+                    : 'cursor-grab'
+                  : interactive
+                    ? 'cursor-pointer'
+                    : ''
             }
           >
             {isSelected && (
@@ -623,6 +1055,19 @@ export function FieldSvg({
                 stroke="var(--sl-accent)"
                 strokeWidth={2}
                 strokeDasharray="4 3"
+              />
+            )}
+
+            {/* Visueller Ziel-Hinweis für anklickbare Offense-Spieler im Man-to-Man-Modus (#10) */}
+            {isManTargetCandidate && (
+              <circle
+                cx={0}
+                cy={0}
+                r={playerRadius + 6}
+                fill="none"
+                stroke={manColor}
+                strokeWidth={1.6}
+                strokeDasharray="3 3"
               />
             )}
 

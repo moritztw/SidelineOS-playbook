@@ -8,11 +8,15 @@ import {
   DEFAULT_ROUTE_STROKE_WIDTH,
   MAX_ROUTE_DEPTH_YARDS,
   MAX_ROUTE_STROKE_WIDTH,
+  MAX_ZONE_RADIUS_X,
+  MAX_ZONE_RADIUS_Y,
   MIN_ROUTE_DEPTH_YARDS,
   MIN_ROUTE_STROKE_WIDTH,
+  MIN_ZONE_RADIUS,
   type BlockDirection,
   type DiagramPlayer,
   type DiagramRoute,
+  type ManCoverageTag,
   type PlaySide,
   type RouteKind,
 } from './types.ts';
@@ -29,6 +33,8 @@ export interface RouteTemplate {
   points: [number, number][];
   curved?: boolean;
   zoneRadius?: number;
+  zoneRadiusY?: number;
+  manTag?: ManCoverageTag;
 }
 
 export interface PassRouteDef {
@@ -133,6 +139,30 @@ export const FOOTBALL_ACTIONS: Record<string, RouteTemplate> = {
     points: [[0, 0], [-2, -3.5]],
     zoneRadius: 4.5,
   },
+  'Man Lock': {
+    name: 'Man Lock',
+    labelDe: 'Man Lock',
+    kind: 'man',
+    side: 'defense',
+    points: [[0, 0], [0, 5.5]],
+    manTag: 'LOCK',
+  },
+  Bracket: {
+    name: 'Bracket',
+    labelDe: 'Bracket',
+    kind: 'man',
+    side: 'defense',
+    points: [[0, 0], [3, 5.5]],
+    manTag: 'BRACKET',
+  },
+  'QB Spy': {
+    name: 'QB Spy',
+    labelDe: 'QB Spy',
+    kind: 'man',
+    side: 'defense',
+    points: [[0, 0], [0, 4]],
+    manTag: 'SPY',
+  },
 };
 
 export const ROUTE_NAMES = Object.keys(ROUTES);
@@ -143,8 +173,14 @@ export const OFFENSE_BLOCK_ACTION_KEYS = ['Block', 'Reach Block', 'Pull'] as con
 /** Pre-Snap Motion Presets (verkettbar mit Post-Snap Routen/Blocks, Issue #6) */
 export const OFFENSE_MOTION_ACTION_KEYS = ['Jet Motion', 'Orbit Motion'] as const;
 
-/** Kontext-spezifische Aktionen für den Defense-Editor (Issue #9) */
+/** Kontext-spezifische Zone-/Blitz-Aktionen für den Defense-Editor (Issue #9) */
 export const DEFENSE_ACTION_KEYS = ['Blitz', 'Flat Zone', 'Deep Third', 'Hook/Curl'] as const;
+
+/** Man-to-Man Coverage Presets für den Defense-Editor (Issue #10) */
+export const DEFENSE_MAN_ACTION_KEYS = ['Man Lock', 'Bracket', 'QB Spy'] as const;
+
+/** Verfügbare Man-to-Man Coverage-Technik-Tags (Issue #10) */
+export const MAN_COVERAGE_TAGS: readonly ManCoverageTag[] = ['LOCK', 'BRACKET', 'SPY', 'PRESS', 'MAN'];
 
 /** Schnellauswahl-Tiefen in Yards für Passrouten (Issue #7) */
 export const ROUTE_DEPTH_PRESETS = [3, 5, 8, 10, 12, 15] as const;
@@ -160,6 +196,21 @@ export function clampRouteDepth(raw: number | undefined): number | undefined {
   if (typeof raw !== 'number' || !Number.isFinite(raw)) return undefined;
   const clamped = Math.max(MIN_ROUTE_DEPTH_YARDS, Math.min(MAX_ROUTE_DEPTH_YARDS, Math.round(raw * 2) / 2));
   return clamped;
+}
+
+/** Liefert normalisierte X-/Y-Radien einer defensiven Zone in Yards (Issue #4). */
+export function getZoneRadii(
+  route: Pick<DiagramRoute, 'zoneRadius' | 'zoneRadiusY'> | undefined
+): [rx: number, ry: number] {
+  const rx =
+    typeof route?.zoneRadius === 'number' && Number.isFinite(route.zoneRadius)
+      ? Math.max(MIN_ZONE_RADIUS, Math.min(MAX_ZONE_RADIUS_X, Math.round(route.zoneRadius * 2) / 2))
+      : 4.5;
+  const ry =
+    typeof route?.zoneRadiusY === 'number' && Number.isFinite(route.zoneRadiusY)
+      ? Math.max(MIN_ZONE_RADIUS, Math.min(MAX_ZONE_RADIUS_Y, Math.round(route.zoneRadiusY * 2) / 2))
+      : Math.round(rx * 0.68 * 10) / 10;
+  return [rx, ry];
 }
 
 export function getDefaultRouteDepth(routeName: string | undefined): number | undefined {
@@ -250,6 +301,10 @@ export interface CreateRouteOptions {
   strokeWidth?: number;
   /** Individuelle Routen-Tiefe / Break-Tiefe in Yards für Standard-Passrouten (Issue #7) */
   depthYards?: number;
+  /** Man-Coverage-Tag (Issue #10) */
+  manTag?: ManCoverageTag;
+  /** Ziel-Spieler-ID bei Man-to-Man Coverage (Issue #10) */
+  targetPlayerId?: string;
 }
 
 /**
@@ -275,7 +330,7 @@ function resolveHorizontalSign(
 /**
  * Erzeugt eine DiagramRoute (relative Yard-Offsets ab Startpunkt) für einen Spieler
  * basierend auf seiner Seite (Offense/Defense), horizontalen Position (x)
- * sowie optionaler Block-Richtung, Routen-Tiefe und Linienstärke.
+ * sowie optionaler Block-Richtung, Routen-Tiefe, Man-Tag und Linienstärke.
  */
 export function createDiagramRoute(
   templateName: string,
@@ -323,13 +378,18 @@ export function createDiagramRoute(
       ? options.direction
       : undefined;
 
+  const effectiveManTag = action.kind === 'man' ? (options?.manTag ?? action.manTag ?? 'MAN') : undefined;
+
   return {
     name: action.name,
     kind: action.kind,
     ...(action.curved ? { curved: true } : {}),
     ...(action.zoneRadius !== undefined ? { zoneRadius: action.zoneRadius } : {}),
+    ...(action.zoneRadiusY !== undefined ? { zoneRadiusY: action.zoneRadiusY } : {}),
     ...(strokeWidth !== undefined ? { strokeWidth } : {}),
     ...(explicitDir ? { direction: explicitDir } : {}),
+    ...(effectiveManTag ? { manTag: effectiveManTag } : {}),
+    ...(options?.targetPlayerId ? { targetPlayerId: options.targetPlayerId } : {}),
     points: action.points.map(([out, down]) => [
       Math.round(out * horizSign * 10) / 10 + 0,
       Math.round(down * forward * 10) / 10 + 0,
