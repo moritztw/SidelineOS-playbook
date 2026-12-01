@@ -3,6 +3,7 @@ import {
   BookOpen,
   Copy,
   Download,
+  FileUp,
   Plus,
   Printer,
   Search,
@@ -27,15 +28,19 @@ interface PlaybookManagerProps {
   activePlaybookId: string | null;
   plays: PlayRecord[];
   formations: FormationRecord[];
+  seasons: string[];
+  selectedSeason: string;
   loading: boolean;
   readOnly: boolean;
   t: (key: string) => string;
+  onChangeSeason: (season: string) => void;
   onSelectPlaybook: (id: string) => void;
   onOpenPlay: (play: PlayRecord) => void;
   onCreatePlaybook: (data: {
     name: string;
     format: PlayFormatKey;
     unit: PlayUnit;
+    season: string;
     description: string;
   }) => Promise<void>;
   onDeletePlaybook: (id: string) => Promise<void>;
@@ -52,6 +57,7 @@ interface PlaybookManagerProps {
   onDeletePlay: (playId: string) => Promise<void>;
   onExportPlaybook: (playbookId: string) => Promise<void>;
   onImportPlaybook: (rawJson: string) => Promise<void>;
+  onImportPlayFile: (playbookId: string, rawMarkdown: string) => Promise<void>;
   onPrintPlaybook: (playbook: PlaybookRecord, plays: PlayRecord[]) => void;
 }
 
@@ -66,9 +72,12 @@ export function PlaybookManager({
   activePlaybookId,
   plays,
   formations,
+  seasons,
+  selectedSeason,
   loading,
   readOnly,
   t,
+  onChangeSeason,
   onSelectPlaybook,
   onOpenPlay,
   onCreatePlaybook,
@@ -78,6 +87,7 @@ export function PlaybookManager({
   onDeletePlay,
   onExportPlaybook,
   onImportPlaybook,
+  onImportPlayFile,
   onPrintPlaybook,
 }: PlaybookManagerProps) {
   const [unitFilter, setUnitFilter] = useState<'ALL' | PlayUnit>('ALL');
@@ -89,6 +99,9 @@ export function PlaybookManager({
   const [pbName, setPbName] = useState('');
   const [pbFormat, setPbFormat] = useState<PlayFormatKey>('11-man tackle');
   const [pbUnit, setPbUnit] = useState<PlayUnit>('OFFENSE');
+  const [pbSeason, setPbSeason] = useState(
+    selectedSeason === 'ALL' ? seasons[0] ?? String(new Date().getFullYear()) : selectedSeason
+  );
   const [pbDesc, setPbDesc] = useState('');
 
   const [showNewPlayForm, setShowNewPlayForm] = useState(false);
@@ -103,6 +116,7 @@ export function PlaybookManager({
   const [submitting, setSubmitting] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const playMdInputRef = useRef<HTMLInputElement | null>(null);
 
   const visiblePlaybooks = useMemo(
     () =>
@@ -184,6 +198,7 @@ export function PlaybookManager({
         name: pbName.trim(),
         format: pbFormat,
         unit: pbUnit,
+        season: pbSeason.trim() || String(new Date().getFullYear()),
         description: pbDesc.trim(),
       });
       setPbName('');
@@ -235,6 +250,19 @@ export function PlaybookManager({
     }
   };
 
+  const handlePlayMdImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !activePlaybook) return;
+    setStatusError(null);
+    try {
+      const text = await file.text();
+      await onImportPlayFile(activePlaybook.id, text);
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : '.play.md-Import fehlgeschlagen.');
+    }
+  };
+
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
       {/* Linke Sidebar: Playbook-Liste (256px-Äquivalent auf Desktop) */}
@@ -268,6 +296,26 @@ export function PlaybookManager({
             onChange={handleFileImport}
             className="hidden"
           />
+        </div>
+
+        {/* Plugin-eigene Saisonauswahl (SDK v2.0) */}
+        <div className="flex items-center justify-between gap-2">
+          <label htmlFor="playbook-season-select" className="text-xs text-sl-muted">
+            {t('seasonLabel')}:
+          </label>
+          <select
+            id="playbook-season-select"
+            value={selectedSeason}
+            onChange={(e) => onChangeSeason(e.target.value)}
+            className="rounded-md border border-sl-border bg-sl-canvas px-2 py-1 text-xs text-sl-primary focus:border-sl-accent focus:outline-none"
+          >
+            <option value="ALL">{t('allSeasons')}</option>
+            {seasons.map((s) => (
+              <option key={s} value={s}>
+                {s}
+              </option>
+            ))}
+          </select>
         </div>
 
         {/* Unit-Filter */}
@@ -324,6 +372,13 @@ export function PlaybookManager({
                 <option value="SPECIAL_TEAMS">Special Teams</option>
               </select>
             </div>
+            <input
+              type="text"
+              value={pbSeason}
+              onChange={(e) => setPbSeason(e.target.value)}
+              placeholder="Saison (z. B. 2026)"
+              className="w-full rounded-md border border-sl-border bg-sl-canvas px-2.5 py-1.5 text-xs text-sl-primary focus:border-sl-accent focus:outline-none"
+            />
             <input
               type="text"
               value={pbDesc}
@@ -452,14 +507,32 @@ export function PlaybookManager({
                 </button>
 
                 {!readOnly && (
-                  <button
-                    type="button"
-                    onClick={openNewPlayForm}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-sl-accent px-3.5 py-1.5 text-xs font-semibold text-sl-accent-contrast hover:bg-sl-accent-hover transition-colors whitespace-nowrap"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    {t('newPlay')}
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => playMdInputRef.current?.click()}
+                      title="Einzelnes Play aus .play.md-Datei importieren"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-sl-border bg-sl-surface px-3 py-1.5 text-xs font-medium text-sl-primary hover:bg-sl-elevated transition-colors whitespace-nowrap"
+                    >
+                      <FileUp className="h-3.5 w-3.5" />
+                      {t('importPlayMd')}
+                    </button>
+                    <input
+                      ref={playMdInputRef}
+                      type="file"
+                      accept=".md,.play.md,text/markdown,text/plain"
+                      onChange={handlePlayMdImport}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      onClick={openNewPlayForm}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-sl-accent px-3.5 py-1.5 text-xs font-semibold text-sl-accent-contrast hover:bg-sl-accent-hover transition-colors whitespace-nowrap"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      {t('newPlay')}
+                    </button>
+                  </>
                 )}
               </div>
             </div>

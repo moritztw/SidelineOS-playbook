@@ -1,5 +1,5 @@
 /**
- * Zentrale Datenmodelle für das SidelineOS Playbook Plugin.
+ * Zentrale Datenmodelle für das SidelineOS Playbook Plugin (SDK v2.0).
  * Koordinatensystem in Offense-relativen Yards:
  * - x = 0 ist Feldmitte (+x = rechts aus Sicht der Offense)
  * - y = 0 ist die Line of Scrimmage (+y = Offense-Backfield, -y = Downfield/Defense)
@@ -10,6 +10,13 @@ export type PlaySide = 'offense' | 'defense';
 export type PlayUnit = 'OFFENSE' | 'DEFENSE' | 'SPECIAL_TEAMS';
 export type BallHash = 'left' | 'middle' | 'right';
 export type RouteKind = 'pass' | 'block' | 'motion' | 'zone';
+export type BlockDirection = 'auto' | 'left' | 'right';
+
+export const DEFAULT_ROUTE_STROKE_WIDTH = 2.4;
+export const MIN_ROUTE_STROKE_WIDTH = 1.5;
+export const MAX_ROUTE_STROKE_WIDTH = 5.0;
+
+export const PLAY_FILE_SCHEMA = 'sidelineos-play/v1';
 
 export type PlayerTuple = [label: string, x: number, depth: number];
 export type FormationMap = Record<string, PlayerTuple[]>;
@@ -35,6 +42,10 @@ export interface DiagramRoute {
   curved?: boolean;
   /** Optionaler Radius in Yards bei Zone-Coverage */
   zoneRadius?: number;
+  /** Optionale individuelle Linienstärke in SVG-Einheiten (1.5 bis 5.0, Default 2.4) */
+  strokeWidth?: number;
+  /** Optionale explizite Block-Richtung für Reach/Pull (Issue #8) */
+  direction?: 'left' | 'right';
 }
 
 export interface DiagramPlayer {
@@ -79,6 +90,8 @@ export interface PlaybookRecord {
   unit: PlayUnit;
   description: string;
   playCount?: number;
+  storageKey?: string | null;
+  contentSha256?: string | null;
   createdBy: string;
   createdAt: string;
   updatedAt: string;
@@ -92,6 +105,8 @@ export interface FormationRecord {
   name: string;
   players: PlayerTuple[];
   isBuiltIn: boolean;
+  storageKey?: string | null;
+  contentSha256?: string | null;
   createdBy?: string;
   updatedAt?: string;
 }
@@ -104,11 +119,15 @@ export interface PlayRecord {
   name: string;
   side: PlaySide;
   formationName: string;
+  playType?: string;
   ballHash: BallHash;
   tags: string[];
   diagram: PlayDiagram;
   notes: string;
   assignments: PlayAssignment[];
+  storageKey?: string | null;
+  contentSha256?: string | null;
+  storageSyncedAt?: string | null;
   createdBy: string;
   createdAt: string;
   updatedAt: string;
@@ -136,6 +155,7 @@ export interface PlaybookExportBundle {
     name: string;
     side: PlaySide;
     formationName: string;
+    playType?: string;
     ballHash: BallHash;
     tags: string[];
     diagram: PlayDiagram;

@@ -5,7 +5,12 @@ import {
   hashShiftYards,
   MAX_VIEW_OFFSET_Y,
 } from '../domain/formations.ts';
-import type { DiagramPlayer, PlayDiagram, RouteKind } from '../domain/types.ts';
+import {
+  DEFAULT_ROUTE_STROKE_WIDTH,
+  type DiagramPlayer,
+  type PlayDiagram,
+  type RouteKind,
+} from '../domain/types.ts';
 
 interface FieldSvgProps {
   diagram: PlayDiagram;
@@ -14,9 +19,11 @@ interface FieldSvgProps {
   selectedPlayerId?: string | null;
   drawingMode?: boolean;
   drawingRouteKind?: RouteKind;
+  drawingStrokeWidth?: number;
   draftWaypoints?: [number, number][];
   printMode?: boolean;
   compact?: boolean;
+  className?: string;
   onSelectPlayer?: (playerId: string | null) => void;
   onMovePlayer?: (playerId: string, x: number, y: number) => void;
   onFieldClick?: (yardX: number, yardY: number) => void;
@@ -66,9 +73,11 @@ export function FieldSvg({
   selectedPlayerId = null,
   drawingMode = false,
   drawingRouteKind = 'pass',
+  drawingStrokeWidth = DEFAULT_ROUTE_STROKE_WIDTH,
   draftWaypoints = [],
   printMode = false,
   compact = false,
+  className = '',
   onSelectPlayer,
   onMovePlayer,
   onFieldClick,
@@ -262,6 +271,7 @@ export function FieldSvg({
     <svg
       ref={svgRef}
       viewBox={`${minX} ${minY} ${widthSvg} ${heightSvg}`}
+      preserveAspectRatio="xMidYMid meet"
       onClick={handleSvgClick}
       onPointerDown={handlePointerDownField}
       onPointerMove={handlePointerMoveField}
@@ -277,7 +287,7 @@ export function FieldSvg({
               ? 'cursor-grabbing'
               : 'cursor-ns-resize'
             : ''
-      }`}
+      } ${className}`}
     >
       {/* Außenbereich & Spielfeld */}
       <rect x={minX} y={minY} width={widthSvg} height={heightSvg} fill={fieldBg} />
@@ -293,7 +303,6 @@ export function FieldSvg({
 
       {/* 5-Yard-Linien */}
       {yardLines.map((yl) => {
-        // Tatsächliche Offense-relative Yard-Position (negativ = Downfield/Defense-Seite)
         const offenseYard = yl * dirY;
         const labelText =
           offenseYard < 0 ? `+${Math.abs(offenseYard)} yd` : `-${offenseYard} yd`;
@@ -391,7 +400,12 @@ export function FieldSvg({
         const pathD = buildRoutePath(screenPts, player.route.curved);
         const lastPt = screenPts[screenPts.length - 1];
         const angle = endSegmentAngle(screenPts);
-        const strokeW = compact ? 2 : isSelected ? 3.2 : 2.4;
+        const baseStroke = player.route.strokeWidth ?? DEFAULT_ROUTE_STROKE_WIDTH;
+        const strokeW = compact
+          ? Math.max(1.6, baseStroke * 0.85)
+          : isSelected && !printMode
+            ? baseStroke + 0.6
+            : baseStroke;
 
         return (
           <g key={`route-${player.id}`} opacity={isPrimary ? 1 : 0.35}>
@@ -403,7 +417,7 @@ export function FieldSvg({
                 ry={(player.route.zoneRadius ?? 4.5) * 0.68 * SCALE}
                 fill={zoneFill}
                 stroke={routeColor}
-                strokeWidth={1.5}
+                strokeWidth={Math.max(1.5, strokeW * 0.7)}
                 strokeDasharray="5 4"
               />
             )}
@@ -425,10 +439,10 @@ export function FieldSvg({
             {/* End-Symbol: T-Balken für Block, Pfeilspitze für Pass/Motion */}
             {player.route.kind === 'block' ? (
               <line
-                x1={lastPt[0] + Math.cos(angle + Math.PI / 2) * 8}
-                y1={lastPt[1] + Math.sin(angle + Math.PI / 2) * 8}
-                x2={lastPt[0] + Math.cos(angle - Math.PI / 2) * 8}
-                y2={lastPt[1] + Math.sin(angle - Math.PI / 2) * 8}
+                x1={lastPt[0] + Math.cos(angle + Math.PI / 2) * (7 + strokeW * 0.6)}
+                y1={lastPt[1] + Math.sin(angle + Math.PI / 2) * (7 + strokeW * 0.6)}
+                x2={lastPt[0] + Math.cos(angle - Math.PI / 2) * (7 + strokeW * 0.6)}
+                y2={lastPt[1] + Math.sin(angle - Math.PI / 2) * (7 + strokeW * 0.6)}
                 stroke={routeColor}
                 strokeWidth={strokeW + 0.6}
                 strokeLinecap="round"
@@ -437,14 +451,14 @@ export function FieldSvg({
               <polygon
                 points="0,0 -10,-4.5 -10,4.5"
                 fill={routeColor}
-                transform={`translate(${lastPt[0]}, ${lastPt[1]}) rotate(${(angle * 180) / Math.PI})`}
+                transform={`translate(${lastPt[0]}, ${lastPt[1]}) rotate(${(angle * 180) / Math.PI}) scale(${Math.max(0.85, strokeW / DEFAULT_ROUTE_STROKE_WIDTH)})`}
               />
             ) : null}
           </g>
         );
       })}
 
-      {/* Vorschau für aktuell gezeichnete Custom-Route */}
+      {/* Vorschau für aktuell gezeichnete Custom-Route oder Zone (Issues #5 & #15) */}
       {drawingMode && selectedPlayer && draftWaypoints.length > 0 && (
         <g>
           {(() => {
@@ -452,14 +466,31 @@ export function FieldSvg({
               toSvg(selectedPlayer.x, selectedPlayer.y),
               ...draftWaypoints.map(([wx, wy]) => toSvg(wx, wy)),
             ];
+            const last = pts[pts.length - 1];
             return (
               <>
+                {drawingRouteKind === 'zone' && (
+                  <ellipse
+                    cx={last[0]}
+                    cy={last[1]}
+                    rx={4.5 * SCALE}
+                    ry={4.5 * 0.68 * SCALE}
+                    fill={zoneFill}
+                    stroke="var(--sl-accent)"
+                    strokeWidth={1.8}
+                    strokeDasharray="5 4"
+                  />
+                )}
                 <path
                   d={buildRoutePath(pts, false)}
                   fill="none"
                   stroke="var(--sl-accent)"
-                  strokeWidth={2.8}
-                  strokeDasharray={drawingRouteKind === 'motion' ? '7 5' : '4 3'}
+                  strokeWidth={drawingStrokeWidth}
+                  strokeDasharray={
+                    drawingRouteKind === 'motion' || drawingRouteKind === 'zone'
+                      ? '7 5'
+                      : '4 3'
+                  }
                 />
                 {pts.slice(1).map(([px, py], idx) => (
                   <circle key={idx} cx={px} cy={py} r={4} fill="var(--sl-accent)" />

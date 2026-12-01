@@ -4,6 +4,7 @@
  */
 
 import { isValidFormat } from './formations.ts';
+import { clampStrokeWidth } from './routes.ts';
 import { parseTags } from './tags.ts';
 import {
   PLAYBOOK_BUNDLE_TYPE,
@@ -11,6 +12,7 @@ import {
   type BallHash,
   type DiagramPlayer,
   type DiagramRoute,
+  type FormationRecord,
   type PlayAssignment,
   type PlayDiagram,
   type PlayFormatKey,
@@ -21,7 +23,6 @@ import {
   type PlaybookRecord,
   type PlayerTuple,
   type RouteKind,
-  type FormationRecord,
 } from './types.ts';
 
 const MAX_IMPORT_BYTES = 1.5 * 1024 * 1024; // Sicherheitsabstand unter SidelineOS 2-MB-JSON-Limit
@@ -63,12 +64,18 @@ function sanitizeRoute(raw: unknown): DiagramRoute | undefined {
   }
   const name = cleanText(r.name, 40) || undefined;
   const zoneRadius = finiteNumber(r.zoneRadius, 1, 15) ?? undefined;
+  const strokeWidth =
+    typeof r.strokeWidth === 'number' ? clampStrokeWidth(r.strokeWidth) : undefined;
+  const direction = r.direction === 'left' || r.direction === 'right' ? r.direction : undefined;
+
   return {
     points,
     kind,
     ...(name ? { name } : {}),
     ...(r.curved === true ? { curved: true } : {}),
     ...(zoneRadius !== undefined ? { zoneRadius } : {}),
+    ...(strokeWidth !== undefined ? { strokeWidth } : {}),
+    ...(direction ? { direction } : {}),
   };
 }
 
@@ -151,6 +158,7 @@ export function createPlaybookBundle(params: {
       name: p.name,
       side: p.side,
       formationName: p.formationName,
+      ...(p.playType ? { playType: p.playType } : {}),
       ballHash: p.ballHash,
       tags: p.tags,
       diagram: p.diagram,
@@ -252,6 +260,7 @@ export function parsePlaybookBundle(
         ? (p.ballHash as BallHash)
         : diagram.ballHash;
       const formationName = cleanText(p.formationName, 80) || 'Custom';
+      const playType = cleanText(p.playType, 40) || undefined;
       const tags = Array.isArray(p.tags)
         ? parseTags(p.tags.filter((t): t is string => typeof t === 'string').join(','))
         : [];
@@ -273,6 +282,7 @@ export function parsePlaybookBundle(
         name: pName,
         side,
         formationName,
+        ...(playType ? { playType } : {}),
         ballHash,
         tags,
         diagram,

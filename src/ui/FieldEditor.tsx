@@ -5,8 +5,11 @@ import {
   ArrowUp,
   BookmarkPlus,
   Check,
+  CloudCheck,
   Copy,
+  Database,
   Eraser,
+  FileDown,
   FlipHorizontal2,
   FlipVertical2,
   Pencil,
@@ -30,23 +33,32 @@ import {
   swapSides,
 } from '../domain/mirror.ts';
 import {
+  clampStrokeWidth,
   createDiagramRoute,
+  DEFENSE_ACTION_KEYS,
   FOOTBALL_ACTIONS,
+  OFFENSE_BLOCK_ACTION_KEYS,
   ROUTE_NAMES,
 } from '../domain/routes.ts';
 import { parseTags } from '../domain/tags.ts';
-import type {
-  BallHash,
-  DiagramPlayer,
-  FormationRecord,
-  PlayAssignment,
-  PlayDiagram,
-  PlayRecord,
-  PlaySide,
-  PlayerTuple,
-  RouteKind,
+import {
+  DEFAULT_ROUTE_STROKE_WIDTH,
+  MAX_ROUTE_STROKE_WIDTH,
+  MIN_ROUTE_STROKE_WIDTH,
+  type BallHash,
+  type BlockDirection,
+  type DiagramPlayer,
+  type FormationRecord,
+  type PlayAssignment,
+  type PlayDiagram,
+  type PlayRecord,
+  type PlaySide,
+  type PlayerTuple,
+  type RouteKind,
 } from '../domain/types.ts';
 import { FieldSvg } from './FieldSvg.tsx';
+
+type SidebarTab = 'tools' | 'assignments' | 'details';
 
 interface FieldEditorProps {
   play: PlayRecord;
@@ -72,6 +84,7 @@ interface FieldEditorProps {
     players: PlayerTuple[];
   }) => Promise<void>;
   onPrintSingle: (play: PlayRecord) => void;
+  onDownloadPlayFile: (playId: string) => Promise<void>;
 }
 
 export function FieldEditor({
@@ -85,6 +98,7 @@ export function FieldEditor({
   onDelete,
   onSaveFormation,
   onPrintSingle,
+  onDownloadPlayFile,
 }: FieldEditorProps) {
   const [name, setName] = useState(play.name);
   const [formationName, setFormationName] = useState(play.formationName);
@@ -96,8 +110,12 @@ export function FieldEditor({
     play.diagram.players.find((p) => p.side === play.diagram.primarySide)?.id ?? null
   );
 
+  // Paket 1: Sidebar-Tab (#12), kontextsensitiver Zeichenmodus (#5, #9), Block-Richtung (#8), Linienstärke (#15)
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>(readOnly ? 'assignments' : 'tools');
   const [drawingMode, setDrawingMode] = useState(false);
   const [drawingRouteKind, setDrawingRouteKind] = useState<RouteKind>('pass');
+  const [drawingStrokeWidth, setDrawingStrokeWidth] = useState<number>(DEFAULT_ROUTE_STROKE_WIDTH);
+  const [blockDirection, setBlockDirection] = useState<BlockDirection>('auto');
   const [draftWaypoints, setDraftWaypoints] = useState<[number, number][]>([]);
 
   const [saving, setSaving] = useState(false);
@@ -107,6 +125,8 @@ export function FieldEditor({
   const [showFormationPrompt, setShowFormationPrompt] = useState(false);
   const [newFormationName, setNewFormationName] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
+
+  const isOffense = diagram.primarySide === 'offense';
 
   useEffect(() => {
     setName(play.name);
@@ -119,15 +139,27 @@ export function FieldEditor({
       play.diagram.players.find((p) => p.side === play.diagram.primarySide)?.id ?? null
     );
     setDrawingMode(false);
+    setDrawingRouteKind('pass');
     setDraftWaypoints([]);
+    setBlockDirection('auto');
+    setDrawingStrokeWidth(DEFAULT_ROUTE_STROKE_WIDTH);
     setDirty(false);
     setFeedback(null);
     setErrorMsg(null);
     setConfirmDelete(false);
   }, [play.id]);
 
+  // Sicherstellen, dass im Offense-/Defense-Kontext nur gültige Zeichenmodi aktiv sind (#9)
+  useEffect(() => {
+    if (isOffense && drawingRouteKind === 'zone') {
+      setDrawingRouteKind('pass');
+    } else if (!isOffense && (drawingRouteKind === 'block' || drawingRouteKind === 'motion')) {
+      setDrawingRouteKind('pass');
+    }
+  }, [isOffense, drawingRouteKind]);
+
   const formatDef = FORMATS[diagram.format] ?? FORMATS['11-man tackle'];
-  const opposingSide: PlaySide = diagram.primarySide === 'offense' ? 'defense' : 'offense';
+  const opposingSide: PlaySide = isOffense ? 'defense' : 'offense';
 
   const opposingFormations = useMemo(
     () => formations.filter((f) => f.format === diagram.format && f.side === opposingSide),
@@ -143,6 +175,15 @@ export function FieldEditor({
     () => diagram.players.filter((p) => p.side === diagram.primarySide),
     [diagram.players, diagram.primarySide]
   );
+
+  // Sync Linienstärke & Block-Richtung beim Spielerwechsel für intuitive Rückmeldung
+  useEffect(() => {
+    if (!selectedPlayer?.route) return;
+    setDrawingStrokeWidth(selectedPlayer.route.strokeWidth ?? DEFAULT_ROUTE_STROKE_WIDTH);
+    if (selectedPlayer.route.direction) {
+      setBlockDirection(selectedPlayer.route.direction);
+    }
+  }, [selectedPlayer?.id]);
 
   const markDirty = () => {
     setDirty(true);
@@ -166,9 +207,13 @@ export function FieldEditor({
     markDirty();
   };
 
-  const handleApplyRouteTemplate = (templateName: string) => {
+  const handleApplyRouteTemplate = (templateName: string, overrideDir?: BlockDirection) => {
     if (!selectedPlayer || readOnly) return;
-    const route = createDiagramRoute(templateName, selectedPlayer.x, selectedPlayer.side);
+    const effectiveDir = overrideDir ?? blockDirection;
+    const route = createDiagramRoute(templateName, selectedPlayer.x, selectedPlayer.side, {
+      direction: effectiveDir,
+      strokeWidth: drawingStrokeWidth,
+    });
     setDiagram((prev) => ({
       ...prev,
       players: prev.players.map((p) => (p.id === selectedPlayer.id ? { ...p, route } : p)),
@@ -176,6 +221,42 @@ export function FieldEditor({
     setDrawingMode(false);
     setDraftWaypoints([]);
     markDirty();
+  };
+
+  const handleChangeBlockDirection = (nextDir: BlockDirection) => {
+    setBlockDirection(nextDir);
+    if (
+      !readOnly &&
+      selectedPlayer?.route?.name &&
+      FOOTBALL_ACTIONS[selectedPlayer.route.name]?.directional
+    ) {
+      handleApplyRouteTemplate(selectedPlayer.route.name, nextDir);
+    }
+  };
+
+  const handleChangeStrokeWidth = (nextWidth: number) => {
+    const rounded = Math.max(
+      MIN_ROUTE_STROKE_WIDTH,
+      Math.min(MAX_ROUTE_STROKE_WIDTH, Math.round(nextWidth * 10) / 10)
+    );
+    setDrawingStrokeWidth(rounded);
+    if (!readOnly && selectedPlayer?.route) {
+      const normalized = clampStrokeWidth(rounded);
+      setDiagram((prev) => ({
+        ...prev,
+        players: prev.players.map((p) => {
+          if (p.id !== selectedPlayer.id || !p.route) return p;
+          const nextRoute = { ...p.route };
+          if (normalized === undefined) {
+            delete nextRoute.strokeWidth;
+          } else {
+            nextRoute.strokeWidth = normalized;
+          }
+          return { ...p, route: nextRoute };
+        }),
+      }));
+      markDirty();
+    }
   };
 
   const handleClearRoute = () => {
@@ -211,6 +292,16 @@ export function FieldEditor({
         Math.round((wy - selectedPlayer.y) * 10) / 10,
       ]),
     ];
+    const sw = clampStrokeWidth(drawingStrokeWidth);
+    const customLabel =
+      drawingRouteKind === 'zone'
+        ? 'Zone'
+        : drawingRouteKind === 'motion'
+          ? 'Motion'
+          : drawingRouteKind === 'block'
+            ? 'Block'
+            : 'Custom';
+
     setDiagram((prev) => ({
       ...prev,
       players: prev.players.map((p) =>
@@ -219,9 +310,10 @@ export function FieldEditor({
               ...p,
               route: {
                 kind: drawingRouteKind,
-                name: 'Custom',
+                name: customLabel,
                 points: relPoints,
                 ...(drawingRouteKind === 'zone' ? { zoneRadius: 4.5 } : {}),
+                ...(sw !== undefined ? { strokeWidth: sw } : {}),
               },
             }
           : p
@@ -237,7 +329,6 @@ export function FieldEditor({
     const oldShift = hashShiftYards(formatDef, diagram.ballHash);
     const newShift = hashShiftYards(formatDef, newHash);
 
-    // Spieler zunächst in Mitte normalisieren, dann auf neue Hash verschieben
     const shiftSide = (sidePlayers: DiagramPlayer[], side: PlaySide): DiagramPlayer[] => {
       const tuples: PlayerTuple[] = sidePlayers.map((p) => [
         p.label,
@@ -318,7 +409,6 @@ export function FieldEditor({
     setDiagram((prev) => ({
       ...prev,
       flipVertical: prev.flipVertical ? undefined : true,
-      // Versatz beim Kippen an der LOS ebenfalls spiegeln, damit die relative Position stimmig bleibt
       viewOffsetY: prev.viewOffsetY ? -prev.viewOffsetY : undefined,
     }));
     markDirty();
@@ -399,17 +489,30 @@ export function FieldEditor({
     assignments,
   };
 
-  const actionKeys = Object.keys(FOOTBALL_ACTIONS);
+  // Kontext-spezifische Zeichenmodi (#5 & #9)
+  const drawModeOptions: Array<{ kind: RouteKind; label: string; ctaLabel: string }> = isOffense
+    ? [
+        { kind: 'pass', label: t('drawModeRoute'), ctaLabel: t('startDrawingRoute') },
+        { kind: 'block', label: t('drawModeBlock'), ctaLabel: t('startDrawingBlock') },
+        { kind: 'motion', label: t('drawModeMotion'), ctaLabel: t('startDrawingMotion') },
+      ]
+    : [
+        { kind: 'pass', label: t('drawModeDefensePath'), ctaLabel: t('startDrawingRoute') },
+        { kind: 'zone', label: t('drawModeZone'), ctaLabel: t('startDrawingZone') },
+      ];
+
+  const activeDrawOption =
+    drawModeOptions.find((opt) => opt.kind === drawingRouteKind) ?? drawModeOptions[0];
 
   return (
-    <div className="space-y-4">
-      {/* Kopfzeile Editor */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-sl-border pb-3">
-        <div className="flex items-center gap-3 min-w-0">
+    <div className="space-y-3">
+      {/* Kompakte Kopfzeile Editor (#12) */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-sl-border pb-2.5">
+        <div className="flex items-center gap-2.5 min-w-0">
           <button
             type="button"
             onClick={onBack}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-sl-border bg-sl-surface px-3 py-1.5 text-xs font-medium text-sl-primary hover:bg-sl-elevated transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1 rounded-lg border border-sl-border bg-sl-surface px-2.5 py-1.5 text-xs font-medium text-sl-primary hover:bg-sl-elevated transition-colors whitespace-nowrap shrink-0"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
             {t('backToPlaybooks')}
@@ -417,7 +520,7 @@ export function FieldEditor({
 
           <div className="min-w-0">
             {readOnly ? (
-              <h2 className="text-lg font-semibold text-sl-heading truncate">{name}</h2>
+              <h2 className="text-base font-semibold text-sl-heading truncate">{name}</h2>
             ) : (
               <input
                 type="text"
@@ -427,13 +530,13 @@ export function FieldEditor({
                   markDirty();
                 }}
                 aria-label="Play-Name"
-                className="bg-transparent text-lg font-semibold text-sl-heading border-b border-transparent hover:border-sl-border focus:border-sl-accent focus:outline-none px-1 -mx-1 w-full max-w-md"
+                className="bg-transparent text-base font-semibold text-sl-heading border-b border-transparent hover:border-sl-border focus:border-sl-accent focus:outline-none px-1 -mx-1 w-full max-w-xs"
               />
             )}
-            <div className="flex flex-wrap items-center gap-1.5 text-xs text-sl-muted mt-0.5">
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-sl-muted">
               <span>{formatDef.labelDe}</span>
               <span aria-hidden="true">·</span>
-              <span>{diagram.primarySide === 'offense' ? t('offense') : t('defense')}</span>
+              <span>{isOffense ? t('offense') : t('defense')}</span>
               <span aria-hidden="true">·</span>
               <span>{formationName}</span>
               {readOnly && (
@@ -446,11 +549,21 @@ export function FieldEditor({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => void onDownloadPlayFile(play.id)}
+            title="Als menschen- und maschinenlesbare .play.md-Datei herunterladen"
+            className="inline-flex items-center gap-1 rounded-lg border border-sl-border bg-sl-surface px-2.5 py-1.5 text-xs font-medium text-sl-primary hover:bg-sl-elevated transition-colors whitespace-nowrap shrink-0"
+          >
+            <FileDown className="h-3.5 w-3.5" />
+            {t('downloadPlayMd')}
+          </button>
+
           <button
             type="button"
             onClick={() => onPrintSingle(activePlaySnapshot)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-sl-border bg-sl-surface px-3 py-1.5 text-xs font-medium text-sl-primary hover:bg-sl-elevated transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1 rounded-lg border border-sl-border bg-sl-surface px-2.5 py-1.5 text-xs font-medium text-sl-primary hover:bg-sl-elevated transition-colors whitespace-nowrap shrink-0"
           >
             <Printer className="h-3.5 w-3.5" />
             {t('printPlay')}
@@ -462,7 +575,7 @@ export function FieldEditor({
                 type="button"
                 onClick={handleMirrorInPlace}
                 title="Diagramm horizontal links/rechts spiegeln"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-sl-border bg-sl-surface px-3 py-1.5 text-xs font-medium text-sl-primary hover:bg-sl-elevated transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1 rounded-lg border border-sl-border bg-sl-surface px-2.5 py-1.5 text-xs font-medium text-sl-primary hover:bg-sl-elevated transition-colors whitespace-nowrap shrink-0"
               >
                 <FlipHorizontal2 className="h-3.5 w-3.5" />
                 {t('mirrorPlay')}
@@ -472,7 +585,7 @@ export function FieldEditor({
                 type="button"
                 onClick={handleToggleFlipVertical}
                 title="Feld vertikal an der Line of Scrimmage spiegeln"
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   diagram.flipVertical
                     ? 'border-sl-accent bg-sl-elevated text-sl-heading'
                     : 'border-sl-border bg-sl-surface text-sl-primary hover:bg-sl-elevated'
@@ -486,29 +599,17 @@ export function FieldEditor({
                 type="button"
                 onClick={() => void onMirrorCopy()}
                 title="Gespiegelte Kopie als neues Play anlegen"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-sl-border bg-sl-surface px-3 py-1.5 text-xs font-medium text-sl-primary hover:bg-sl-elevated transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1 rounded-lg border border-sl-border bg-sl-surface px-2.5 py-1.5 text-xs font-medium text-sl-primary hover:bg-sl-elevated transition-colors whitespace-nowrap shrink-0"
               >
                 <Copy className="h-3.5 w-3.5" />
-                {t('mirrorCopy')}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setNewFormationName(formationName);
-                  setShowFormationPrompt((v) => !v);
-                }}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-sl-border bg-sl-surface px-3 py-1.5 text-xs font-medium text-sl-primary hover:bg-sl-elevated transition-colors whitespace-nowrap shrink-0"
-              >
-                <BookmarkPlus className="h-3.5 w-3.5" />
-                {t('saveAsFormation')}
+                <span className="hidden xl:inline">{t('mirrorCopy')}</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => void handleSaveClick()}
                 disabled={saving}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-sl-accent px-4 py-1.5 text-xs font-semibold text-sl-accent-contrast hover:bg-sl-accent-hover transition-colors disabled:opacity-60 whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-sl-accent px-3.5 py-1.5 text-xs font-semibold text-sl-accent-contrast hover:bg-sl-accent-hover transition-colors disabled:opacity-60 whitespace-nowrap shrink-0"
               >
                 {dirty || saving ? <Save className="h-3.5 w-3.5" /> : <Check className="h-3.5 w-3.5" />}
                 {saving ? t('saving') : dirty ? t('savePlay') : feedback ?? t('saved')}
@@ -519,51 +620,19 @@ export function FieldEditor({
       </div>
 
       {errorMsg && (
-        <div className="rounded-lg border border-sl-danger bg-sl-surface px-4 py-2.5 text-xs text-sl-danger-text">
+        <div className="rounded-lg border border-sl-danger bg-sl-surface px-4 py-2 text-xs text-sl-danger-text">
           {errorMsg}
         </div>
       )}
 
-      {showFormationPrompt && !readOnly && (
-        <form
-          onSubmit={handleSaveCustomFormation}
-          className="flex flex-wrap items-center gap-2 rounded-lg border border-sl-border bg-sl-surface px-4 py-3"
-        >
-          <span className="text-xs font-medium text-sl-primary">
-            Aktuelle Aufstellung als Team-Formation speichern:
-          </span>
-          <input
-            type="text"
-            value={newFormationName}
-            onChange={(e) => setNewFormationName(e.target.value)}
-            placeholder="z. B. Bunch Wing Right"
-            className="rounded-md border border-sl-border bg-sl-canvas px-3 py-1.5 text-xs text-sl-primary focus:border-sl-accent focus:outline-none"
-            required
-          />
-          <button
-            type="submit"
-            className="rounded-md bg-sl-accent px-3 py-1.5 text-xs font-semibold text-sl-accent-contrast hover:bg-sl-accent-hover whitespace-nowrap"
-          >
-            {t('savePlay')}
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowFormationPrompt(false)}
-            className="rounded-md border border-sl-border px-3 py-1.5 text-xs text-sl-muted hover:text-sl-primary whitespace-nowrap"
-          >
-            {t('cancel')}
-          </button>
-        </form>
-      )}
-
-      {/* Hauptbereich: Links Feld + Toolbar, Rechts Routen & Assignments */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
-        {/* Linke Spalte: Feld-Steuerung + SVG-Canvas */}
-        <div className="xl:col-span-8 space-y-3">
+      {/* Responsives 2-Spalten-Sidebar-Layout (#12): Links Spielfeld ohne Scrollen, Rechts feste Werkzeug-Sidebar */}
+      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_350px] xl:grid-cols-[minmax(0,1fr)_380px] gap-4 items-start">
+        {/* Linke Spalte: Spielfeld-Steuerung + Canvas */}
+        <div className="space-y-2.5 min-w-0">
           {/* Kompakte Feld-Steuerungsleiste */}
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-sl-border bg-sl-surface px-3.5 py-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sl-border bg-sl-surface px-3 py-2">
             {/* Hash-Auswahl */}
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
               <span className="text-xs text-sl-muted">{t('ballHash')}:</span>
               <div className="inline-flex rounded-md bg-sl-canvas p-0.5 border border-sl-border">
                 {(['left', 'middle', 'right'] as const).map((h) => {
@@ -576,7 +645,7 @@ export function FieldEditor({
                       type="button"
                       disabled={disabled}
                       onClick={() => handleChangeHash(h)}
-                      className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                      className={`px-2 py-0.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
                         diagram.ballHash === h
                           ? 'bg-sl-elevated text-sl-heading'
                           : 'text-sl-muted hover:text-sl-primary'
@@ -629,7 +698,7 @@ export function FieldEditor({
             )}
 
             {/* Gegner-Formation einblenden */}
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
               <label htmlFor="opp-formation-select" className="text-xs text-sl-muted whitespace-nowrap">
                 {t('opposingFormation')}:
               </label>
@@ -638,7 +707,7 @@ export function FieldEditor({
                 disabled={readOnly}
                 value={diagram.opposingFormation ?? ''}
                 onChange={(e) => handleToggleOpposingFormation(e.target.value)}
-                className="rounded-md border border-sl-border bg-sl-canvas px-2.5 py-1 text-xs text-sl-primary focus:border-sl-accent focus:outline-none disabled:opacity-60"
+                className="rounded-md border border-sl-border bg-sl-canvas px-2 py-1 text-xs text-sl-primary focus:border-sl-accent focus:outline-none disabled:opacity-60"
               >
                 <option value="">{t('none')}</option>
                 {opposingFormations.map((f) => (
@@ -650,8 +719,8 @@ export function FieldEditor({
             </div>
           </div>
 
-          {/* Interaktive Spielfläche */}
-          <div className="rounded-xl border border-sl-border bg-sl-surface p-3 overflow-hidden">
+          {/* Interaktive Spielfläche — passt auf Laptop-Bildschirmen direkt in den Viewport (#12) */}
+          <div className="rounded-xl border border-sl-border bg-sl-surface p-2.5 overflow-hidden">
             <FieldSvg
               diagram={diagram}
               interactive
@@ -659,7 +728,9 @@ export function FieldEditor({
               selectedPlayerId={selectedPlayerId}
               drawingMode={drawingMode}
               drawingRouteKind={drawingRouteKind}
+              drawingStrokeWidth={drawingStrokeWidth}
               draftWaypoints={draftWaypoints}
+              className="lg:max-h-[calc(100vh-14.5rem)] mx-auto"
               onSelectPlayer={(id) => {
                 setSelectedPlayerId(id);
                 setDrawingMode(false);
@@ -670,14 +741,23 @@ export function FieldEditor({
               onPanView={handlePanView}
             />
             {!readOnly && (
-              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-sl-border pt-2 text-xs text-sl-muted">
-                <span>
-                  {drawingMode
-                    ? 'Klicke Wegpunkte auf das Spielfeld, dann „Route beenden“.'
-                    : 'Spieler ziehen zum Positionieren · Freie Spielfläche vertikal ziehen zum Verschieben der LOS.'}
-                </span>
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-sl-border pt-2 text-xs text-sl-muted">
+                <div className="flex items-center gap-2 min-w-0">
+                  {drawingMode ? (
+                    <span className="inline-flex items-center gap-1.5 rounded border border-sl-accent bg-sl-elevated px-2 py-0.5 text-[11px] font-semibold text-sl-heading">
+                      Aktiv: {activeDrawOption.label}
+                    </span>
+                  ) : null}
+                  <span className="truncate">
+                    {drawingMode
+                      ? drawingRouteKind === 'zone'
+                        ? 'Klicke Zielpunkt für Zone auf das Spielfeld, dann „Zeichnen beenden“.'
+                        : 'Klicke Wegpunkte auf das Spielfeld, dann „Zeichnen beenden“.'
+                      : 'Spieler ziehen · Freie Spielfläche vertikal ziehen verschiebt LOS.'}
+                  </span>
+                </div>
                 {selectedPlayer && (
-                  <span className="font-mono tabular-nums text-sl-primary">
+                  <span className="font-mono tabular-nums text-sl-primary shrink-0">
                     {selectedPlayer.label} ({selectedPlayer.x >= 0 ? `+${selectedPlayer.x}` : selectedPlayer.x} yd,{' '}
                     {Math.abs(selectedPlayer.y)} yd)
                   </span>
@@ -685,275 +765,479 @@ export function FieldEditor({
               </div>
             )}
           </div>
-
-          {/* Notizen & Tags */}
-          <div className="rounded-xl border border-sl-border bg-sl-surface p-4 space-y-3">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-medium text-sl-muted mb-1">
-                  Formation
-                </label>
-                <input
-                  type="text"
-                  disabled={readOnly}
-                  value={formationName}
-                  onChange={(e) => {
-                    setFormationName(e.target.value);
-                    markDirty();
-                  }}
-                  className="w-full rounded-lg border border-sl-border bg-sl-canvas px-3 py-1.5 text-sm text-sl-primary focus:border-sl-accent focus:outline-none disabled:opacity-70"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-sl-muted mb-1">
-                  {t('tagsLabel')}
-                </label>
-                <input
-                  type="text"
-                  disabled={readOnly}
-                  value={tagsInput}
-                  onChange={(e) => {
-                    setTagsInput(e.target.value);
-                    markDirty();
-                  }}
-                  placeholder="red zone, 3rd down, pass"
-                  className="w-full rounded-lg border border-sl-border bg-sl-canvas px-3 py-1.5 text-sm text-sl-primary focus:border-sl-accent focus:outline-none disabled:opacity-70"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-sl-muted mb-1">
-                {t('coachingNotes')}
-              </label>
-              <textarea
-                rows={3}
-                disabled={readOnly}
-                value={notes}
-                onChange={(e) => {
-                  setNotes(e.target.value);
-                  markDirty();
-                }}
-                placeholder="Progression (1 → 2 → Checkdown), Protection-Call, Coaching-Punkte…"
-                className="w-full rounded-lg border border-sl-border bg-sl-canvas px-3 py-2 text-sm text-sl-primary focus:border-sl-accent focus:outline-none disabled:opacity-70"
-              />
-            </div>
-          </div>
         </div>
 
-        {/* Rechte Spalte: Routen-Palette + Assignments-Tabelle */}
-        <div className="xl:col-span-4 space-y-4">
-          {/* Routen- & Aktions-Palette für ausgewählten Spieler */}
-          {!readOnly && (
-            <div className="rounded-xl border border-sl-border bg-sl-surface p-4 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-sm font-semibold text-sl-heading">{t('routeTools')}</h3>
-                {selectedPlayer && (
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-xs text-sl-muted">Label:</span>
-                    <input
-                      type="text"
-                      value={selectedPlayer.label}
-                      onChange={(e) => handleRenamePlayerLabel(selectedPlayer.id, e.target.value)}
-                      className="w-14 rounded border border-sl-border bg-sl-canvas px-1.5 py-0.5 text-center font-mono text-xs font-semibold text-sl-heading focus:border-sl-accent focus:outline-none"
-                    />
-                  </div>
-                )}
-              </div>
+        {/* Rechte Spalte: Feste Sidebar mit 3 kompakten Tabs (#12) */}
+        <aside className="rounded-xl border border-sl-border bg-sl-surface lg:sticky lg:top-4 lg:max-h-[calc(100vh-5.5rem)] flex flex-col overflow-hidden">
+          {/* Sidebar-Tab-Navigation */}
+          <div className="grid grid-cols-3 border-b border-sl-border bg-sl-canvas/60 p-1 gap-1 shrink-0">
+            {!readOnly && (
+              <button
+                type="button"
+                onClick={() => setSidebarTab('tools')}
+                className={`rounded-md px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                  sidebarTab === 'tools'
+                    ? 'bg-sl-elevated text-sl-heading border border-sl-border-strong'
+                    : 'text-sl-muted hover:text-sl-primary border border-transparent'
+                }`}
+              >
+                {t('sidebarTools')}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setSidebarTab('assignments')}
+              className={`rounded-md px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                readOnly ? 'col-span-2' : ''
+              } ${
+                sidebarTab === 'assignments'
+                  ? 'bg-sl-elevated text-sl-heading border border-sl-border-strong'
+                  : 'text-sl-muted hover:text-sl-primary border border-transparent'
+              }`}
+            >
+              {t('sidebarAssignments')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setSidebarTab('details')}
+              className={`rounded-md px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                sidebarTab === 'details'
+                  ? 'bg-sl-elevated text-sl-heading border border-sl-border-strong'
+                  : 'text-sl-muted hover:text-sl-primary border border-transparent'
+              }`}
+            >
+              {t('sidebarDetails')}
+            </button>
+          </div>
 
-              {selectedPlayer && selectedPlayer.side === diagram.primarySide ? (
-                <>
-                  {/* Freies Zeichnen */}
-                  <div className="space-y-2 border-b border-sl-border pb-3">
+          {/* Scrollbarer Sidebar-Inhalt */}
+          <div className="p-3.5 space-y-3.5 overflow-y-auto flex-1">
+            {/* TAB 1: WERKZEUGE (#5, #8, #9, #15) */}
+            {sidebarTab === 'tools' && !readOnly && (
+              <>
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-xs font-semibold uppercase tracking-wide text-sl-muted">
+                    {t('routeTools')} · {isOffense ? t('offense') : t('defense')}
+                  </h3>
+                  {selectedPlayer && (
                     <div className="flex items-center gap-1.5">
-                      {(['pass', 'block', 'motion', 'zone'] as const).map((kind) => (
+                      <span className="text-[11px] text-sl-muted">Label:</span>
+                      <input
+                        type="text"
+                        value={selectedPlayer.label}
+                        onChange={(e) => handleRenamePlayerLabel(selectedPlayer.id, e.target.value)}
+                        className="w-12 rounded border border-sl-border bg-sl-canvas px-1.5 py-0.5 text-center font-mono text-xs font-semibold text-sl-heading focus:border-sl-accent focus:outline-none"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {selectedPlayer && selectedPlayer.side === diagram.primarySide ? (
+                  <>
+                    {/* Kontext-getrennte Zeichenmodi (#5 & #9) */}
+                    <div className="space-y-2 border-b border-sl-border pb-3">
+                      <div
+                        className={`grid gap-1.5 ${
+                          drawModeOptions.length === 3 ? 'grid-cols-3' : 'grid-cols-2'
+                        }`}
+                      >
+                        {drawModeOptions.map((opt) => {
+                          const isSelectedMode = drawingRouteKind === opt.kind;
+                          return (
+                            <button
+                              key={opt.kind}
+                              type="button"
+                              aria-pressed={isSelectedMode}
+                              onClick={() => {
+                                setDrawingRouteKind(opt.kind);
+                                setDraftWaypoints([]);
+                              }}
+                              className={`rounded-md px-2 py-1.5 text-[11px] font-medium transition-colors border ${
+                                isSelectedMode
+                                  ? 'border-sl-accent bg-sl-elevated text-sl-heading'
+                                  : 'border-sl-border bg-sl-canvas text-sl-muted hover:text-sl-primary'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        {drawingMode ? (
+                          <button
+                            type="button"
+                            onClick={handleFinishCustomRoute}
+                            className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-sl-accent px-3 py-1.5 text-xs font-semibold text-sl-accent-contrast hover:bg-sl-accent-hover"
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                            {t('finishDrawing')} ({draftWaypoints.length})
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDrawingMode(true);
+                              setDraftWaypoints([]);
+                            }}
+                            className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg border border-sl-accent bg-sl-canvas px-3 py-1.5 text-xs font-medium text-sl-heading hover:bg-sl-elevated transition-colors"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                            {activeDrawOption.ctaLabel}
+                          </button>
+                        )}
+
                         <button
-                          key={kind}
                           type="button"
-                          onClick={() => setDrawingRouteKind(kind)}
-                          className={`flex-1 rounded-md px-2 py-1 text-xs font-medium transition-colors ${
-                            drawingRouteKind === kind
-                              ? 'bg-sl-elevated text-sl-heading border border-sl-border-strong'
-                              : 'bg-sl-canvas text-sl-muted hover:text-sl-primary border border-sl-border'
-                          }`}
+                          onClick={handleClearRoute}
+                          disabled={!selectedPlayer.route && !drawingMode}
+                          className="inline-flex items-center gap-1 rounded-lg border border-sl-border bg-sl-canvas px-2.5 py-1.5 text-xs text-sl-muted hover:text-sl-danger-text disabled:opacity-40"
+                          title={t('clearRoute')}
                         >
-                          {kind === 'pass'
-                            ? 'Route'
-                            : kind === 'block'
-                              ? 'Block'
-                              : kind === 'motion'
-                                ? 'Motion'
-                                : 'Zone'}
+                          <Eraser className="h-3.5 w-3.5" />
                         </button>
-                      ))}
+                      </div>
+
+                      {/* Individuelle Linienstärke + Reset (#15) */}
+                      <div className="pt-1 space-y-1">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <label htmlFor="route-stroke-width" className="text-sl-muted">
+                            {t('strokeWidthLabel')}
+                          </label>
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono tabular-nums text-sl-primary">
+                              {drawingStrokeWidth.toFixed(1)} px
+                            </span>
+                            <button
+                              type="button"
+                              disabled={Math.abs(drawingStrokeWidth - DEFAULT_ROUTE_STROKE_WIDTH) < 0.05}
+                              onClick={() => handleChangeStrokeWidth(DEFAULT_ROUTE_STROKE_WIDTH)}
+                              className="inline-flex items-center gap-1 rounded border border-sl-border px-1.5 py-0.5 text-[10px] text-sl-muted hover:text-sl-primary disabled:opacity-40"
+                              title="Linienstärke auf Standard zurücksetzen"
+                            >
+                              <RotateCcw className="h-2.5 w-2.5" />
+                              {t('resetStrokeWidth')}
+                            </button>
+                          </div>
+                        </div>
+                        <input
+                          id="route-stroke-width"
+                          type="range"
+                          min={MIN_ROUTE_STROKE_WIDTH}
+                          max={MAX_ROUTE_STROKE_WIDTH}
+                          step={0.3}
+                          value={drawingStrokeWidth}
+                          onChange={(e) => handleChangeStrokeWidth(Number.parseFloat(e.target.value))}
+                          className="w-full accent-sl-accent h-1.5 cursor-pointer"
+                        />
+                      </div>
                     </div>
 
-                    <div className="flex items-center gap-2">
-                      {drawingMode ? (
-                        <button
-                          type="button"
-                          onClick={handleFinishCustomRoute}
-                          className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-sl-accent px-3 py-1.5 text-xs font-semibold text-sl-accent-contrast hover:bg-sl-accent-hover"
-                        >
-                          <Check className="h-3.5 w-3.5" />
-                          {t('finishRoute')} ({draftWaypoints.length})
-                        </button>
+                    {/* OFFENSE-KONTEXT: Standard-Passrouten + O-Line-Blocks mit Links/Rechts-Steuerung (#8, #9) */}
+                    {isOffense ? (
+                      <>
+                        <div>
+                          <p className="text-xs text-sl-muted mb-1.5">Standard-Passrouten</p>
+                          <div className="grid grid-cols-3 gap-1.5">
+                            {ROUTE_NAMES.map((rName) => {
+                              const active = selectedPlayer.route?.name === rName;
+                              return (
+                                <button
+                                  key={rName}
+                                  type="button"
+                                  onClick={() => handleApplyRouteTemplate(rName)}
+                                  className={`rounded-md border px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                                    active
+                                      ? 'border-sl-accent bg-sl-elevated text-sl-heading'
+                                      : 'border-sl-border bg-sl-canvas text-sl-primary hover:bg-sl-elevated'
+                                  }`}
+                                >
+                                  {rName}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        <div className="space-y-2 border-t border-sl-border pt-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="text-xs text-sl-muted">Offense-Blocks</p>
+                            {/* Block-Richtungssteuerung Links/Rechts für Reach & Pull (#8) */}
+                            <div className="inline-flex rounded-md bg-sl-canvas p-0.5 border border-sl-border">
+                              {(['auto', 'left', 'right'] as const).map((dir) => (
+                                <button
+                                  key={dir}
+                                  type="button"
+                                  onClick={() => handleChangeBlockDirection(dir)}
+                                  className={`px-2 py-0.5 text-[11px] font-medium rounded transition-colors ${
+                                    blockDirection === dir
+                                      ? 'bg-sl-elevated text-sl-heading'
+                                      : 'text-sl-muted hover:text-sl-primary'
+                                  }`}
+                                >
+                                  {dir === 'auto'
+                                    ? t('dirAuto')
+                                    : dir === 'left'
+                                      ? t('dirLeft')
+                                      : t('dirRight')}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-3 gap-1.5">
+                            {OFFENSE_BLOCK_ACTION_KEYS.map((aName) => {
+                              const tpl = FOOTBALL_ACTIONS[aName];
+                              const active = selectedPlayer.route?.name === aName;
+                              return (
+                                <button
+                                  key={aName}
+                                  type="button"
+                                  onClick={() => handleApplyRouteTemplate(aName)}
+                                  className={`rounded-md border px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                                    active
+                                      ? 'border-sl-accent bg-sl-elevated text-sl-heading'
+                                      : 'border-sl-border bg-sl-canvas text-sl-primary hover:bg-sl-elevated'
+                                  }`}
+                                >
+                                  {tpl.labelDe}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </>
+                    ) : (
+                      /* DEFENSE-KONTEXT: Nur Defense-Coverage & Blitz (#9) */
+                      <div>
+                        <p className="text-xs text-sl-muted mb-1.5">Defense-Coverage & Blitz</p>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {DEFENSE_ACTION_KEYS.map((aName) => {
+                            const tpl = FOOTBALL_ACTIONS[aName];
+                            const active = selectedPlayer.route?.name === aName;
+                            return (
+                              <button
+                                key={aName}
+                                type="button"
+                                onClick={() => handleApplyRouteTemplate(aName)}
+                                className={`rounded-md border px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                                  active
+                                    ? 'border-sl-accent bg-sl-elevated text-sl-heading'
+                                    : 'border-sl-border bg-sl-canvas text-sl-primary hover:bg-sl-elevated'
+                                }`}
+                              >
+                                {tpl.labelDe}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <p className="text-xs text-sl-muted">
+                    Wähle einen Spieler der eigenen Unit auf dem Feld aus, um Aktionen zuzuweisen.
+                  </p>
+                )}
+              </>
+            )}
+
+            {/* TAB 2: ASSIGNMENTS */}
+            {sidebarTab === 'assignments' && (
+              <div className="space-y-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-sl-muted">
+                  {t('assignments')}
+                </h3>
+                <div className="divide-y divide-sl-border">
+                  {primaryPlayers.map((player) => {
+                    const entry = assignments.find((a) => a.playerId === player.id);
+                    const isSelected = player.id === selectedPlayerId;
+                    return (
+                      <div
+                        key={player.id}
+                        onClick={() => setSelectedPlayerId(player.id)}
+                        className={`flex items-center gap-2 py-1.5 cursor-pointer transition-colors ${
+                          isSelected ? 'bg-sl-elevated/60 -mx-2 px-2 rounded-md' : ''
+                        }`}
+                      >
+                        <span className="w-16 shrink-0 font-mono text-xs font-semibold text-sl-heading truncate">
+                          {player.assignmentKey}
+                        </span>
+                        {readOnly ? (
+                          <span className="text-xs text-sl-primary flex-1">
+                            {entry?.text || player.route?.name || '—'}
+                          </span>
+                        ) : (
+                          <input
+                            type="text"
+                            value={entry?.text ?? ''}
+                            onChange={(e) =>
+                              handleUpdateAssignment(player.id, player.assignmentKey, e.target.value)
+                            }
+                            placeholder={player.route?.name ? `${player.route.name}…` : 'Aufgabe…'}
+                            className="flex-1 min-w-0 rounded border border-transparent bg-transparent px-2 py-1 text-xs text-sl-primary hover:border-sl-border focus:border-sl-accent focus:bg-sl-canvas focus:outline-none"
+                          />
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* TAB 3: DETAILS, NOTIZEN & DATEI-STATUS */}
+            {sidebarTab === 'details' && (
+              <div className="space-y-3.5">
+                <div>
+                  <label className="block text-xs font-medium text-sl-muted mb-1">Formation</label>
+                  <input
+                    type="text"
+                    disabled={readOnly}
+                    value={formationName}
+                    onChange={(e) => {
+                      setFormationName(e.target.value);
+                      markDirty();
+                    }}
+                    className="w-full rounded-lg border border-sl-border bg-sl-canvas px-3 py-1.5 text-xs text-sl-primary focus:border-sl-accent focus:outline-none disabled:opacity-70"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-sl-muted mb-1">
+                    {t('tagsLabel')}
+                  </label>
+                  <input
+                    type="text"
+                    disabled={readOnly}
+                    value={tagsInput}
+                    onChange={(e) => {
+                      setTagsInput(e.target.value);
+                      markDirty();
+                    }}
+                    placeholder="red zone, 3rd down, pass"
+                    className="w-full rounded-lg border border-sl-border bg-sl-canvas px-3 py-1.5 text-xs text-sl-primary focus:border-sl-accent focus:outline-none disabled:opacity-70"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-sl-muted mb-1">
+                    {t('coachingNotes')}
+                  </label>
+                  <textarea
+                    rows={4}
+                    disabled={readOnly}
+                    value={notes}
+                    onChange={(e) => {
+                      setNotes(e.target.value);
+                      markDirty();
+                    }}
+                    placeholder="Progression (1 → 2 → Checkdown), Protection-Call, Coaching-Punkte…"
+                    className="w-full rounded-lg border border-sl-border bg-sl-canvas px-3 py-2 text-xs text-sl-primary focus:border-sl-accent focus:outline-none disabled:opacity-70"
+                  />
+                </div>
+
+                {/* Dateispeicher-Status (.play.md / Option B) */}
+                <div className="rounded-lg border border-sl-border bg-sl-canvas p-2.5 space-y-1">
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-sl-heading">
+                    {play.storageSyncedAt ? (
+                      <>
+                        <CloudCheck className="h-3.5 w-3.5 text-sl-success-text shrink-0" />
+                        <span>{t('storageSynced')}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Database className="h-3.5 w-3.5 text-sl-muted shrink-0" />
+                        <span>{t('storageLocalOnly')}</span>
+                      </>
+                    )}
+                  </div>
+                  {play.storageKey && (
+                    <p className="font-mono text-[10px] text-sl-muted break-all">
+                      {play.storageKey}
+                    </p>
+                  )}
+                </div>
+
+                {/* Als Formation speichern & Löschen */}
+                {!readOnly && (
+                  <div className="space-y-2.5 border-t border-sl-border pt-3">
+                    {showFormationPrompt ? (
+                      <form onSubmit={handleSaveCustomFormation} className="space-y-2">
+                        <input
+                          type="text"
+                          value={newFormationName}
+                          onChange={(e) => setNewFormationName(e.target.value)}
+                          placeholder="z. B. Bunch Wing Right"
+                          className="w-full rounded-md border border-sl-border bg-sl-canvas px-2.5 py-1.5 text-xs text-sl-primary focus:border-sl-accent focus:outline-none"
+                          required
+                        />
+                        <div className="flex justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setShowFormationPrompt(false)}
+                            className="rounded-md border border-sl-border px-2.5 py-1 text-xs text-sl-muted hover:text-sl-primary"
+                          >
+                            {t('cancel')}
+                          </button>
+                          <button
+                            type="submit"
+                            className="rounded-md bg-sl-accent px-2.5 py-1 text-xs font-semibold text-sl-accent-contrast hover:bg-sl-accent-hover"
+                          >
+                            {t('savePlay')}
+                          </button>
+                        </div>
+                      </form>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNewFormationName(formationName);
+                          setShowFormationPrompt(true);
+                        }}
+                        className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-sl-border bg-sl-canvas px-3 py-1.5 text-xs font-medium text-sl-primary hover:bg-sl-elevated transition-colors"
+                      >
+                        <BookmarkPlus className="h-3.5 w-3.5" />
+                        {t('saveAsFormation')}
+                      </button>
+                    )}
+
+                    <div className="flex justify-end pt-1">
+                      {confirmDelete ? (
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs text-sl-danger-text">{t('confirmDelete')}</span>
+                          <button
+                            type="button"
+                            onClick={() => void onDelete()}
+                            className="rounded-lg bg-sl-danger px-2.5 py-1 text-xs font-semibold text-white whitespace-nowrap"
+                          >
+                            {t('deletePlay')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDelete(false)}
+                            className="rounded-lg border border-sl-border px-2.5 py-1 text-xs text-sl-muted hover:text-sl-primary"
+                          >
+                            {t('cancel')}
+                          </button>
+                        </div>
                       ) : (
                         <button
                           type="button"
-                          onClick={() => {
-                            setDrawingMode(true);
-                            setDraftWaypoints([]);
-                          }}
-                          className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg border border-sl-border bg-sl-canvas px-3 py-1.5 text-xs font-medium text-sl-primary hover:bg-sl-elevated"
+                          onClick={() => setConfirmDelete(true)}
+                          className="inline-flex items-center gap-1.5 text-xs text-sl-muted hover:text-sl-danger-text transition-colors"
                         >
-                          <Pencil className="h-3.5 w-3.5" />
-                          {t('customRoute')}
+                          <Trash2 className="h-3.5 w-3.5" />
+                          {t('deletePlay')}
                         </button>
                       )}
-
-                      <button
-                        type="button"
-                        onClick={handleClearRoute}
-                        disabled={!selectedPlayer.route && !drawingMode}
-                        className="inline-flex items-center gap-1 rounded-lg border border-sl-border bg-sl-canvas px-2.5 py-1.5 text-xs text-sl-muted hover:text-sl-danger-text disabled:opacity-40"
-                        title={t('clearRoute')}
-                      >
-                        <Eraser className="h-3.5 w-3.5" />
-                      </button>
                     </div>
                   </div>
-
-                  {/* Schnell-Passrouten */}
-                  <div>
-                    <p className="text-xs text-sl-muted mb-1.5">Standard-Passrouten</p>
-                    <div className="grid grid-cols-3 gap-1.5">
-                      {ROUTE_NAMES.map((rName) => {
-                        const active = selectedPlayer.route?.name === rName;
-                        return (
-                          <button
-                            key={rName}
-                            type="button"
-                            onClick={() => handleApplyRouteTemplate(rName)}
-                            className={`rounded-md border px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                              active
-                                ? 'border-sl-accent bg-sl-elevated text-sl-heading'
-                                : 'border-sl-border bg-sl-canvas text-sl-primary hover:bg-sl-elevated'
-                            }`}
-                          >
-                            {rName}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Blocks, Motion & Defense-Aktionen */}
-                  <div>
-                    <p className="text-xs text-sl-muted mb-1.5">Blocks, Motion & Coverage</p>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      {actionKeys.map((aName) => {
-                        const tpl = FOOTBALL_ACTIONS[aName];
-                        const active = selectedPlayer.route?.name === aName;
-                        return (
-                          <button
-                            key={aName}
-                            type="button"
-                            onClick={() => handleApplyRouteTemplate(aName)}
-                            className={`rounded-md border px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                              active
-                                ? 'border-sl-accent bg-sl-elevated text-sl-heading'
-                                : 'border-sl-border bg-sl-canvas text-sl-primary hover:bg-sl-elevated'
-                            }`}
-                          >
-                            {tpl.labelDe}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                </>
-              ) : (
-                <p className="text-xs text-sl-muted">
-                  Wähle einen Spieler der eigenen Unit auf dem Feld aus, um Routen oder Blocks zuzuweisen.
-                </p>
-              )}
-            </div>
-          )}
-
-          {/* Strukturierte Assignment-Tabelle */}
-          <div className="rounded-xl border border-sl-border bg-sl-surface p-4 space-y-2.5">
-            <h3 className="text-sm font-semibold text-sl-heading">{t('assignments')}</h3>
-            <div className="divide-y divide-sl-border">
-              {primaryPlayers.map((player) => {
-                const entry = assignments.find((a) => a.playerId === player.id);
-                const isSelected = player.id === selectedPlayerId;
-                return (
-                  <div
-                    key={player.id}
-                    onClick={() => setSelectedPlayerId(player.id)}
-                    className={`flex items-center gap-2.5 py-2 cursor-pointer transition-colors ${
-                      isSelected ? 'bg-sl-elevated/60 -mx-2 px-2 rounded-md' : ''
-                    }`}
-                  >
-                    <span className="w-16 shrink-0 font-mono text-xs font-semibold text-sl-heading truncate">
-                      {player.assignmentKey}
-                    </span>
-                    {readOnly ? (
-                      <span className="text-xs text-sl-primary flex-1">
-                        {entry?.text || player.route?.name || '—'}
-                      </span>
-                    ) : (
-                      <input
-                        type="text"
-                        value={entry?.text ?? ''}
-                        onChange={(e) =>
-                          handleUpdateAssignment(player.id, player.assignmentKey, e.target.value)
-                        }
-                        placeholder={player.route?.name ? `${player.route.name}…` : 'Aufgabe…'}
-                        className="flex-1 min-w-0 rounded border border-transparent bg-transparent px-2 py-1 text-xs text-sl-primary hover:border-sl-border focus:border-sl-accent focus:bg-sl-canvas focus:outline-none"
-                      />
-                    )}
-                  </div>
-                );
-              })}
-            </div>
+                )}
+              </div>
+            )}
           </div>
-
-          {/* Play löschen */}
-          {!readOnly && (
-            <div className="flex justify-end">
-              {confirmDelete ? (
-                <div className="flex items-center gap-2">
-                  <span className="text-xs text-sl-danger-text">{t('confirmDelete')}</span>
-                  <button
-                    type="button"
-                    onClick={() => void onDelete()}
-                    className="rounded-lg bg-sl-danger px-3 py-1.5 text-xs font-semibold text-white whitespace-nowrap"
-                  >
-                    {t('deletePlay')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmDelete(false)}
-                    className="rounded-lg border border-sl-border px-3 py-1.5 text-xs text-sl-muted hover:text-sl-primary"
-                  >
-                    {t('cancel')}
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setConfirmDelete(true)}
-                  className="inline-flex items-center gap-1.5 text-xs text-sl-muted hover:text-sl-danger-text transition-colors"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  {t('deletePlay')}
-                </button>
-              )}
-            </div>
-          )}
-        </div>
+        </aside>
       </div>
     </div>
   );

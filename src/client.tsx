@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import type {
-  PluginLaufzeitKontext,
-  SidelinePlugin,
+import {
+  definierePlugin,
+  type PluginAnsichtProps,
+  type PluginManifest,
 } from '@sidelineos/plugin-sdk';
-import { uebersetzeSchluessel } from '@sidelineos/plugin-sdk';
-import manifest from '../plugin.manifest.json';
+import manifest from '../plugin.json';
 import type {
   FormationRecord,
   PlayFormatKey,
@@ -17,19 +17,26 @@ import type {
 import { playbookApi } from './services/playbookApi.ts';
 import { FieldEditor } from './ui/FieldEditor.tsx';
 import { FormationLibraryView } from './ui/FormationLibraryView.tsx';
-import { PLAYBOOK_WOERTERBUCH } from './ui/i18n.ts';
+import { translatePlaybook } from './ui/i18n.ts';
 import { PlaybookManager } from './ui/PlaybookManager.tsx';
 import { PrintPlaybookView } from './ui/PrintPlaybookView.tsx';
 
-function PlaybookMainView({ ctx }: { ctx: PluginLaufzeitKontext }) {
+function PlaybookMainView({ ctx }: PluginAnsichtProps) {
   const t = useCallback(
-    (key: string) => uebersetzeSchluessel(PLAYBOOK_WOERTERBUCH, ctx.locale, key),
+    (key: string) => translatePlaybook(ctx.locale, key),
     [ctx.locale]
   );
 
-  const readOnly = ctx.aktiveTeamAnsicht === 'PLAYER';
-  const teamId = ctx.team.id;
-  const season = ctx.gewaehlteSaison;
+  const canWrite =
+    !ctx.isReadOnly &&
+    (ctx.effektiveTeamRolle === 'TEAM_ADMIN' || ctx.effektiveTeamRolle === 'STAFF');
+  const readOnly = !canWrite;
+  const teamId = ctx.team?.id ?? '';
+  const activeView = ctx.activeView || 'playbooks';
+
+  const currentYear = String(new Date().getFullYear());
+  const [seasons, setSeasons] = useState<string[]>([currentYear]);
+  const [selectedSeason, setSelectedSeason] = useState<string>('ALL');
 
   const [playbooks, setPlaybooks] = useState<PlaybookRecord[]>([]);
   const [activePlaybookId, setActivePlaybookId] = useState<string | null>(null);
@@ -44,13 +51,16 @@ function PlaybookMainView({ ctx }: { ctx: PluginLaufzeitKontext }) {
   }>({ playbook: null, plays: [] });
 
   const loadPlaybooksAndFormations = useCallback(async () => {
+    if (!teamId) return;
     setLoading(true);
     setErrorMsg(null);
     try {
-      const [pbList, formList] = await Promise.all([
-        playbookApi.listPlaybooks(teamId, season),
-        playbookApi.listFormations(teamId),
+      const [seasonInfo, pbList, formList] = await Promise.all([
+        playbookApi.listSeasons(ctx.apiFetch),
+        playbookApi.listPlaybooks(ctx.apiFetch, selectedSeason),
+        playbookApi.listFormations(ctx.apiFetch),
       ]);
+      setSeasons(seasonInfo.seasons);
       setPlaybooks(pbList);
       setFormations(formList);
       setActivePlaybookId((prev) => {
@@ -62,11 +72,11 @@ function PlaybookMainView({ ctx }: { ctx: PluginLaufzeitKontext }) {
     } finally {
       setLoading(false);
     }
-  }, [teamId, season]);
+  }, [ctx.apiFetch, teamId, selectedSeason]);
 
   useEffect(() => {
     void loadPlaybooksAndFormations();
-  }, [loadPlaybooksAndFormations, ctx.aktiveTeamAnsicht, ctx.userUnits?.join(',')]);
+  }, [loadPlaybooksAndFormations, ctx.effektiveTeamRolle, ctx.userGroups.join(',')]);
 
   const loadPlaysForPlaybook = useCallback(
     async (playbookId: string | null) => {
@@ -76,7 +86,7 @@ function PlaybookMainView({ ctx }: { ctx: PluginLaufzeitKontext }) {
       }
       setLoading(true);
       try {
-        const res = await playbookApi.listPlays(teamId, playbookId);
+        const res = await playbookApi.listPlays(ctx.apiFetch, playbookId);
         setPlays(res.plays);
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : 'Plays konnten nicht geladen werden.');
@@ -84,7 +94,7 @@ function PlaybookMainView({ ctx }: { ctx: PluginLaufzeitKontext }) {
         setLoading(false);
       }
     },
-    [teamId]
+    [ctx.apiFetch]
   );
 
   useEffect(() => {
@@ -105,18 +115,19 @@ function PlaybookMainView({ ctx }: { ctx: PluginLaufzeitKontext }) {
     name: string;
     format: PlayFormatKey;
     unit: PlayUnit;
+    season: string;
     description: string;
   }) => {
-    const created = await playbookApi.createPlaybook(teamId, {
-      ...data,
-      season: season === 'ALL' ? ctx.team.aktiveSaison : season,
-    });
+    const created = await playbookApi.createPlaybook(ctx.apiFetch, data);
     setPlaybooks((prev) => [created, ...prev]);
+    setSeasons((prev) =>
+      prev.includes(created.season) ? prev : [created.season, ...prev].sort((a, b) => b.localeCompare(a))
+    );
     setActivePlaybookId(created.id);
   };
 
   const handleDeletePlaybook = async (id: string) => {
-    await playbookApi.deletePlaybook(teamId, id);
+    await playbookApi.deletePlaybook(ctx.apiFetch, id);
     const nextList = playbooks.filter((p) => p.id !== id);
     setPlaybooks(nextList);
     if (activePlaybookId === id) {
@@ -135,7 +146,7 @@ function PlaybookMainView({ ctx }: { ctx: PluginLaufzeitKontext }) {
     notes: string;
   }) => {
     if (!activePlaybookId) return;
-    const created = await playbookApi.createPlay(teamId, activePlaybookId, {
+    const created = await playbookApi.createPlay(ctx.apiFetch, activePlaybookId, {
       name: data.name,
       side: data.side,
       formationName: data.formationName,
@@ -154,17 +165,17 @@ function PlaybookMainView({ ctx }: { ctx: PluginLaufzeitKontext }) {
       )
     );
     setActivePlayId(created.id);
-    ctx.onTabWechseln('editor');
+    ctx.navigateToView('editor');
   };
 
   const handleSavePlay = async (payload: Parameters<typeof playbookApi.updatePlay>[2]) => {
     if (!activePlayId) return;
-    const updated = await playbookApi.updatePlay(teamId, activePlayId, payload);
+    const updated = await playbookApi.updatePlay(ctx.apiFetch, activePlayId, payload);
     setPlays((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
   };
 
   const handleMirrorPlay = async (playId: string) => {
-    const mirrored = await playbookApi.mirrorPlay(teamId, playId);
+    const mirrored = await playbookApi.mirrorPlay(ctx.apiFetch, playId);
     setPlays((prev) => [mirrored, ...prev]);
     setPlaybooks((prev) =>
       prev.map((pb) =>
@@ -172,11 +183,11 @@ function PlaybookMainView({ ctx }: { ctx: PluginLaufzeitKontext }) {
       )
     );
     setActivePlayId(mirrored.id);
-    ctx.onTabWechseln('editor');
+    ctx.navigateToView('editor');
   };
 
   const handleDeletePlay = async (playId: string) => {
-    await playbookApi.deletePlay(teamId, playId);
+    await playbookApi.deletePlay(ctx.apiFetch, playId);
     setPlays((prev) => prev.filter((p) => p.id !== playId));
     setPlaybooks((prev) =>
       prev.map((pb) =>
@@ -187,8 +198,31 @@ function PlaybookMainView({ ctx }: { ctx: PluginLaufzeitKontext }) {
     );
     if (activePlayId === playId) {
       setActivePlayId(null);
-      ctx.onTabWechseln('playbooks');
+      ctx.navigateToView('playbooks');
     }
+  };
+
+  const handleDownloadPlayFile = async (playId: string) => {
+    const file = await playbookApi.getPlayFile(ctx.apiFetch, playId);
+    const blob = new Blob([file.markdown], { type: 'text/markdown; charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = file.filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportPlayFile = async (playbookId: string, rawMarkdown: string) => {
+    const created = await playbookApi.importPlayFile(ctx.apiFetch, playbookId, rawMarkdown);
+    setPlays((prev) => [created, ...prev]);
+    setPlaybooks((prev) =>
+      prev.map((pb) =>
+        pb.id === playbookId ? { ...pb, playCount: (pb.playCount ?? 0) + 1 } : pb
+      )
+    );
+    setActivePlayId(created.id);
+    ctx.navigateToView('editor');
   };
 
   const handleSaveCustomFormation = async (data: {
@@ -197,7 +231,7 @@ function PlaybookMainView({ ctx }: { ctx: PluginLaufzeitKontext }) {
     side: PlaySide;
     players: PlayerTuple[];
   }) => {
-    const saved = await playbookApi.saveFormation(teamId, data);
+    const saved = await playbookApi.saveFormation(ctx.apiFetch, data);
     setFormations((prev) => {
       const filtered = prev.filter(
         (f) => !(f.format === saved.format && f.side === saved.side && f.name === saved.name && !f.isBuiltIn)
@@ -207,23 +241,23 @@ function PlaybookMainView({ ctx }: { ctx: PluginLaufzeitKontext }) {
   };
 
   const handleDeleteCustomFormation = async (formationId: string) => {
-    await playbookApi.deleteFormation(teamId, formationId);
+    await playbookApi.deleteFormation(ctx.apiFetch, formationId);
     setFormations((prev) => prev.filter((f) => f.id !== formationId));
   };
 
   const handleCreatePlayFromFormation = async (formation: FormationRecord) => {
     let targetPb = playbooks.find((pb) => pb.format === formation.format);
     if (!targetPb) {
-      targetPb = await playbookApi.createPlaybook(teamId, {
+      targetPb = await playbookApi.createPlaybook(ctx.apiFetch, {
         name: `${formation.side === 'offense' ? 'Offense' : 'Defense'} (${formation.format})`,
         format: formation.format,
         unit: formation.side === 'offense' ? 'OFFENSE' : 'DEFENSE',
-        season: season === 'ALL' ? ctx.team.aktiveSaison : season,
+        season: selectedSeason === 'ALL' ? seasons[0] ?? currentYear : selectedSeason,
       });
       setPlaybooks((prev) => [targetPb!, ...prev]);
     }
     setActivePlaybookId(targetPb.id);
-    const created = await playbookApi.createPlay(teamId, targetPb.id, {
+    const created = await playbookApi.createPlay(ctx.apiFetch, targetPb.id, {
       name: `${formation.name} Play`,
       side: formation.side,
       formationName: formation.name,
@@ -231,11 +265,11 @@ function PlaybookMainView({ ctx }: { ctx: PluginLaufzeitKontext }) {
     });
     setPlays((prev) => [created, ...prev]);
     setActivePlayId(created.id);
-    ctx.onTabWechseln('editor');
+    ctx.navigateToView('editor');
   };
 
   const handleExportPlaybook = async (playbookId: string) => {
-    const bundle = await playbookApi.exportPlaybook(teamId, playbookId);
+    const bundle = await playbookApi.exportPlaybook(ctx.apiFetch, playbookId);
     const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -247,36 +281,51 @@ function PlaybookMainView({ ctx }: { ctx: PluginLaufzeitKontext }) {
 
   const handleImportPlaybook = async (rawJson: string) => {
     const res = await playbookApi.importPlaybook(
-      teamId,
+      ctx.apiFetch,
       rawJson,
-      season === 'ALL' ? ctx.team.aktiveSaison : season
+      selectedSeason === 'ALL' ? seasons[0] ?? currentYear : selectedSeason
     );
     await loadPlaybooksAndFormations();
     setActivePlaybookId(res.playbookId);
   };
 
+  if (!ctx.team) {
+    return (
+      <section className="rounded-xl border border-sl-border bg-sl-surface p-8 text-center text-sm text-sl-muted">
+        Kein Team ausgewählt.
+      </section>
+    );
+  }
+
   return (
-    <div className="space-y-4">
-      <div className="playbook-screen-root space-y-4">
+    <div className="space-y-3">
+      <div className="playbook-screen-root space-y-3">
+        {ctx.isReadOnly && (
+          <div className="flex items-center justify-between rounded-lg border border-sl-border bg-sl-elevated px-3.5 py-2 text-xs text-sl-warning-text">
+            <span>{t('archivedReadOnlyBadge')}</span>
+          </div>
+        )}
+
         {errorMsg && (
           <div className="rounded-lg border border-sl-danger bg-sl-surface px-4 py-2.5 text-xs text-sl-danger-text">
             {errorMsg}
           </div>
         )}
 
-        {ctx.aktuellerTab === 'editor' ? (
+        {activeView === 'editor' ? (
           activePlay ? (
             <FieldEditor
               play={activePlay}
               formations={formations}
               readOnly={readOnly}
               t={t}
-              onBack={() => ctx.onTabWechseln('playbooks')}
+              onBack={() => ctx.navigateToView('playbooks')}
               onSave={handleSavePlay}
               onMirrorCopy={() => handleMirrorPlay(activePlay.id)}
               onDelete={() => handleDeletePlay(activePlay.id)}
               onSaveFormation={handleSaveCustomFormation}
               onPrintSingle={(p) => triggerPrint(activePlaybook, [p])}
+              onDownloadPlayFile={handleDownloadPlayFile}
             />
           ) : (
             <section className="rounded-xl border border-sl-border bg-sl-surface p-10 text-center space-y-3">
@@ -284,14 +333,14 @@ function PlaybookMainView({ ctx }: { ctx: PluginLaufzeitKontext }) {
               <p className="text-sm text-sl-muted">{t('noPlaySelectedHint')}</p>
               <button
                 type="button"
-                onClick={() => ctx.onTabWechseln('playbooks')}
+                onClick={() => ctx.navigateToView('playbooks')}
                 className="rounded-lg bg-sl-accent px-4 py-2 text-xs font-semibold text-sl-accent-contrast hover:bg-sl-accent-hover"
               >
                 {t('backToPlaybooks')}
               </button>
             </section>
           )
-        ) : ctx.aktuellerTab === 'formations' ? (
+        ) : activeView === 'formations' ? (
           <FormationLibraryView
             formations={formations}
             readOnly={readOnly}
@@ -306,16 +355,19 @@ function PlaybookMainView({ ctx }: { ctx: PluginLaufzeitKontext }) {
             activePlaybookId={activePlaybookId}
             plays={plays}
             formations={formations}
+            seasons={seasons}
+            selectedSeason={selectedSeason}
             loading={loading}
             readOnly={readOnly}
             t={t}
+            onChangeSeason={setSelectedSeason}
             onSelectPlaybook={(id) => {
               setActivePlaybookId(id);
               setActivePlayId(null);
             }}
             onOpenPlay={(play) => {
               setActivePlayId(play.id);
-              ctx.onTabWechseln('editor');
+              ctx.navigateToView('editor');
             }}
             onCreatePlaybook={handleCreatePlaybook}
             onDeletePlaybook={handleDeletePlaybook}
@@ -324,6 +376,7 @@ function PlaybookMainView({ ctx }: { ctx: PluginLaufzeitKontext }) {
             onDeletePlay={handleDeletePlay}
             onExportPlaybook={handleExportPlaybook}
             onImportPlaybook={handleImportPlaybook}
+            onImportPlayFile={handleImportPlayFile}
             onPrintPlaybook={(pb, list) => triggerPrint(pb, list)}
           />
         )}
@@ -332,7 +385,7 @@ function PlaybookMainView({ ctx }: { ctx: PluginLaufzeitKontext }) {
       {/* Dedizierte Druck-/PDF-Ausgabe */}
       <PrintPlaybookView
         teamName={ctx.team.name}
-        season={season}
+        season={activePlaybook?.season ?? selectedSeason}
         playbook={printTargets.playbook}
         plays={printTargets.plays}
       />
@@ -340,24 +393,7 @@ function PlaybookMainView({ ctx }: { ctx: PluginLaufzeitKontext }) {
   );
 }
 
-const plugin: SidelinePlugin = {
-  manifest: manifest as SidelinePlugin['manifest'],
-  defaultTab: 'playbooks',
-  getTabs: ({ locale }) => [
-    {
-      id: 'playbooks',
-      label: uebersetzeSchluessel(PLAYBOOK_WOERTERBUCH, locale, 'tabPlaybooks'),
-    },
-    {
-      id: 'editor',
-      label: uebersetzeSchluessel(PLAYBOOK_WOERTERBUCH, locale, 'tabEditor'),
-    },
-    {
-      id: 'formations',
-      label: uebersetzeSchluessel(PLAYBOOK_WOERTERBUCH, locale, 'tabFormations'),
-    },
-  ],
-  renderMainView: (ctx) => <PlaybookMainView ctx={ctx} />,
-};
-
-export default plugin;
+export default definierePlugin({
+  manifest: manifest as PluginManifest,
+  HauptAnsicht: PlaybookMainView,
+});

@@ -1,33 +1,16 @@
-import type { SprachWoerterbuecher } from '@sidelineos/plugin-sdk';
+import type { SidelineBackendPlugin, SidelinePlugin } from '@sidelineos/plugin-sdk';
 
 /**
- * Lokaler SDK-Shim ausschließlich für die Vite-Vorschau.
- * Im produktiven Plugin-Build (dist/client.js) bleibt `@sidelineos/plugin-sdk`
- * extern und wird über die Core-ImportMap (`__SIDELINE_RUNTIME__`) aufgelöst.
+ * Lokaler SDK-v2.0-Shim ausschließlich für die Vite-Vorschau und lokale Tests.
+ * Im produktiven Plugin-Build (dist/client.js / dist/server.js) bleibt
+ * `@sidelineos/plugin-sdk` extern und wird über den SidelineOS-Core aufgelöst.
  */
-export function uebersetzeSchluessel(
-  woerterbuecher: SprachWoerterbuecher,
-  sprache: string | undefined,
-  schluessel: string,
-  variablen?: Record<string, string | number | undefined>
-): string {
-  const code = sprache === 'en' ? 'en' : 'de';
-  const paket = woerterbuecher[code] ?? woerterbuecher.de;
-  let text = paket[schluessel] ?? woerterbuecher.de[schluessel] ?? schluessel;
-  if (variablen) {
-    for (const [k, v] of Object.entries(variablen)) {
-      if (v !== undefined) {
-        text = text.replaceAll(`{{${k}}}`, String(v));
-      }
-    }
-  }
-  return text;
+export const SIDELINE_SDK_VERSION = '2.0';
+
+export function definierePlugin(plugin: SidelinePlugin): SidelinePlugin {
+  return plugin;
 }
 
-export function createPluginTranslator(
-  woerterbuecher: SprachWoerterbuecher,
-  locale?: string
-) {
-  return (schluessel: string, variablen?: Record<string, string | number | undefined>) =>
-    uebersetzeSchluessel(woerterbuecher, locale, schluessel, variablen);
+export function definiereBackendPlugin(plugin: SidelineBackendPlugin): SidelineBackendPlugin {
+  return plugin;
 }

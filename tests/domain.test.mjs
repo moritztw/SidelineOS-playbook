@@ -14,7 +14,22 @@ import {
   mirroredName,
   swapSides,
 } from '../src/domain/mirror.ts';
-import { createDiagramRoute, routePoints, ROUTES } from '../src/domain/routes.ts';
+import {
+  buildFormationStoragePath,
+  buildPlayStoragePath,
+  buildPlaybookStoragePath,
+  computeSha256Hex,
+  parsePlayMarkdown,
+  serializePlayMarkdown,
+} from '../src/domain/playFile.ts';
+import {
+  clampStrokeWidth,
+  createDiagramRoute,
+  DEFENSE_ACTION_KEYS,
+  OFFENSE_BLOCK_ACTION_KEYS,
+  routePoints,
+  ROUTES,
+} from '../src/domain/routes.ts';
 import {
   createPlaybookBundle,
   parsePlaybookBundle,
@@ -55,7 +70,6 @@ test('playerNames vergibt eindeutige left/right-Namen aus Perspektive der jeweil
     ['C', 19, 7],
     ['FS', 0, 12],
   ]);
-  // Aus Defense-Perspektive ist x = -19 rechts und x = +19 links
   assert.deepEqual(defNames, ['C right', 'C left', 'FS']);
 });
 
@@ -69,9 +83,40 @@ test('routePoints und createDiagramRoute berechnen konsistente Koordinaten', () 
   assert.ok(ROUTES.Wheel.curved);
 
   const leftReceiverRoute = createDiagramRoute('Out', -20, 'offense');
-  // Spieler links -> "outside" geht weiter nach links (-x), forward geht nach oben (-y)
   assert.equal(leftReceiverRoute.points[2][0], -5);
   assert.equal(leftReceiverRoute.points[2][1], -6);
+});
+
+test('Issue #8 & #15: Reach/Pull Richtung Links/Rechts und Linienstärke funktionieren unabhängig von Spielerposition', () => {
+  // Left Tackle (x = -4) mit explizitem Reach nach RECHTS (+x)
+  const ltReachRight = createDiagramRoute('Reach Block', -4, 'offense', {
+    direction: 'right',
+    strokeWidth: 3.6,
+  });
+  assert.ok(ltReachRight.points[1][0] > 0, 'LT Reach Right muss nach +x zeigen');
+  assert.equal(ltReachRight.direction, 'right');
+  assert.equal(ltReachRight.strokeWidth, 3.6);
+
+  // Right Tackle (x = +4) mit explizitem Reach nach LINKS (-x)
+  const rtReachLeft = createDiagramRoute('Reach Block', 4, 'offense', { direction: 'left' });
+  assert.ok(rtReachLeft.points[1][0] < 0, 'RT Reach Left muss nach -x zeigen');
+  assert.equal(rtReachLeft.direction, 'left');
+
+  // Left Guard (x = -2) mit Pull nach LINKS (-x) vs. RECHTS (+x)
+  const lgPullLeft = createDiagramRoute('Pull', -2, 'offense', { direction: 'left' });
+  const lgPullRight = createDiagramRoute('Pull', -2, 'offense', { direction: 'right' });
+  assert.ok(lgPullLeft.points[lgPullLeft.points.length - 1][0] < 0, 'Pull Left muss nach -x ziehen');
+  assert.ok(lgPullRight.points[lgPullRight.points.length - 1][0] > 0, 'Pull Right muss nach +x ziehen');
+
+  // Linienstärke-Clamping & Default-Normalisierung
+  assert.equal(clampStrokeWidth(2.4), undefined);
+  assert.equal(clampStrokeWidth(0.2), 1.5);
+  assert.equal(clampStrokeWidth(99), 5.0);
+});
+
+test('Issue #9: Offense- und Defense-Aktionspaletten sind sauber getrennt', () => {
+  assert.deepEqual([...OFFENSE_BLOCK_ACTION_KEYS], ['Block', 'Reach Block', 'Pull']);
+  assert.deepEqual([...DEFENSE_ACTION_KEYS], ['Blitz', 'Flat Zone', 'Deep Third', 'Hook/Curl']);
 });
 
 test('swapSides, mirroredName und mirrorDiagram spiegeln konsistent links/rechts', () => {
@@ -90,7 +135,7 @@ test('swapSides, mirroredName und mirrorDiagram spiegeln konsistent links/rechts
   const mirrored = mirrorDiagram(diagram);
   assert.equal(mirrored.ballHash, 'right');
   assert.equal(mirrored.players[0].x, -diagram.players[0].x);
-  assert.equal(mirrored.players[0].label, 'RT'); // LT -> RT
+  assert.equal(mirrored.players[0].label, 'RT');
   assert.equal(mirrored.players[0].route?.points[2][0], -diagram.players[0].route.points[2][0]);
 
   const mirroredAssign = mirrorAssignments([
@@ -107,6 +152,71 @@ test('parseTags normalisiert Eingaben und entfernt Duplikate sowie reine Zahlen'
     'pass',
   ]);
   assert.equal(tagLabel('red-zone'), 'red zone');
+});
+
+test('Kanonisches .play.md Dateiformat und Git-kompatible Storage-Pfade sind verlustfrei (Roundtrip)', async () => {
+  const { diagram, assignments } = buildInitialDiagram({
+    format: '11-man tackle',
+    primarySide: 'offense',
+    primaryPlayers: FORMATS['11-man tackle'].offense['Shotgun Trips Right'],
+    ballHash: 'middle',
+  });
+  diagram.players[0].route = createDiagramRoute('Reach Block', diagram.players[0].x, 'offense', {
+    direction: 'right',
+    strokeWidth: 3.9,
+  });
+  const filledAssignments = assignments.map((a, idx) =>
+    idx === 0 ? { ...a, text: 'Reach rechts auf 3-Tech' } : a
+  );
+
+  const md = serializePlayMarkdown({
+    id: 'pl_test1234',
+    name: 'Trips Right Mesh',
+    season: '2026',
+    side: 'offense',
+    formationName: 'Shotgun Trips Right',
+    playType: 'Pass',
+    ballHash: 'middle',
+    tags: ['3rd-down', 'man-beater'],
+    diagram,
+    notes: 'Read: Corner -> Shallow Cross -> Sit.',
+    assignments: filledAssignments,
+  });
+
+  assert.match(md, /schema: sidelineos-play\/v1/);
+  assert.match(md, /# Trips Right Mesh/);
+  assert.match(md, /```play-diagram/);
+
+  const sha = await computeSha256Hex(md);
+  assert.match(sha, /^[a-f0-9]{64}$/);
+
+  const parsed = parsePlayMarkdown(md, '11-man tackle');
+  assert.equal(parsed.name, 'Trips Right Mesh');
+  assert.equal(parsed.playType, 'Pass');
+  assert.deepEqual(parsed.tags, ['3rd-down', 'man-beater']);
+  assert.equal(parsed.notes, 'Read: Corner -> Shallow Cross -> Sit.');
+  assert.equal(parsed.assignments.length, 1);
+  assert.equal(parsed.assignments[0].text, 'Reach rechts auf 3-Tech');
+  assert.equal(parsed.diagram.players[0].route?.strokeWidth, 3.9);
+  assert.equal(parsed.diagram.players[0].route?.direction, 'right');
+
+  // Git-kompatible Pfade prüfen
+  const pbPath = buildPlaybookStoragePath({ id: 'pb_abcdef1234', season: '2026', name: 'Seniors Offense' });
+  assert.equal(pbPath, '2026/seniors-offense__ef1234/playbook.json'.replace('ef1234', 'cdef1234'));
+  const playPath = buildPlayStoragePath(
+    { id: 'pb_abcdef1234', season: '2026', name: 'Seniors Offense' },
+    { id: 'pl_99887766', name: 'Trips Right Mesh' }
+  );
+  assert.equal(playPath, '2026/seniors-offense__cdef1234/plays/trips-right-mesh__99887766.play.md');
+  const formPath = buildFormationStoragePath({
+    id: 'fm_11223344',
+    format: '11-man tackle',
+    side: 'offense',
+    name: 'Bunch Wing',
+  });
+  assert.equal(formPath, 'formations/11-man-tackle/offense/bunch-wing__11223344.formation.json');
+
+  assert.throws(() => parsePlayMarkdown('kein frontmatter'), /YAML-Frontmatter fehlt/);
 });
 
 test('parsePlaybookBundle validiert Exporte und lehnt unsichere Payloads ab', () => {
@@ -174,7 +284,6 @@ test('parsePlaybookBundle validiert Exporte und lehnt unsichere Payloads ab', ()
 });
 
 test('computeFieldViewport zentriert Defense-Plays korrekt und spiegelt an der LOS (Issues #1 & #2)', () => {
-  // Offense Standard: 18 yd Downfield oben, 10 yd Backfield unten
   const offVp = computeFieldViewport({ primarySide: 'offense' });
   assert.deepEqual(offVp, {
     dirX: 1,
@@ -184,7 +293,6 @@ test('computeFieldViewport zentriert Defense-Plays korrekt und spiegelt an der L
     viewOffsetY: 0,
   });
 
-  // Defense Standard: 10 yd Offense oben, 18 yd Defense-Tiefe (inkl. Safeties/Deep Thirds) unten
   const defVp = computeFieldViewport({ primarySide: 'defense' });
   assert.deepEqual(defVp, {
     dirX: -1,
@@ -194,20 +302,17 @@ test('computeFieldViewport zentriert Defense-Plays korrekt und spiegelt an der L
     viewOffsetY: 0,
   });
 
-  // Vertikale Spiegelung an der LOS: kippt nur dirY, erhält dirX (Links/Rechts bleibt gleich)
   const offFlipped = computeFieldViewport({ primarySide: 'offense', flipVertical: true });
   assert.equal(offFlipped.dirX, 1);
   assert.equal(offFlipped.dirY, -1);
   assert.equal(offFlipped.topYards, -10);
   assert.equal(offFlipped.bottomYards, 18);
 
-  // Panning wird sauber auf [-12, +12] Yards begrenzt
   const panned = computeFieldViewport({ primarySide: 'defense', viewOffsetY: 99 });
   assert.equal(panned.viewOffsetY, 12);
   assert.equal(panned.topYards, 2);
   assert.equal(panned.bottomYards, 30);
 
-  // sanitizeDiagram übernimmt flipVertical & viewOffsetY sicher
   const { diagram } = buildInitialDiagram({
     format: '11-man tackle',
     primarySide: 'defense',
@@ -221,4 +326,3 @@ test('computeFieldViewport zentriert Defense-Plays korrekt und spiegelt an der L
   assert.equal(sanitized?.flipVertical, true);
   assert.equal(sanitized?.viewOffsetY, -4.5);
 });
-

@@ -1,5 +1,10 @@
-import type { PluginDbQueryResult, PluginDbScope } from '@sidelineos/plugin-sdk';
+import type { PluginDbScope, PluginStorageScope } from '@sidelineos/plugin-sdk';
 import { buildInitialDiagram, FORMATS } from '../domain/formations.ts';
+import {
+  buildPlayStoragePath,
+  buildPlaybookStoragePath,
+  serializePlayMarkdown,
+} from '../domain/playFile.ts';
 import { createDiagramRoute } from '../domain/routes.ts';
 import type { PlayAssignment, PlayDiagram } from '../domain/types.ts';
 
@@ -11,6 +16,8 @@ interface StoredPlaybook {
   format: string;
   unit: string;
   description: string;
+  storage_key: string | null;
+  content_sha256: string | null;
   created_by: string;
   created_at: string;
   updated_at: string;
@@ -23,6 +30,8 @@ interface StoredFormation {
   side: string;
   name: string;
   players_json: string;
+  storage_key: string | null;
+  content_sha256: string | null;
   created_by: string;
   created_at: string;
   updated_at: string;
@@ -36,11 +45,15 @@ interface StoredPlay {
   name: string;
   side: string;
   formation_name: string;
+  play_type: string;
   ball_hash: string;
   tags_json: string;
   diagram_json: string;
   notes: string;
   assignments_json: string;
+  storage_key: string | null;
+  content_sha256: string | null;
+  storage_synced_at: string | null;
   created_by: string;
   created_at: string;
   updated_at: string;
@@ -112,7 +125,9 @@ function buildSeedState(teamId: string): DbState {
     ...powerInit.diagram,
     players: powerInit.diagram.players.map((p) => {
       if (p.side !== 'offense') return p;
-      if (p.label === 'LG') return { ...p, route: createDiagramRoute('Pull', p.x, 'offense') };
+      if (p.label === 'LG') {
+        return { ...p, route: createDiagramRoute('Pull', p.x, 'offense', { direction: 'right' }) };
+      }
       if (p.label === 'FB') {
         return {
           ...p,
@@ -125,10 +140,7 @@ function buildSeedState(teamId: string): DbState {
           route: { kind: 'pass', name: 'C-Gap', points: [[0, 0], [2.5, -2.5], [3.5, -8.5]], curved: true },
         };
       }
-      if (['LT', 'C', 'RG', 'RT', 'Y'].includes(p.label)) {
-        return { ...p, route: createDiagramRoute('Block', p.x, 'offense') };
-      }
-      if (p.label === 'X' || p.label === 'Z') {
+      if (['LT', 'C', 'RG', 'RT', 'Y', 'X', 'Z'].includes(p.label)) {
         return { ...p, route: createDiagramRoute('Block', p.x, 'offense') };
       }
       return p;
@@ -203,45 +215,51 @@ function buildSeedState(teamId: string): DbState {
     }),
   };
 
+  const pbOff = {
+    id: pbOffId,
+    team_id: teamId,
+    season: '2026',
+    name: 'Seniors Offense Base',
+    format: '11-man tackle',
+    unit: 'OFFENSE',
+    description: 'Basis-Install für Pass-Konzepte & Power Run Game.',
+    storage_key: buildPlaybookStoragePath({ id: pbOffId, season: '2026', name: 'Seniors Offense Base' }),
+    content_sha256: null,
+    created_by: 'coach-1',
+    created_at: now,
+    updated_at: now,
+  };
+  const pbDef = {
+    id: pbDefId,
+    team_id: teamId,
+    season: '2026',
+    name: 'Seniors Defense 4-3',
+    format: '11-man tackle',
+    unit: 'DEFENSE',
+    description: 'Base-Fronts, Zone Coverages & Blitz-Pakete.',
+    storage_key: buildPlaybookStoragePath({ id: pbDefId, season: '2026', name: 'Seniors Defense 4-3' }),
+    content_sha256: null,
+    created_by: 'coach-1',
+    created_at: now,
+    updated_at: now,
+  };
+  const pbFlag = {
+    id: pbFlagId,
+    team_id: teamId,
+    season: '2026',
+    name: 'Flag 5v5 Jugend',
+    format: '5v5 flag',
+    unit: 'OFFENSE',
+    description: 'Schnelle 3-Level-Floods für 5v5 Flag.',
+    storage_key: buildPlaybookStoragePath({ id: pbFlagId, season: '2026', name: 'Flag 5v5 Jugend' }),
+    content_sha256: null,
+    created_by: 'coach-1',
+    created_at: now,
+    updated_at: now,
+  };
+
   return {
-    playbooks: [
-      {
-        id: pbOffId,
-        team_id: teamId,
-        season: '2026',
-        name: 'Seniors Offense Base',
-        format: '11-man tackle',
-        unit: 'OFFENSE',
-        description: 'Basis-Install für Pass-Konzepte & Power Run Game.',
-        created_by: 'coach-1',
-        created_at: now,
-        updated_at: now,
-      },
-      {
-        id: pbDefId,
-        team_id: teamId,
-        season: '2026',
-        name: 'Seniors Defense 4-3',
-        format: '11-man tackle',
-        unit: 'DEFENSE',
-        description: 'Base-Fronts, Zone Coverages & Blitz-Pakete.',
-        created_by: 'coach-1',
-        created_at: now,
-        updated_at: now,
-      },
-      {
-        id: pbFlagId,
-        team_id: teamId,
-        season: '2026',
-        name: 'Flag 5v5 Jugend',
-        format: '5v5 flag',
-        unit: 'OFFENSE',
-        description: 'Schnelle 3-Level-Floods für 5v5 Flag.',
-        created_by: 'coach-1',
-        created_at: now,
-        updated_at: now,
-      },
-    ],
+    playbooks: [pbOff, pbDef, pbFlag],
     formations: [],
     plays: [
       {
@@ -252,11 +270,15 @@ function buildSeedState(teamId: string): DbState {
         name: 'Mesh Rail Right',
         side: 'offense',
         formation_name: 'Shotgun Trips Right',
+        play_type: 'Pass',
         ball_hash: 'middle',
         tags_json: JSON.stringify(['pass', '3rd-down', 'red-zone']),
         diagram_json: JSON.stringify(meshDiagram),
         notes: 'High-Low Read gegen Cover 3 / Man. Bei Man-Coverage sofort RB Wheel links suchen.',
         assignments_json: JSON.stringify(meshAssignments),
+        storage_key: buildPlayStoragePath(pbOff, { id: 'pl_seed_mesh_rail', name: 'Mesh Rail Right' }),
+        content_sha256: null,
+        storage_synced_at: now,
         created_by: 'coach-1',
         created_at: now,
         updated_at: now,
@@ -269,11 +291,15 @@ function buildSeedState(teamId: string): DbState {
         name: 'Power Right',
         side: 'offense',
         formation_name: 'I-Form Pro',
+        play_type: 'Run',
         ball_hash: 'left',
         tags_json: JSON.stringify(['run', 'short-yardage']),
         diagram_json: JSON.stringify(powerDiagram),
         notes: 'Physischer Downhill-Run in die weite Seite des Feldes ab linker Hash.',
         assignments_json: JSON.stringify(powerAssignments),
+        storage_key: buildPlayStoragePath(pbOff, { id: 'pl_seed_power_right', name: 'Power Right' }),
+        content_sha256: null,
+        storage_synced_at: now,
         created_by: 'coach-1',
         created_at: now,
         updated_at: now,
@@ -286,11 +312,15 @@ function buildSeedState(teamId: string): DbState {
         name: '4-3 Cover 3 Buzz',
         side: 'defense',
         formation_name: '4-3 Over',
+        play_type: 'Coverage',
         ball_hash: 'middle',
         tags_json: JSON.stringify(['zone', 'base']),
         diagram_json: JSON.stringify(defDiagram),
         notes: 'Späte Safety-Rotation nach dem Snap, um 2-High zu tarnen.',
         assignments_json: JSON.stringify(defAssignments),
+        storage_key: buildPlayStoragePath(pbDef, { id: 'pl_seed_cover3_buzz', name: '4-3 Cover 3 Buzz' }),
+        content_sha256: null,
+        storage_synced_at: now,
         created_by: 'coach-1',
         created_at: now,
         updated_at: now,
@@ -303,16 +333,108 @@ function buildSeedState(teamId: string): DbState {
         name: 'Flood Right',
         side: 'offense',
         formation_name: 'Trips Right',
+        play_type: 'Pass',
         ball_hash: 'middle',
         tags_json: JSON.stringify(['flag', 'zone-beater']),
         diagram_json: JSON.stringify(flagDiagram),
         notes: '3-Ebenen-Stretch (Corner / Out / Flat) gegen 1-2-2 Zone.',
         assignments_json: JSON.stringify(flagInit.assignments),
+        storage_key: buildPlayStoragePath(pbFlag, { id: 'pl_seed_flag_flood', name: 'Flood Right' }),
+        content_sha256: null,
+        storage_synced_at: now,
         created_by: 'coach-1',
         created_at: now,
         updated_at: now,
       },
     ],
+  };
+}
+
+/**
+ * Schlanker In-Memory-Storage-Adapter für Preview & Tests (simuliert SDK v2.0 `PluginStorageScope`).
+ */
+export interface InMemoryStorageHandle {
+  scope: PluginStorageScope;
+  objects: Map<string, { content: string; contentType: string; updatedAt: string }>;
+  handleSignedFetch(url: string, init?: RequestInit): Response | null;
+}
+
+export function createInMemoryStorageScope(prefix = 'teams/team_demo/playbook'): InMemoryStorageHandle {
+  const objects = new Map<string, { content: string; contentType: string; updatedAt: string }>();
+
+  const fullKey = (objectPath: string) =>
+    `${prefix.replace(/\/+$/, '')}/${objectPath.replace(/^\/+/, '')}`;
+
+  const scope: PluginStorageScope = {
+    prefix,
+    async getSignedUploadUrl(params) {
+      const key = fullKey(params.objectPath);
+      return {
+        url: `/__preview_storage__/${encodeURIComponent(key)}`,
+        key,
+        expiresIn: params.expiresInSeconds ?? 300,
+      };
+    },
+    async getSignedDownloadUrl(params) {
+      const key = fullKey(params.objectPath);
+      return {
+        url: `/__preview_storage__/${encodeURIComponent(key)}`,
+        key,
+        expiresIn: params.expiresInSeconds ?? 300,
+      };
+    },
+    async initiateMultipartUpload(params) {
+      const key = fullKey(params.objectPath);
+      return { uploadId: `mp_${Date.now()}`, key, maxFileSizeBytes: 50 * 1024 * 1024 };
+    },
+    async getSignedMultipartPartUrl(params) {
+      const key = fullKey(params.objectPath);
+      return {
+        url: `/__preview_storage__/${encodeURIComponent(key)}?part=${params.partNumber}`,
+        key,
+        partNumber: params.partNumber,
+        expiresIn: params.expiresInSeconds ?? 300,
+      };
+    },
+    async completeMultipartUpload(params) {
+      return { key: fullKey(params.objectPath), etag: '"mock-etag"' };
+    },
+    async abortMultipartUpload() {
+      // No-op im In-Memory-Mock
+    },
+    async deleteObject(objectPath) {
+      objects.delete(fullKey(objectPath));
+    },
+  };
+
+  return {
+    scope,
+    objects,
+    handleSignedFetch(url, init) {
+      const marker = '/__preview_storage__/';
+      const idx = url.indexOf(marker);
+      if (idx < 0) return null;
+      const key = decodeURIComponent(url.slice(idx + marker.length).split('?')[0]);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (method === 'PUT') {
+        const content = typeof init?.body === 'string' ? init.body : '';
+        objects.set(key, {
+          content,
+          contentType: 'text/markdown; charset=utf-8',
+          updatedAt: new Date().toISOString(),
+        });
+        return new Response('', { status: 200 });
+      }
+      if (method === 'GET') {
+        const entry = objects.get(key);
+        if (!entry) return new Response('Not Found', { status: 404 });
+        return new Response(entry.content, {
+          status: 200,
+          headers: { 'Content-Type': entry.contentType },
+        });
+      }
+      return new Response('Method Not Allowed', { status: 405 });
+    },
   };
 }
 
@@ -361,8 +483,16 @@ export function createInMemoryPlaybookDb(options?: {
     async query<T = Record<string, unknown>>(
       sql: string,
       params: unknown[] = []
-    ): Promise<PluginDbQueryResult<T>> {
+    ): Promise<{ rows: T[]; rowCount: number }> {
       const s = sql.replace(/\s+/g, ' ').trim();
+
+      // --- SEASONS ---
+      if (s.startsWith('SELECT DISTINCT season FROM mod_playbook_playbooks WHERE team_id = $1')) {
+        const seasons = [...new Set(state.playbooks.filter((r) => r.team_id === params[0]).map((r) => r.season))]
+          .sort((a, b) => b.localeCompare(a))
+          .map((season) => ({ season }));
+        return { rows: seasons as unknown as T[], rowCount: seasons.length };
+      }
 
       // --- PLAYBOOKS ---
       if (s.startsWith('SELECT * FROM mod_playbook_playbooks WHERE team_id = $1 AND season = $2')) {
@@ -390,9 +520,11 @@ export function createInMemoryPlaybookDb(options?: {
           format: String(params[4]),
           unit: String(params[5]),
           description: String(params[6] ?? ''),
-          created_by: String(params[7]),
-          created_at: String(params[8]),
-          updated_at: String(params[9]),
+          storage_key: params[7] ? String(params[7]) : null,
+          content_sha256: params[8] ? String(params[8]) : null,
+          created_by: String(params[9]),
+          created_at: String(params[10]),
+          updated_at: String(params[11]),
         });
         persist();
         return { rows: [], rowCount: 1 };
@@ -412,13 +544,15 @@ export function createInMemoryPlaybookDb(options?: {
       if (s.startsWith('UPDATE mod_playbook_playbooks SET name = $1')) {
         let count = 0;
         state.playbooks = state.playbooks.map((r) => {
-          if (r.id === params[3] && r.team_id === params[4]) {
+          if (r.id === params[5] && r.team_id === params[6]) {
             count += 1;
             return {
               ...r,
               name: String(params[0]),
               description: String(params[1]),
-              updated_at: String(params[2]),
+              storage_key: params[2] ? String(params[2]) : r.storage_key,
+              content_sha256: params[3] ? String(params[3]) : r.content_sha256,
+              updated_at: String(params[4]),
             };
           }
           return r;
@@ -434,13 +568,6 @@ export function createInMemoryPlaybookDb(options?: {
         state.plays = state.plays.filter(
           (p) => !(p.playbook_id === params[0] && p.team_id === params[1])
         );
-        persist();
-        return { rows: [], rowCount: before - state.playbooks.length };
-      }
-      if (s.startsWith('DELETE FROM mod_playbook_playbooks WHERE team_id = $1')) {
-        const before = state.playbooks.length;
-        state.playbooks = state.playbooks.filter((r) => r.team_id !== params[0]);
-        state.plays = state.plays.filter((p) => p.team_id !== params[0]);
         persist();
         return { rows: [], rowCount: before - state.playbooks.length };
       }
@@ -462,10 +589,6 @@ export function createInMemoryPlaybookDb(options?: {
         const rows = state.plays.filter((p) => p.id === params[0] && p.team_id === params[1]);
         return { rows: rows as unknown as T[], rowCount: rows.length };
       }
-      if (s.startsWith('SELECT * FROM mod_playbook_plays WHERE team_id = $1')) {
-        const rows = state.plays.filter((p) => p.team_id === params[0]);
-        return { rows: rows as unknown as T[], rowCount: rows.length };
-      }
       if (s.startsWith('INSERT INTO mod_playbook_plays')) {
         state.plays.push({
           id: String(params[0]),
@@ -475,33 +598,58 @@ export function createInMemoryPlaybookDb(options?: {
           name: String(params[4]),
           side: String(params[5]),
           formation_name: String(params[6]),
-          ball_hash: String(params[7]),
-          tags_json: String(params[8]),
-          diagram_json: String(params[9]),
-          notes: String(params[10] ?? ''),
-          assignments_json: String(params[11]),
-          created_by: String(params[12]),
-          created_at: String(params[13]),
-          updated_at: String(params[14]),
+          play_type: String(params[7] ?? ''),
+          ball_hash: String(params[8]),
+          tags_json: String(params[9]),
+          diagram_json: String(params[10]),
+          notes: String(params[11] ?? ''),
+          assignments_json: String(params[12]),
+          storage_key: params[13] ? String(params[13]) : null,
+          content_sha256: params[14] ? String(params[14]) : null,
+          storage_synced_at: null,
+          created_by: String(params[15]),
+          created_at: String(params[16]),
+          updated_at: String(params[17]),
         });
         persist();
         return { rows: [], rowCount: 1 };
       }
+      if (s.startsWith('UPDATE mod_playbook_plays SET storage_key = $1, content_sha256 = $2, storage_synced_at = $3')) {
+        let count = 0;
+        state.plays = state.plays.map((p) => {
+          if (p.id === params[3] && p.team_id === params[4]) {
+            count += 1;
+            return {
+              ...p,
+              storage_key: params[0] ? String(params[0]) : p.storage_key,
+              content_sha256: params[1] ? String(params[1]) : p.content_sha256,
+              storage_synced_at: params[2] ? String(params[2]) : null,
+            };
+          }
+          return p;
+        });
+        persist();
+        return { rows: [], rowCount: count };
+      }
       if (s.startsWith('UPDATE mod_playbook_plays SET name = $1')) {
         let count = 0;
         state.plays = state.plays.map((p) => {
-          if (p.id === params[8] && p.team_id === params[9]) {
+          if (p.id === params[11] && p.team_id === params[12]) {
             count += 1;
             return {
               ...p,
               name: String(params[0]),
               formation_name: String(params[1]),
-              ball_hash: String(params[2]),
-              tags_json: String(params[3]),
-              diagram_json: String(params[4]),
-              notes: String(params[5]),
-              assignments_json: String(params[6]),
-              updated_at: String(params[7]),
+              play_type: String(params[2] ?? ''),
+              ball_hash: String(params[3]),
+              tags_json: String(params[4]),
+              diagram_json: String(params[5]),
+              notes: String(params[6]),
+              assignments_json: String(params[7]),
+              storage_key: params[8] ? String(params[8]) : p.storage_key,
+              content_sha256: params[9] ? String(params[9]) : p.content_sha256,
+              storage_synced_at: null,
+              updated_at: String(params[10]),
             };
           }
           return p;
@@ -533,6 +681,10 @@ export function createInMemoryPlaybookDb(options?: {
         );
         return { rows: rows as unknown as T[], rowCount: rows.length };
       }
+      if (s.startsWith('SELECT * FROM mod_playbook_formations WHERE id = $1 AND team_id = $2')) {
+        const rows = state.formations.filter((f) => f.id === params[0] && f.team_id === params[1]);
+        return { rows: rows as unknown as T[], rowCount: rows.length };
+      }
       if (s.startsWith('SELECT * FROM mod_playbook_formations WHERE team_id = $1 AND format = $2')) {
         const rows = state.formations
           .filter((f) => f.team_id === params[0] && f.format === params[1])
@@ -560,14 +712,18 @@ export function createInMemoryPlaybookDb(options?: {
           side: String(params[3]),
           name: String(params[4]),
           players_json: String(params[5]),
-          created_by: String(params[6]),
-          created_at: String(params[7]),
-          updated_at: String(params[8]),
+          storage_key: params[6] ? String(params[6]) : null,
+          content_sha256: params[7] ? String(params[7]) : null,
+          created_by: String(params[8]),
+          created_at: String(params[9]),
+          updated_at: String(params[10]),
         };
         if (existingIdx >= 0) {
           state.formations[existingIdx] = {
             ...state.formations[existingIdx],
             players_json: rec.players_json,
+            storage_key: rec.storage_key,
+            content_sha256: rec.content_sha256,
             updated_at: rec.updated_at,
           };
         } else {
@@ -589,3 +745,6 @@ export function createInMemoryPlaybookDb(options?: {
     },
   };
 }
+
+// Re-Export für bequemen Test-Zugriff
+export { serializePlayMarkdown };

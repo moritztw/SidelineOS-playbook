@@ -1,7 +1,7 @@
 {
   "name": "sidelineos-playbook",
   "private": true,
-  "version": "0.1.0",
+  "version": "2.0.0",
   "description": "American-Football-Playbook- & Taktik-Editor-Plugin für SidelineOS-Core",
   "license": "AGPL-3.0-only",
   "type": "module",
@@ -13,7 +13,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist build-release .bundle",
     "lint": "tsc --noEmit",
-    "test": "node scripts/build.mjs && node --import tsx --test tests/domain.test.mjs tests/server.test.mjs tests/plugin.test.mjs"
+    "test": "node scripts/build.mjs && node --import tsx --import ./tests/register-sdk-shim.mjs --test tests/domain.test.mjs tests/server.test.mjs tests/plugin.test.mjs"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

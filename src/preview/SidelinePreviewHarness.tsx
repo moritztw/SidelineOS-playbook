@@ -1,24 +1,42 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
+  ClubKontext,
   PluginBackendKontext,
   PluginLaufzeitKontext,
-  SpielerUnit,
+  TeamKontext,
   TeamRolle,
 } from '@sidelineos/plugin-sdk';
 import { Moon, Sun } from 'lucide-react';
 import clientPlugin from '../client.tsx';
 import backendPlugin from '../server.ts';
-import { createInMemoryPlaybookDb } from './inMemoryDb.ts';
+import { createInMemoryPlaybookDb, createInMemoryStorageScope } from './inMemoryDb.ts';
 
-const DEMO_TEAM = {
+const DEMO_CLUB: ClubKontext = {
+  id: 'club_nord_falcons',
+  slug: 'nord-falcons',
+  name: 'Nord Falcons e.V.',
+  speicher: {
+    nodeId: 'local-preview',
+    quotaBytes: null,
+    usedBytes: 0,
+    softLimitPercent: 80,
+    auslastungProzent: null,
+    softLimitErreicht: false,
+    hardLimitErreicht: false,
+  },
+  metadata: {},
+  erstelltAm: '2026-01-01T10:00:00.000Z',
+};
+
+const DEMO_TEAM: TeamKontext = {
   id: 'team_nord_falcons',
-  name: 'Nord Falcons',
-  kurzname: 'FAL',
-  aktiveSaison: '2026',
-  saisons: ['2026', '2025'],
-  primaerFarbe: '#f59e0b',
-  aktivierteModule: ['playbook'],
-  customProfilFelder: [],
+  clubId: DEMO_CLUB.id,
+  slug: 'seniors',
+  name: 'Nord Falcons Seniors',
+  status: 'ACTIVE',
+  akzentFarbe: '#f59e0b',
+  metadata: {},
+  erstelltAm: '2026-01-05T10:00:00.000Z',
 };
 
 const DEMO_USER = {
@@ -27,33 +45,37 @@ const DEMO_USER = {
   vollerName: 'Moritz Weber',
   email: 'coach@nord-falcons.example',
   istSysadmin: true,
-  erstelltAm: '2026-01-10T10:00:00.000Z',
   preferredLocale: 'de' as const,
-  customProfilWerte: {},
+  metadata: {},
+  erstelltAm: '2026-01-10T10:00:00.000Z',
 };
 
 /**
- * Lokaler SidelineOS-Core-Preview-Harness.
- * Leitet Plugin-Gateway-Requests (`/api/v1/plugins/playbook/teams/...`) direkt
- * an den echten `src/server.ts`-Handler mit In-Memory/LocalStorage-Datenbank weiter.
+ * Lokaler SidelineOS-Core-v0.2.0-Preview-Harness (SDK v2.0).
+ * Simuliert Sidebar-Navigation, `ctx.apiFetch` (`/api/v2/plugins/playbook/teams/...`),
+ * Rollen (`TEAM_ADMIN` | `STAFF` | `MEMBER`), `isReadOnly` (Archivierung), `userGroups`
+ * sowie einen In-Memory-Storage-Provider für Presigned `.play.md`-Uploads.
  */
 export function SidelinePreviewHarness() {
-  const [aktuellerTab, setAktuellerTab] = useState(clientPlugin.defaultTab ?? 'playbooks');
-  const [rolle, setRolle] = useState<TeamRolle>('COACH');
-  const [playerUnit, setPlayerUnit] = useState<'ALL' | SpielerUnit>('ALL');
-  const [saison, setSaison] = useState<string>('2026');
+  const sidebarItems =
+    clientPlugin.manifest.navigation.sidebarGroups?.flatMap((g) => g.items) ?? [];
+  const [activeView, setActiveView] = useState(sidebarItems[0]?.routeSegment ?? 'playbooks');
+  const [rolle, setRolle] = useState<TeamRolle>('STAFF');
+  const [userGroup, setUserGroup] = useState<string>('ALL');
+  const [isArchived, setIsArchived] = useState<boolean>(false);
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
 
   const dbRef = useRef(
     createInMemoryPlaybookDb({
-      storageKey: 'sidelineos_playbook_preview_v1',
+      storageKey: 'sidelineos_playbook_preview_v2',
       seedTeamId: DEMO_TEAM.id,
     })
   );
 
-  // Aktuellen Rollen-/Unit-Kontext für den lokalen Fetch-Interceptor bereitstellen
-  const runtimeStateRef = useRef({ rolle, playerUnit });
-  runtimeStateRef.current = { rolle, playerUnit };
+  const storageRef = useRef(createInMemoryStorageScope(`teams/${DEMO_TEAM.id}/playbook`));
+
+  const runtimeStateRef = useRef({ rolle, userGroup, isArchived });
+  runtimeStateRef.current = { rolle, userGroup, isArchived };
 
   useEffect(() => {
     const root = document.documentElement;
@@ -64,114 +86,131 @@ export function SidelinePreviewHarness() {
     }
   }, [theme]);
 
+  // Lokalen Presigned-Storage-Endpoint (/__preview_storage__/...) für echte PUT/GET-Flows abfangen
   useEffect(() => {
     const originalFetch = window.fetch.bind(window);
     window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-      const prefix = `/api/v1/plugins/playbook/teams/`;
-      const parsedUrl = new URL(urlStr, window.location.origin);
-
-      if (parsedUrl.pathname.startsWith(prefix) && backendPlugin.handleRequest) {
-        const rest = parsedUrl.pathname.slice(prefix.length);
-        const slashIdx = rest.indexOf('/');
-        const pluginPath = slashIdx >= 0 ? rest.slice(slashIdx) : '/';
-        const query: Record<string, string> = {};
-        parsedUrl.searchParams.forEach((v, k) => {
-          query[k] = v;
-        });
-
-        let parsedBody: unknown = undefined;
-        if (typeof init?.body === 'string' && init.body.length > 0) {
-          try {
-            parsedBody = JSON.parse(init.body);
-          } catch {
-            parsedBody = init.body;
-          }
-        }
-
-        const { rolle: aktRolle, playerUnit: aktUnit } = runtimeStateRef.current;
-        const backendCtx: PluginBackendKontext = {
-          pluginId: 'playbook',
-          manifest: backendPlugin.manifest,
-          db: dbRef.current,
-          user: DEMO_USER,
-          locale: 'de',
-          team: DEMO_TEAM,
-          teamRolle: aktRolle,
-          userUnits: aktUnit === 'ALL' ? [] : [aktUnit],
-          hasPermission: (p) => backendPlugin.manifest.permissions.includes(p),
-        };
-
-        const result = await backendPlugin.handleRequest(
-          {
-            method: (init?.method ?? 'GET').toUpperCase(),
-            path: pluginPath,
-            params: {},
-            query,
-            body: parsedBody,
-          },
-          backendCtx
-        );
-
-        return new Response(JSON.stringify(result.body), {
-          status: result.status,
-          headers: { 'Content-Type': 'application/json' },
-        });
-      }
-
+      const urlStr =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const handled = storageRef.current.handleSignedFetch(urlStr, init);
+      if (handled) return handled;
       return originalFetch(input, init);
     };
-
     return () => {
       window.fetch = originalFetch;
     };
   }, []);
 
-  const tabs = useMemo(
-    () => clientPlugin.getTabs?.({ teamRolle: rolle, locale: 'de' }) ?? [],
-    [rolle]
-  );
+  const apiFetch = useCallback(async (subPfad: string, init?: RequestInit): Promise<Response> => {
+    if (!backendPlugin.handleRequest) {
+      return new Response(JSON.stringify({ fehler: 'Kein Backend-Handler' }), { status: 500 });
+    }
+    const normalized = subPfad.startsWith('/') ? subPfad : `/${subPfad}`;
+    const parsedUrl = new URL(normalized, 'http://local.sideline');
+    const query: Record<string, string> = {};
+    parsedUrl.searchParams.forEach((v, k) => {
+      query[k] = v;
+    });
+
+    let parsedBody: unknown = undefined;
+    if (typeof init?.body === 'string' && init.body.length > 0) {
+      try {
+        parsedBody = JSON.parse(init.body);
+      } catch {
+        parsedBody = init.body;
+      }
+    }
+
+    const { rolle: aktRolle, userGroup: aktGrp, isArchived: archived } = runtimeStateRef.current;
+    const team: TeamKontext = {
+      ...DEMO_TEAM,
+      status: archived ? 'ARCHIVED' : 'ACTIVE',
+    };
+
+    const backendCtx: PluginBackendKontext = {
+      pluginId: 'playbook',
+      manifest: backendPlugin.manifest,
+      db: dbRef.current,
+      storage: storageRef.current.scope,
+      user: DEMO_USER,
+      locale: 'de',
+      club: DEMO_CLUB,
+      team,
+      isReadOnly: archived,
+      clubRolle: aktRolle === 'TEAM_ADMIN' ? 'CLUB_ADMIN' : 'CLUB_MEMBER',
+      effektiveTeamRolle: aktRolle,
+      userGroups: aktGrp === 'ALL' ? [] : [aktGrp],
+      hasPermission: (p) => backendPlugin.manifest.permissions.includes(p),
+      hasApprovedCapability: () => false,
+    };
+
+    const result = await backendPlugin.handleRequest(
+      {
+        method: (init?.method ?? 'GET').toUpperCase(),
+        path: parsedUrl.pathname,
+        scope: 'team',
+        params: { teamId: team.id },
+        query,
+        body: parsedBody,
+      },
+      backendCtx
+    );
+
+    return new Response(JSON.stringify(result.body), {
+      status: result.status,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }, []);
 
   const ctx: PluginLaufzeitKontext = useMemo(
     () => ({
-      team: DEMO_TEAM,
-      aktiveTeamAnsicht: rolle,
-      userUnits: playerUnit === 'ALL' ? [] : [playerUnit],
-      gewaehlteSaison: saison,
-      benutzer: DEMO_USER,
+      pluginId: 'playbook',
+      club: DEMO_CLUB,
+      team: {
+        ...DEMO_TEAM,
+        status: isArchived ? 'ARCHIVED' : 'ACTIVE',
+      },
+      isReadOnly: isArchived,
+      clubRolle: rolle === 'TEAM_ADMIN' ? 'CLUB_ADMIN' : 'CLUB_MEMBER',
+      effektiveTeamRolle: rolle,
+      user: DEMO_USER,
+      userGroups: userGroup === 'ALL' ? [] : [userGroup],
+      activeView,
+      navigateToView: setActiveView,
       locale: 'de',
-      aktuellerTab,
-      onTabWechseln: setAktuellerTab,
-      onTeamSettingsOeffnen: () => {},
-      onZurueckZurStartseite: () => setAktuellerTab('playbooks'),
+      apiBaseUrl: `/api/v2/plugins/playbook/teams/${DEMO_TEAM.id}`,
+      apiFetch,
     }),
-    [rolle, playerUnit, saison, aktuellerTab]
+    [rolle, userGroup, isArchived, activeView, apiFetch]
   );
+
+  const HauptAnsicht = clientPlugin.HauptAnsicht;
 
   return (
     <div className="min-h-screen bg-sl-canvas text-sl-primary flex flex-col">
-      {/* SidelineOS TopBar (3-Zonen-Vertrag) */}
+      {/* SidelineOS TopBar */}
       <header className="playbook-screen-root sticky top-0 z-20 border-b border-sl-border bg-sl-topbar">
         <div className="max-w-[1440px] mx-auto px-6 h-14 flex items-center justify-between gap-8">
           <span className="font-display text-base font-bold tracking-tight text-sl-heading whitespace-nowrap shrink-0">
             Sideline<span className="text-sl-accent">OS</span>
+            <span className="ml-2 font-mono text-[10px] font-normal text-sl-muted">SDK 2.0</span>
           </span>
 
           <nav className="flex items-center gap-6 text-sm font-medium">
-            {tabs.map((tab) => {
-              const active = tab.id === aktuellerTab;
+            {sidebarItems.map((item) => {
+              const active = item.routeSegment === activeView;
               return (
                 <button
-                  key={tab.id}
+                  key={item.id}
                   type="button"
-                  onClick={() => setAktuellerTab(tab.id)}
+                  onClick={() => setActiveView(item.routeSegment)}
                   className={`py-4 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
                     active
                       ? 'border-sl-accent text-sl-heading'
                       : 'border-transparent text-sl-muted hover:text-sl-primary'
                   }`}
                 >
-                  {tab.label}
+                  {item.label}
                 </button>
               );
             })}
@@ -188,29 +227,16 @@ export function SidelinePreviewHarness() {
         </div>
       </header>
 
-      {/* Kompakte Kontext-Leiste für Team, Saison & Rollen-Test */}
+      {/* Kompakte Kontext-Leiste für Rollen-, Gruppen- & Archiv-Test (SDK v2.0) */}
       <div className="playbook-screen-root border-b border-sl-border bg-sl-surface/60">
         <div className="max-w-[1440px] mx-auto px-6 py-2 flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="flex items-center gap-2 text-sl-muted">
             <span className="font-medium text-sl-heading">{DEMO_TEAM.name}</span>
             <span aria-hidden="true">·</span>
-            <span>Plugin: {clientPlugin.manifest.name}</span>
+            <span>{clientPlugin.manifest.name} v{clientPlugin.manifest.version}</span>
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
-            <label className="inline-flex items-center gap-1.5 text-sl-muted">
-              Saison
-              <select
-                value={saison}
-                onChange={(e) => setSaison(e.target.value)}
-                className="rounded border border-sl-border bg-sl-canvas px-2 py-0.5 text-xs text-sl-primary"
-              >
-                <option value="2026">2026</option>
-                <option value="2025">2025</option>
-                <option value="ALL">Alle</option>
-              </select>
-            </label>
-
             <label className="inline-flex items-center gap-1.5 text-sl-muted">
               Rolle
               <select
@@ -218,34 +244,44 @@ export function SidelinePreviewHarness() {
                 onChange={(e) => setRolle(e.target.value as TeamRolle)}
                 className="rounded border border-sl-border bg-sl-canvas px-2 py-0.5 text-xs text-sl-primary"
               >
-                <option value="TEAM_ADMIN">Team-Admin</option>
-                <option value="COACH">Coach</option>
-                <option value="PLAYER">Spieler (Lesen)</option>
+                <option value="TEAM_ADMIN">TEAM_ADMIN</option>
+                <option value="STAFF">STAFF (Coach)</option>
+                <option value="MEMBER">MEMBER (Lesen)</option>
               </select>
             </label>
 
-            {rolle === 'PLAYER' && (
+            {rolle === 'MEMBER' && (
               <label className="inline-flex items-center gap-1.5 text-sl-muted">
-                Unit
+                Gruppe
                 <select
-                  value={playerUnit}
-                  onChange={(e) => setPlayerUnit(e.target.value as 'ALL' | SpielerUnit)}
+                  value={userGroup}
+                  onChange={(e) => setUserGroup(e.target.value)}
                   className="rounded border border-sl-border bg-sl-canvas px-2 py-0.5 text-xs text-sl-primary"
                 >
-                  <option value="ALL">Alle Units</option>
-                  <option value="OFFENSE">Nur Offense</option>
-                  <option value="DEFENSE">Nur Defense</option>
-                  <option value="SPECIAL_TEAMS">Nur Special Teams</option>
+                  <option value="ALL">Alle Gruppen</option>
+                  <option value="Offense">Offense</option>
+                  <option value="Defense">Defense</option>
+                  <option value="Special Teams">Special Teams</option>
                 </select>
               </label>
             )}
+
+            <label className="inline-flex items-center gap-1.5 text-sl-muted cursor-pointer">
+              <input
+                type="checkbox"
+                checked={isArchived}
+                onChange={(e) => setIsArchived(e.target.checked)}
+                className="accent-sl-accent"
+              />
+              Archiviert (Read-Only)
+            </label>
           </div>
         </div>
       </div>
 
-      {/* Hauptbereich: direktes Rendering des SidelinePlugins */}
-      <main className="flex-1 max-w-[1440px] w-full mx-auto px-6 py-6">
-        {clientPlugin.renderMainView?.(ctx)}
+      {/* Hauptbereich: direktes Rendering des SDK-v2.0-Plugins */}
+      <main className="flex-1 max-w-[1440px] w-full mx-auto px-6 py-4">
+        {HauptAnsicht ? <HauptAnsicht ctx={ctx} /> : null}
       </main>
     </div>
   );

@@ -12,13 +12,14 @@ import type {
   PlayerTuple,
 } from '../domain/types.ts';
 
-function apiBasis(teamId: string): string {
-  return `/api/v1/plugins/playbook/teams/${encodeURIComponent(teamId)}`;
-}
+export type PluginApiFetch = (subPfad: string, init?: RequestInit) => Promise<Response>;
 
-async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    credentials: 'include',
+async function requestJson<T>(
+  apiFetch: PluginApiFetch,
+  subPfad: string,
+  init?: RequestInit
+): Promise<T> {
+  const res = await apiFetch(subPfad, {
     ...init,
     headers: {
       'Content-Type': 'application/json',
@@ -32,17 +33,95 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   return payload;
 }
 
-export const playbookApi = {
-  async listPlaybooks(teamId: string, season: string): Promise<PlaybookRecord[]> {
-    const q = new URLSearchParams({ season }).toString();
-    const res = await requestJson<{ playbooks: PlaybookRecord[] }>(
-      `${apiBasis(teamId)}/playbooks?${q}`
+/**
+ * Lädt die kanonische `.play.md`-Datei eines Plays per Presigned URL in den
+ * internen SidelineOS-Storage hoch (Option B: Hybrid SQL + Storage).
+ * Bei nicht konfiguriertem Storage-Provider wird still und verlustfrei übersprungen.
+ */
+async function syncPlayFileToStorage(
+  apiFetch: PluginApiFetch,
+  playId: string
+): Promise<PlayRecord | null> {
+  try {
+    const presign = await requestJson<{
+      available: boolean;
+      uploadUrl?: string;
+      storageKey: string;
+      contentSha256: string;
+      markdown: string;
+    }>(apiFetch, `/plays/${encodeURIComponent(playId)}/storage/presign-upload`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+
+    if (!presign.available || !presign.uploadUrl) {
+      return null;
+    }
+
+    const putRes = await fetch(presign.uploadUrl, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'text/markdown; charset=utf-8' },
+      body: presign.markdown,
+    });
+    if (!putRes.ok) {
+      return null;
+    }
+
+    const confirmed = await requestJson<{ play: PlayRecord }>(
+      apiFetch,
+      `/plays/${encodeURIComponent(playId)}/storage/confirm`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          storageKey: presign.storageKey,
+          contentSha256: presign.contentSha256,
+        }),
+      }
     );
+    return confirmed.play;
+  } catch {
+    // Graceful Degradation: SQL-Speicherung bleibt vollständig erhalten
+    return null;
+  }
+}
+
+async function syncPlaybookMetaToStorage(
+  apiFetch: PluginApiFetch,
+  playbookId: string
+): Promise<void> {
+  try {
+    const presign = await requestJson<{
+      available: boolean;
+      uploadUrl?: string;
+      content: string;
+    }>(apiFetch, `/playbooks/${encodeURIComponent(playbookId)}/storage/presign-upload`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    if (!presign.available || !presign.uploadUrl) return;
+    await fetch(presign.uploadUrl, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json; charset=utf-8' },
+      body: presign.content,
+    });
+  } catch {
+    // Nicht-blockierend
+  }
+}
+
+export const playbookApi = {
+  async listSeasons(apiFetch: PluginApiFetch): Promise<{ seasons: string[]; defaultSeason: string }> {
+    return requestJson(apiFetch, '/seasons');
+  },
+
+  async listPlaybooks(apiFetch: PluginApiFetch, season: string): Promise<PlaybookRecord[]> {
+    const q = new URLSearchParams({ season }).toString();
+    const res = await requestJson<{ playbooks: PlaybookRecord[] }>(apiFetch, `/playbooks?${q}`);
     return res.playbooks;
   },
 
   async createPlaybook(
-    teamId: string,
+    apiFetch: PluginApiFetch,
     data: {
       name: string;
       format: PlayFormatKey;
@@ -51,35 +130,38 @@ export const playbookApi = {
       description?: string;
     }
   ): Promise<PlaybookRecord> {
-    const res = await requestJson<{ playbook: PlaybookRecord }>(
-      `${apiBasis(teamId)}/playbooks`,
-      { method: 'POST', body: JSON.stringify(data) }
-    );
+    const res = await requestJson<{ playbook: PlaybookRecord }>(apiFetch, '/playbooks', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+    void syncPlaybookMetaToStorage(apiFetch, res.playbook.id);
     return res.playbook;
   },
 
-  async deletePlaybook(teamId: string, playbookId: string): Promise<void> {
-    await requestJson(`${apiBasis(teamId)}/playbooks/${encodeURIComponent(playbookId)}`, {
+  async deletePlaybook(apiFetch: PluginApiFetch, playbookId: string): Promise<void> {
+    await requestJson(apiFetch, `/playbooks/${encodeURIComponent(playbookId)}`, {
       method: 'DELETE',
     });
   },
 
   async listPlays(
-    teamId: string,
+    apiFetch: PluginApiFetch,
     playbookId: string
   ): Promise<{ playbook: PlaybookRecord; plays: PlayRecord[] }> {
     return requestJson<{ playbook: PlaybookRecord; plays: PlayRecord[] }>(
-      `${apiBasis(teamId)}/playbooks/${encodeURIComponent(playbookId)}/plays`
+      apiFetch,
+      `/playbooks/${encodeURIComponent(playbookId)}/plays`
     );
   },
 
   async createPlay(
-    teamId: string,
+    apiFetch: PluginApiFetch,
     playbookId: string,
     data: {
       name: string;
       side: PlaySide;
       formationName: string;
+      playType?: string;
       opposingFormation?: string;
       ballHash: BallHash;
       tags?: string[];
@@ -87,18 +169,21 @@ export const playbookApi = {
     }
   ): Promise<PlayRecord> {
     const res = await requestJson<{ play: PlayRecord }>(
-      `${apiBasis(teamId)}/playbooks/${encodeURIComponent(playbookId)}/plays`,
+      apiFetch,
+      `/playbooks/${encodeURIComponent(playbookId)}/plays`,
       { method: 'POST', body: JSON.stringify(data) }
     );
-    return res.play;
+    const synced = await syncPlayFileToStorage(apiFetch, res.play.id);
+    return synced ?? res.play;
   },
 
   async updatePlay(
-    teamId: string,
+    apiFetch: PluginApiFetch,
     playId: string,
     data: {
       name: string;
       formationName: string;
+      playType?: string;
       ballHash: BallHash;
       tags: string[];
       diagram: PlayDiagram;
@@ -107,36 +192,66 @@ export const playbookApi = {
     }
   ): Promise<PlayRecord> {
     const res = await requestJson<{ play: PlayRecord }>(
-      `${apiBasis(teamId)}/plays/${encodeURIComponent(playId)}`,
+      apiFetch,
+      `/plays/${encodeURIComponent(playId)}`,
       { method: 'PUT', body: JSON.stringify(data) }
     );
-    return res.play;
+    const synced = await syncPlayFileToStorage(apiFetch, res.play.id);
+    return synced ?? res.play;
   },
 
-  async mirrorPlay(teamId: string, playId: string, name?: string): Promise<PlayRecord> {
+  async mirrorPlay(apiFetch: PluginApiFetch, playId: string, name?: string): Promise<PlayRecord> {
     const res = await requestJson<{ play: PlayRecord }>(
-      `${apiBasis(teamId)}/plays/${encodeURIComponent(playId)}/mirror`,
+      apiFetch,
+      `/plays/${encodeURIComponent(playId)}/mirror`,
       { method: 'POST', body: JSON.stringify(name ? { name } : {}) }
     );
-    return res.play;
+    const synced = await syncPlayFileToStorage(apiFetch, res.play.id);
+    return synced ?? res.play;
   },
 
-  async deletePlay(teamId: string, playId: string): Promise<void> {
-    await requestJson(`${apiBasis(teamId)}/plays/${encodeURIComponent(playId)}`, {
+  async deletePlay(apiFetch: PluginApiFetch, playId: string): Promise<void> {
+    await requestJson(apiFetch, `/plays/${encodeURIComponent(playId)}`, {
       method: 'DELETE',
     });
   },
 
-  async listFormations(teamId: string, format?: PlayFormatKey): Promise<FormationRecord[]> {
-    const q = format ? `?${new URLSearchParams({ format }).toString()}` : '';
-    const res = await requestJson<{ formations: FormationRecord[] }>(
-      `${apiBasis(teamId)}/formations${q}`
+  async getPlayFile(
+    apiFetch: PluginApiFetch,
+    playId: string
+  ): Promise<{
+    filename: string;
+    storageKey: string;
+    contentSha256: string;
+    syncedAt: string | null;
+    markdown: string;
+    downloadUrl?: string;
+  }> {
+    return requestJson(apiFetch, `/plays/${encodeURIComponent(playId)}/file`);
+  },
+
+  async importPlayFile(
+    apiFetch: PluginApiFetch,
+    playbookId: string,
+    rawMarkdown: string
+  ): Promise<PlayRecord> {
+    const res = await requestJson<{ play: PlayRecord }>(
+      apiFetch,
+      `/playbooks/${encodeURIComponent(playbookId)}/plays/import-file`,
+      { method: 'POST', body: JSON.stringify({ rawMarkdown }) }
     );
+    const synced = await syncPlayFileToStorage(apiFetch, res.play.id);
+    return synced ?? res.play;
+  },
+
+  async listFormations(apiFetch: PluginApiFetch, format?: PlayFormatKey): Promise<FormationRecord[]> {
+    const q = format ? `?${new URLSearchParams({ format }).toString()}` : '';
+    const res = await requestJson<{ formations: FormationRecord[] }>(apiFetch, `/formations${q}`);
     return res.formations;
   },
 
   async saveFormation(
-    teamId: string,
+    apiFetch: PluginApiFetch,
     data: {
       name: string;
       format: PlayFormatKey;
@@ -144,34 +259,54 @@ export const playbookApi = {
       players: PlayerTuple[];
     }
   ): Promise<FormationRecord> {
-    const res = await requestJson<{ formation: FormationRecord }>(
-      `${apiBasis(teamId)}/formations`,
-      { method: 'POST', body: JSON.stringify(data) }
-    );
+    const res = await requestJson<{ formation: FormationRecord }>(apiFetch, '/formations', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
     return res.formation;
   },
 
-  async deleteFormation(teamId: string, formationId: string): Promise<void> {
-    await requestJson(`${apiBasis(teamId)}/formations/${encodeURIComponent(formationId)}`, {
+  async deleteFormation(apiFetch: PluginApiFetch, formationId: string): Promise<void> {
+    await requestJson(apiFetch, `/formations/${encodeURIComponent(formationId)}`, {
       method: 'DELETE',
     });
   },
 
-  async exportPlaybook(teamId: string, playbookId: string): Promise<PlaybookExportBundle> {
+  async exportPlaybook(apiFetch: PluginApiFetch, playbookId: string): Promise<PlaybookExportBundle> {
     const res = await requestJson<{ bundle: PlaybookExportBundle }>(
-      `${apiBasis(teamId)}/playbooks/${encodeURIComponent(playbookId)}/export`
+      apiFetch,
+      `/playbooks/${encodeURIComponent(playbookId)}/export`
     );
     return res.bundle;
   },
 
   async importPlaybook(
-    teamId: string,
+    apiFetch: PluginApiFetch,
     rawJson: string,
     season: string
-  ): Promise<{ playbookId: string; importedPlays: number; importedFormations: number; skipped: number }> {
-    return requestJson(
-      `${apiBasis(teamId)}/playbooks/import`,
-      { method: 'POST', body: JSON.stringify({ rawJson, season }) }
-    );
+  ): Promise<{
+    playbookId: string;
+    importedPlays: number;
+    importedPlayIds?: string[];
+    importedFormations: number;
+    skipped: number;
+  }> {
+    const res = await requestJson<{
+      playbookId: string;
+      importedPlays: number;
+      importedPlayIds?: string[];
+      importedFormations: number;
+      skipped: number;
+    }>(apiFetch, '/playbooks/import', {
+      method: 'POST',
+      body: JSON.stringify({ rawJson, season }),
+    });
+    void syncPlaybookMetaToStorage(apiFetch, res.playbookId);
+    if (Array.isArray(res.importedPlayIds)) {
+      for (const playId of res.importedPlayIds) {
+        void syncPlayFileToStorage(apiFetch, playId);
+      }
+    }
+    return res;
   },
 };

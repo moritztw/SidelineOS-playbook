@@ -1,16 +1,96 @@
-import type { SprachWoerterbuecher } from '@sidelineos/plugin-sdk';
+import type { UnterstuetzteSprache } from '@sidelineos/plugin-sdk';
 
-export const PLAYBOOK_WOERTERBUCH: SprachWoerterbuecher = {
+export type PlaybookTextKey =
+  | 'tabPlaybooks'
+  | 'tabEditor'
+  | 'tabFormations'
+  | 'newPlaybook'
+  | 'newPlay'
+  | 'importJson'
+  | 'importPlayMd'
+  | 'exportJson'
+  | 'downloadPlayMd'
+  | 'printPlaybook'
+  | 'printPlay'
+  | 'searchPlaceholder'
+  | 'allUnits'
+  | 'offense'
+  | 'defense'
+  | 'specialTeams'
+  | 'hashLeft'
+  | 'hashMiddle'
+  | 'hashRight'
+  | 'ballHash'
+  | 'mirrorPlay'
+  | 'flipVertical'
+  | 'losPosition'
+  | 'resetView'
+  | 'mirrorCopy'
+  | 'savePlay'
+  | 'saved'
+  | 'saving'
+  | 'deletePlay'
+  | 'saveAsFormation'
+  | 'opposingFormation'
+  | 'none'
+  | 'routeTools'
+  | 'sidebarTools'
+  | 'sidebarAssignments'
+  | 'sidebarDetails'
+  | 'drawModeRoute'
+  | 'drawModeBlock'
+  | 'drawModeMotion'
+  | 'drawModeDefensePath'
+  | 'drawModeZone'
+  | 'startDrawingRoute'
+  | 'startDrawingZone'
+  | 'startDrawingBlock'
+  | 'startDrawingMotion'
+  | 'finishDrawing'
+  | 'clearRoute'
+  | 'strokeWidthLabel'
+  | 'resetStrokeWidth'
+  | 'blockDirectionLabel'
+  | 'dirAuto'
+  | 'dirLeft'
+  | 'dirRight'
+  | 'assignments'
+  | 'coachingNotes'
+  | 'tagsLabel'
+  | 'readOnlyHint'
+  | 'archivedReadOnlyBadge'
+  | 'seasonLabel'
+  | 'allSeasons'
+  | 'storageSynced'
+  | 'storageLocalOnly'
+  | 'noPlaybooksTitle'
+  | 'noPlaybooksHint'
+  | 'noPlaysTitle'
+  | 'noPlaysHint'
+  | 'noPlaySelected'
+  | 'noPlaySelectedHint'
+  | 'backToPlaybooks'
+  | 'builtIn'
+  | 'custom'
+  | 'createFromFormation'
+  | 'cancel'
+  | 'create'
+  | 'confirmDelete'
+  | 'playersUnitCount';
+
+export const PLAYBOOK_WOERTERBUCH: Record<UnterstuetzteSprache, Record<PlaybookTextKey, string>> = {
   de: {
     tabPlaybooks: 'Playbooks',
     tabEditor: 'Play-Editor',
     tabFormations: 'Formationen',
     newPlaybook: 'Neues Playbook',
     newPlay: 'Neues Play',
-    importJson: 'JSON importieren',
+    importJson: 'Playbook-JSON importieren',
+    importPlayMd: '.play.md importieren',
     exportJson: 'JSON exportieren',
+    downloadPlayMd: '.play.md',
     printPlaybook: 'Playbook drucken',
-    printPlay: 'Play drucken',
+    printPlay: 'Drucken',
     searchPlaceholder: 'Plays, Formationen oder Tags suchen…',
     allUnits: 'Alle Units',
     offense: 'Offense',
@@ -32,21 +112,43 @@ export const PLAYBOOK_WOERTERBUCH: SprachWoerterbuecher = {
     saveAsFormation: 'Als Formation speichern',
     opposingFormation: 'Gegner-Formation',
     none: 'Keine',
-    routeTools: 'Routen & Aktionen',
-    customRoute: 'Eigene Route zeichnen',
-    finishRoute: 'Route beenden',
-    clearRoute: 'Route entfernen',
+    routeTools: 'Zeichenwerkzeuge',
+    sidebarTools: 'Werkzeuge',
+    sidebarAssignments: 'Assignments',
+    sidebarDetails: 'Details',
+    drawModeRoute: 'Route (Pfeil)',
+    drawModeBlock: 'Block (T-Balken)',
+    drawModeMotion: 'Motion (Pre-Snap)',
+    drawModeDefensePath: 'Laufweg / Blitz',
+    drawModeZone: 'Zone (Fläche)',
+    startDrawingRoute: 'Laufweg / Route zeichnen',
+    startDrawingZone: 'Zone auf Feld setzen',
+    startDrawingBlock: 'Block-Linie zeichnen',
+    startDrawingMotion: 'Pre-Snap Motion zeichnen',
+    finishDrawing: 'Zeichnen beenden',
+    clearRoute: 'Aktion entfernen',
+    strokeWidthLabel: 'Linienstärke',
+    resetStrokeWidth: 'Standard',
+    blockDirectionLabel: 'Block-Richtung',
+    dirAuto: 'Auto',
+    dirLeft: 'Links',
+    dirRight: 'Rechts',
     assignments: 'Spieler-Assignments',
     coachingNotes: 'Coaching-Notizen & Reads',
     tagsLabel: 'Tags (kommagetrennt)',
-    readOnlyHint: 'Spieler-Ansicht (schreibgeschützt)',
+    readOnlyHint: 'Lesemodus (schreibgeschützt)',
+    archivedReadOnlyBadge: 'Archiviert · Lesemodus',
+    seasonLabel: 'Saison',
+    allSeasons: 'Alle Saisons',
+    storageSynced: 'Storage synchronisiert (.play.md)',
+    storageLocalOnly: 'DB-Cache (Storage optional)',
     noPlaybooksTitle: 'Noch kein Playbook angelegt',
     noPlaybooksHint: 'Lege ein Team-Playbook für Offense, Defense oder Special Teams an oder importiere ein JSON-Paket.',
     noPlaysTitle: 'Keine Plays in diesem Playbook',
-    noPlaysHint: 'Erstelle dein erstes Play aus einer Standard- oder Team-Formation.',
+    noPlaysHint: 'Erstelle dein erstes Play aus einer Standard- oder Team-Formation oder importiere eine .play.md-Datei.',
     noPlaySelected: 'Kein Play im Editor geöffnet',
     noPlaySelectedHint: 'Wähle ein Play aus dem Playbook oder erstelle ein neues Play.',
-    backToPlaybooks: 'Zu den Playbooks',
+    backToPlaybooks: 'Playbooks',
     builtIn: 'Standard',
     custom: 'Team-Vorlage',
     createFromFormation: 'Play aus Formation',
@@ -61,10 +163,12 @@ export const PLAYBOOK_WOERTERBUCH: SprachWoerterbuecher = {
     tabFormations: 'Formations',
     newPlaybook: 'New Playbook',
     newPlay: 'New Play',
-    importJson: 'Import JSON',
+    importJson: 'Import Playbook JSON',
+    importPlayMd: 'Import .play.md',
     exportJson: 'Export JSON',
+    downloadPlayMd: '.play.md',
     printPlaybook: 'Print Playbook',
-    printPlay: 'Print Play',
+    printPlay: 'Print',
     searchPlaceholder: 'Search plays, formations, or tags…',
     allUnits: 'All Units',
     offense: 'Offense',
@@ -86,21 +190,43 @@ export const PLAYBOOK_WOERTERBUCH: SprachWoerterbuecher = {
     saveAsFormation: 'Save as Formation',
     opposingFormation: 'Opposing Formation',
     none: 'None',
-    routeTools: 'Routes & Actions',
-    customRoute: 'Draw Custom Route',
-    finishRoute: 'Finish Route',
-    clearRoute: 'Clear Route',
+    routeTools: 'Drawing Tools',
+    sidebarTools: 'Tools',
+    sidebarAssignments: 'Assignments',
+    sidebarDetails: 'Details',
+    drawModeRoute: 'Route (Arrow)',
+    drawModeBlock: 'Block (T-Bar)',
+    drawModeMotion: 'Motion (Pre-Snap)',
+    drawModeDefensePath: 'Path / Blitz',
+    drawModeZone: 'Zone (Area)',
+    startDrawingRoute: 'Draw Route / Path',
+    startDrawingZone: 'Define Zone on Field',
+    startDrawingBlock: 'Draw Block Path',
+    startDrawingMotion: 'Draw Pre-Snap Motion',
+    finishDrawing: 'Finish Drawing',
+    clearRoute: 'Clear Action',
+    strokeWidthLabel: 'Line Width',
+    resetStrokeWidth: 'Reset',
+    blockDirectionLabel: 'Block Direction',
+    dirAuto: 'Auto',
+    dirLeft: 'Left',
+    dirRight: 'Right',
     assignments: 'Player Assignments',
     coachingNotes: 'Coaching Notes & Reads',
     tagsLabel: 'Tags (comma-separated)',
-    readOnlyHint: 'Player view (read-only)',
+    readOnlyHint: 'Read-only mode',
+    archivedReadOnlyBadge: 'Archived · Read-only',
+    seasonLabel: 'Season',
+    allSeasons: 'All Seasons',
+    storageSynced: 'Synced to Storage (.play.md)',
+    storageLocalOnly: 'DB cache (Storage optional)',
     noPlaybooksTitle: 'No playbooks yet',
     noPlaybooksHint: 'Create a team playbook for Offense, Defense, or Special Teams, or import a JSON bundle.',
     noPlaysTitle: 'No plays in this playbook',
-    noPlaysHint: 'Create your first play from a built-in or custom team formation.',
+    noPlaysHint: 'Create your first play from a built-in or custom formation, or import a .play.md file.',
     noPlaySelected: 'No play open in editor',
     noPlaySelectedHint: 'Select a play from the playbook or create a new play.',
-    backToPlaybooks: 'Back to Playbooks',
+    backToPlaybooks: 'Playbooks',
     builtIn: 'Built-in',
     custom: 'Team Template',
     createFromFormation: 'New Play from Formation',
@@ -110,3 +236,9 @@ export const PLAYBOOK_WOERTERBUCH: SprachWoerterbuecher = {
     playersUnitCount: 'Players',
   },
 };
+
+export function translatePlaybook(locale: UnterstuetzteSprache | string | undefined, key: string): string {
+  const lang: UnterstuetzteSprache = locale === 'en' ? 'en' : 'de';
+  const dict = PLAYBOOK_WOERTERBUCH[lang] as Record<string, string>;
+  return dict[key] ?? (PLAYBOOK_WOERTERBUCH.de as Record<string, string>)[key] ?? key;
+}

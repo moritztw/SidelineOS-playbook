@@ -1,13 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createInMemoryPlaybookDb } from '../src/preview/inMemoryDb.ts';
+import {
+  createInMemoryPlaybookDb,
+  createInMemoryStorageScope,
+} from '../src/preview/inMemoryDb.ts';
 import backendPlugin from '../src/server.ts';
 
 function makeCtx(db, overrides = {}) {
+  const teamId = overrides.teamId ?? 'team-a';
   return {
     pluginId: 'playbook',
     manifest: backendPlugin.manifest,
     db,
+    ...(overrides.storage ? { storage: overrides.storage } : {}),
     user: {
       uuid: 'user-1',
       benutzername: 'coach',
@@ -15,31 +20,38 @@ function makeCtx(db, overrides = {}) {
       email: 'coach@test.local',
       istSysadmin: false,
       erstelltAm: '2026-01-01T00:00:00.000Z',
-      customProfilWerte: {},
     },
     locale: 'de',
+    club: {
+      id: 'club-1',
+      slug: 'club-1',
+      name: 'Test Club',
+    },
     team: {
-      id: overrides.teamId ?? 'team-a',
+      id: teamId,
+      clubId: 'club-1',
       name: 'Team A',
       kurzname: 'TMA',
-      aktiveSaison: '2026',
-      saisons: ['2026'],
+      status: overrides.isReadOnly ? 'ARCHIVED' : 'ACTIVE',
       aktivierteModule: ['playbook'],
-      customProfilFelder: [],
     },
-    teamRolle: overrides.teamRolle ?? 'COACH',
-    userUnits: overrides.userUnits ?? [],
+    isReadOnly: Boolean(overrides.isReadOnly),
+    clubRolle: overrides.clubRolle ?? 'CLUB_MEMBER',
+    effektiveTeamRolle: overrides.effektiveTeamRolle ?? 'STAFF',
+    userGroups: overrides.userGroups ?? [],
     hasPermission: (p) => backendPlugin.manifest.permissions.includes(p),
+    hasApprovedCapability: () => false,
   };
 }
 
 function req(method, path, body = undefined, query = {}) {
-  return { method, path, params: {}, query, body };
+  return { method, path, scope: 'team', params: { teamId: 'team-a' }, query, body };
 }
 
-test('Coach kann Playbook und Play erstellen, aktualisieren, spiegeln und exportieren', async () => {
+test('STAFF kann Playbook & Play erstellen, spiegeln, als .play.md in Storage syncen, importieren und löschen', async () => {
   const db = createInMemoryPlaybookDb();
-  const coachCtx = makeCtx(db, { teamRolle: 'COACH' });
+  const storageHandle = createInMemoryStorageScope('teams/team-a/playbook');
+  const staffCtx = makeCtx(db, { effektiveTeamRolle: 'STAFF', storage: storageHandle.scope });
 
   const pbRes = await backendPlugin.handleRequest(
     req('POST', '/playbooks', {
@@ -48,10 +60,15 @@ test('Coach kann Playbook und Play erstellen, aktualisieren, spiegeln und export
       unit: 'OFFENSE',
       season: '2026',
     }),
-    coachCtx
+    staffCtx
   );
   assert.equal(pbRes.status, 201);
   const pbId = pbRes.body.playbook.id;
+  assert.ok(pbRes.body.playbook.storageKey?.endsWith('/playbook.json'));
+
+  const seasonsRes = await backendPlugin.handleRequest(req('GET', '/seasons'), staffCtx);
+  assert.equal(seasonsRes.status, 200);
+  assert.ok(seasonsRes.body.seasons.includes('2026'));
 
   const playRes = await backendPlugin.handleRequest(
     req('POST', `/playbooks/${pbId}/plays`, {
@@ -62,30 +79,81 @@ test('Coach kann Playbook und Play erstellen, aktualisieren, spiegeln und export
       ballHash: 'right',
       tags: 'pass, 3rd down',
     }),
-    coachCtx
+    staffCtx
   );
   assert.equal(playRes.status, 201);
   const play = playRes.body.play;
-  assert.equal(play.diagram.players.length, 22); // 11 Offense + 11 Defense Overlay
+  assert.equal(play.diagram.players.length, 22);
   assert.deepEqual(play.tags, ['pass', '3rd-down']);
+  assert.ok(play.storageKey?.endsWith('.play.md'));
+  assert.match(play.contentSha256, /^[a-f0-9]{64}$/);
 
+  // Hybrid Storage Upload-Flow (Presign -> PUT -> Confirm)
+  const presignRes = await backendPlugin.handleRequest(
+    req('POST', `/plays/${play.id}/storage/presign-upload`, {}),
+    staffCtx
+  );
+  assert.equal(presignRes.status, 200);
+  assert.equal(presignRes.body.available, true);
+  assert.ok(presignRes.body.uploadUrl);
+  assert.match(presignRes.body.markdown, /schema: sidelineos-play\/v1/);
+
+  const putRes = storageHandle.handleSignedFetch(presignRes.body.uploadUrl, {
+    method: 'PUT',
+    body: presignRes.body.markdown,
+  });
+  assert.equal(putRes?.status, 200);
+  assert.equal(storageHandle.objects.size, 1);
+
+  const confirmRes = await backendPlugin.handleRequest(
+    req('POST', `/plays/${play.id}/storage/confirm`, {
+      storageKey: presignRes.body.storageKey,
+      contentSha256: presignRes.body.contentSha256,
+    }),
+    staffCtx
+  );
+  assert.equal(confirmRes.status, 200);
+  assert.ok(confirmRes.body.play.storageSyncedAt);
+
+  // Datei abrufen (inkl. Signed Download-URL)
+  const fileRes = await backendPlugin.handleRequest(req('GET', `/plays/${play.id}/file`), staffCtx);
+  assert.equal(fileRes.status, 200);
+  assert.ok(fileRes.body.downloadUrl);
+  assert.match(fileRes.body.markdown, /# Mesh Right/);
+
+  // Einzelne .play.md wieder importieren
+  const importMdRes = await backendPlugin.handleRequest(
+    req('POST', `/playbooks/${pbId}/plays/import-file`, {
+      rawMarkdown: fileRes.body.markdown,
+    }),
+    staffCtx
+  );
+  assert.equal(importMdRes.status, 201);
+  assert.equal(importMdRes.body.play.name, 'Mesh Right');
+
+  // Spiegeln
   const mirrorRes = await backendPlugin.handleRequest(
     req('POST', `/plays/${play.id}/mirror`, {}),
-    coachCtx
+    staffCtx
   );
   assert.equal(mirrorRes.status, 201);
   assert.equal(mirrorRes.body.play.name, 'Mesh Left');
   assert.equal(mirrorRes.body.play.ballHash, 'left');
 
+  // Löschen räumt auch Storage-Objekt auf
+  const delRes = await backendPlugin.handleRequest(req('DELETE', `/plays/${play.id}`), staffCtx);
+  assert.equal(delRes.status, 200);
+  assert.equal(storageHandle.objects.size, 0);
+
+  // Export & Multi-Tenant-Isolation (Team B)
   const exportRes = await backendPlugin.handleRequest(
     req('GET', `/playbooks/${pbId}/export`),
-    coachCtx
+    staffCtx
   );
   assert.equal(exportRes.status, 200);
   assert.equal(exportRes.body.bundle.plays.length, 2);
 
-  // Import in ein zweites Team testen (Multi-Tenant-Isolation)
-  const teamBCtx = makeCtx(db, { teamId: 'team-b', teamRolle: 'TEAM_ADMIN' });
+  const teamBCtx = makeCtx(db, { teamId: 'team-b', effektiveTeamRolle: 'TEAM_ADMIN' });
   const importRes = await backendPlugin.handleRequest(
     req('POST', '/playbooks/import', {
       rawJson: JSON.stringify(exportRes.body.bundle),
@@ -96,7 +164,6 @@ test('Coach kann Playbook und Play erstellen, aktualisieren, spiegeln und export
   assert.equal(importRes.status, 201);
   assert.equal(importRes.body.importedPlays, 2);
 
-  // Team B darf Team A Playbook nicht löschen
   const crossDelete = await backendPlugin.handleRequest(
     req('DELETE', `/playbooks/${pbId}`),
     teamBCtx
@@ -104,47 +171,73 @@ test('Coach kann Playbook und Play erstellen, aktualisieren, spiegeln und export
   assert.equal(crossDelete.status, 404);
 });
 
-test('PLAYER-Rolle ist strikt schreibgeschützt und respektiert userUnits-Filterung', async () => {
+test('Graceful Degradation: Playbook funktioniert ohne konfigurierten Storage-Provider', async () => {
   const db = createInMemoryPlaybookDb();
-  const coachCtx = makeCtx(db, { teamRolle: 'COACH' });
+  const noStorageCtx = makeCtx(db, { effektiveTeamRolle: 'STAFF' });
+
+  const pbRes = await backendPlugin.handleRequest(
+    req('POST', '/playbooks', { name: 'No Storage PB', format: '5v5 flag', unit: 'OFFENSE' }),
+    noStorageCtx
+  );
+  assert.equal(pbRes.status, 201);
+  const playRes = await backendPlugin.handleRequest(
+    req('POST', `/playbooks/${pbRes.body.playbook.id}/plays`, {
+      name: 'Quick Slants',
+      side: 'offense',
+      formationName: 'Spread 2x1',
+    }),
+    noStorageCtx
+  );
+  assert.equal(playRes.status, 201);
+
+  const presignRes = await backendPlugin.handleRequest(
+    req('POST', `/plays/${playRes.body.play.id}/storage/presign-upload`, {}),
+    noStorageCtx
+  );
+  assert.equal(presignRes.status, 200);
+  assert.equal(presignRes.body.available, false);
+  assert.match(presignRes.body.markdown, /# Quick Slants/);
+});
+
+test('SDK v2.0 RBAC: MEMBER ist schreibgeschützt (403), userGroups filtert Units und archivierte Teams liefern 409', async () => {
+  const db = createInMemoryPlaybookDb();
+  const staffCtx = makeCtx(db, { effektiveTeamRolle: 'STAFF' });
 
   await backendPlugin.handleRequest(
     req('POST', '/playbooks', { name: 'Offense Book', format: '9-man tackle', unit: 'OFFENSE' }),
-    coachCtx
+    staffCtx
   );
   await backendPlugin.handleRequest(
     req('POST', '/playbooks', { name: 'Defense Book', format: '9-man tackle', unit: 'DEFENSE' }),
-    coachCtx
+    staffCtx
   );
 
-  const playerOffCtx = makeCtx(db, { teamRolle: 'PLAYER', userUnits: ['OFFENSE'] });
-
-  // Lesen: sieht nur OFFENSE
-  const listRes = await backendPlugin.handleRequest(req('GET', '/playbooks'), playerOffCtx);
+  // MEMBER mit Gruppe "Offense" sieht nur Offense
+  const memberOffCtx = makeCtx(db, {
+    effektiveTeamRolle: 'MEMBER',
+    userGroups: ['Offense'],
+  });
+  const listRes = await backendPlugin.handleRequest(req('GET', '/playbooks'), memberOffCtx);
   assert.equal(listRes.status, 200);
   assert.equal(listRes.body.playbooks.length, 1);
   assert.equal(listRes.body.playbooks[0].unit, 'OFFENSE');
 
-  // Schreiben: 403 Forbidden
+  // MEMBER darf nicht schreiben (403)
   const createRes = await backendPlugin.handleRequest(
     req('POST', '/playbooks', { name: 'Illegal', format: '5v5 flag', unit: 'OFFENSE' }),
-    playerOffCtx
+    memberOffCtx
   );
   assert.equal(createRes.status, 403);
-});
 
-test('SDK Scope-Hooks (listExportableItems, exportScope, importScope) funktionieren durchgängig', async () => {
-  const db = createInMemoryPlaybookDb({ seedTeamId: 'team-a' });
-  const ctxA = makeCtx(db, { teamId: 'team-a', teamRolle: 'TEAM_ADMIN' });
-
-  const items = await backendPlugin.listExportableItems(ctxA, { season: '2026' });
-  assert.equal(items.length, 3);
-
-  const exported = await backendPlugin.exportScope(ctxA, { season: '2026' });
-  assert.equal(exported.pluginId, 'playbook');
-
-  const ctxB = makeCtx(db, { teamId: 'team-b', teamRolle: 'TEAM_ADMIN' });
-  const imported = await backendPlugin.importScope(ctxB, exported, { mode: 'merge' });
-  assert.ok(imported.imported >= 7); // 3 Playbooks + 4 Plays
-  assert.equal(imported.skipped, 0);
+  // Archiviertes Team blockiert auch TEAM_ADMIN mit 409 TEAM_ARCHIVED_READ_ONLY
+  const archivedAdminCtx = makeCtx(db, {
+    effektiveTeamRolle: 'TEAM_ADMIN',
+    isReadOnly: true,
+  });
+  const archivedCreate = await backendPlugin.handleRequest(
+    req('POST', '/playbooks', { name: 'Blocked', format: '5v5 flag', unit: 'OFFENSE' }),
+    archivedAdminCtx
+  );
+  assert.equal(archivedCreate.status, 409);
+  assert.equal(archivedCreate.body.code, 'TEAM_ARCHIVED_READ_ONLY');
 });
