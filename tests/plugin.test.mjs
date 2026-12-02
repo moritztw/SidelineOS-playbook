@@ -100,6 +100,12 @@ test('dist/client.js ist ein gültiges SDK-v2.0-ESM-Bundle mit Core-Externals un
   assert.match(bundleCode, /\btext-sl-muted\b/);
   assert.match(bundleCode, /\bHauptAnsicht\b/);
   assert.match(bundleCode, /export\s*\{[\s\S]*default[\s\S]*\}/);
+
+  const clientCss = await fs.readFile(path.join(ROOT_DIR, 'dist/client.css'), 'utf8');
+  assert.match(clientCss, /\.playbook-plugin-root/);
+  assert.doesNotMatch(clientCss, /:root,\s*:host\s*\{/);
+  assert.match(clientCss, /grid-template-columns:\s*minmax\(0,\s*1fr\)\s*240px/);
+  assert.match(clientCss, /@media print/);
 });
 
 test('dist/server.js exportiert gültiges SDK-v2.0-BackendPlugin inkl. prüfsummengleicher SQL-Migrationen', async () => {

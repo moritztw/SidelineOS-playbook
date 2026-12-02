@@ -1160,8 +1160,8 @@ export function FieldEditor({
         </div>
       )}
 
-      {/* 2-Spalten-Hauptlayout: Links Feld + einzeilige Zeichenleiste + Metadaten/Notizen, Rechts Spieler & Route */}
-      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_330px] xl:grid-cols-[minmax(0,1fr)_350px] gap-4 items-start">
+      {/* 2-Spalten-Hauptlayout ab md (768px): Schmale rechte Sidebar auch auf kleineren Bildschirmen neben dem Feld */}
+      <div className="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_240px] lg:grid-cols-[minmax(0,1fr)_265px] xl:grid-cols-[minmax(0,1fr)_295px] gap-3 items-start">
         {/* Linke Spalte */}
         <div className="space-y-3 min-w-0">
           {/* 1. Schlanke 1-zeilige Feld-Toolbar */}
@@ -1340,12 +1340,12 @@ export function FieldEditor({
             />
           </div>
 
-          {/* 3. Einzeilige, nicht schwebende Zeichen- & Undo/Redo-Leiste direkt unter dem Spielfeld */}
+          {/* 3. Einzeilige, nicht schwebende Zeichen-, Undo/Redo- & Koordinaten-Leiste direkt unter dem Spielfeld */}
           <CanvasDrawBar
-            isOffense={isOffense}
             readOnly={readOnly}
             selectedPlayer={selectedPlayer}
             primarySide={diagram.primarySide}
+            maxHalfWidthYards={Math.round((formatDef.width / 2 - 1) * 2) / 2}
             drawingMode={drawingMode}
             drawingRouteKind={drawingRouteKind}
             draftWaypointCount={draftWaypoints.length}
@@ -1369,6 +1369,7 @@ export function FieldEditor({
             onUndo={handleUndo}
             onRedo={handleRedo}
             onClearRoute={handleClearRoute}
+            onMovePlayerCoords={handleMovePlayer}
           />
 
           {/* 4. Formation, Play-Type, Tags & Coaching-Notizen direkt unter der Zeichenleiste (wie im Mockup) */}
@@ -1517,14 +1518,14 @@ export function FieldEditor({
           </section>
         </div>
 
-        {/* Rechte Spalte: 2-Tab-Sidebar ("Spieler & Route" | "Aufgaben") */}
-        <aside className="rounded-xl border border-sl-border bg-sl-surface lg:sticky lg:top-4 lg:max-h-[calc(100vh-5.5rem)] flex flex-col overflow-hidden">
+        {/* Rechte Spalte: Schmale 2-Tab-Sidebar ("Spieler & Route" | "Aufgaben") */}
+        <aside className="rounded-xl border border-sl-border bg-sl-surface md:sticky md:top-4 md:max-h-[calc(100vh-5.5rem)] flex flex-col overflow-hidden">
           {!readOnly ? (
             <div className="grid grid-cols-2 border-b border-sl-border bg-sl-canvas/60 p-1 gap-1 shrink-0">
               <button
                 type="button"
                 onClick={() => setSidebarTab('playerRoute')}
-                className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                className={`rounded-lg px-2 py-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
                   sidebarTab === 'playerRoute'
                     ? 'bg-sl-surface text-sl-heading border border-sl-border'
                     : 'text-sl-muted hover:text-sl-primary border border-transparent'
@@ -1535,7 +1536,7 @@ export function FieldEditor({
               <button
                 type="button"
                 onClick={() => setSidebarTab('assignments')}
-                className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                className={`rounded-lg px-2 py-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
                   sidebarTab === 'assignments'
                     ? 'bg-sl-surface text-sl-heading border border-sl-border'
                     : 'text-sl-muted hover:text-sl-primary border border-transparent'
@@ -1545,12 +1546,12 @@ export function FieldEditor({
               </button>
             </div>
           ) : (
-            <div className="border-b border-sl-border px-4 py-2.5 shrink-0">
+            <div className="border-b border-sl-border px-3 py-2 shrink-0">
               <h3 className="text-xs font-semibold text-sl-heading">{t('assignments')}</h3>
             </div>
           )}
 
-          <div className="p-4 overflow-y-auto flex-1">
+          <div className="p-3 overflow-y-auto flex-1">
             {sidebarTab === 'playerRoute' && !readOnly ? (
               <RouteToolPanel
                 isOffense={isOffense}

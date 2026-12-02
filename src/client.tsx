@@ -300,7 +300,7 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
   }
 
   return (
-    <div className="space-y-3">
+    <div className="playbook-plugin-root space-y-3">
       <div className="playbook-screen-root space-y-3">
         {ctx.isReadOnly && (
           <div className="flex items-center justify-between rounded-lg border border-sl-border bg-sl-elevated px-3.5 py-2 text-xs text-sl-warning-text">

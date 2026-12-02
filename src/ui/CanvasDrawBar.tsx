@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Check, Eraser, Pencil, Redo2, Undo2, X } from 'lucide-react';
 import type { DiagramPlayer, RouteKind } from '../domain/types.ts';
 
@@ -9,10 +9,10 @@ export interface DrawModeOption {
 }
 
 interface CanvasDrawBarProps {
-  isOffense: boolean;
   readOnly: boolean;
   selectedPlayer: DiagramPlayer | null;
   primarySide: 'offense' | 'defense';
+  maxHalfWidthYards: number;
   drawingMode: boolean;
   drawingRouteKind: RouteKind;
   draftWaypointCount: number;
@@ -27,6 +27,14 @@ interface CanvasDrawBarProps {
   onUndo: () => void;
   onRedo: () => void;
   onClearRoute: () => void;
+  onMovePlayerCoords: (playerId: string, x: number, y: number) => void;
+}
+
+const MAX_ABS_Y_YARDS = 25;
+
+function clampAndRound(value: number, min: number, max: number): number {
+  const clamped = Math.max(min, Math.min(max, value));
+  return Math.round(clamped * 10) / 10;
 }
 
 function DrawModeMiniIcon({ kind }: { kind: RouteKind }) {
@@ -71,13 +79,14 @@ function DrawModeMiniIcon({ kind }: { kind: RouteKind }) {
 }
 
 /**
- * Einzeilige Zeichen-, Modus- und Undo/Redo-Leiste direkt unterhalb des Spielfelds.
+ * Einzeilige Zeichen-, Modus-, Undo/Redo- und Koordinatenleiste direkt unterhalb des Spielfelds.
+ * Spieler-Koordinaten X/Y sind direkt als rohe signierte Yards-Werte (0.5 yd Schritte) editierbar.
  */
 export function CanvasDrawBar({
-  isOffense,
   readOnly,
   selectedPlayer,
   primarySide,
+  maxHalfWidthYards,
   drawingMode,
   drawingRouteKind,
   draftWaypointCount,
@@ -92,20 +101,55 @@ export function CanvasDrawBar({
   onUndo,
   onRedo,
   onClearRoute,
+  onMovePlayerCoords,
 }: CanvasDrawBarProps) {
+  const [xDraft, setXDraft] = useState(selectedPlayer ? String(selectedPlayer.x) : '');
+  const [yDraft, setYDraft] = useState(selectedPlayer ? String(selectedPlayer.y) : '');
+
+  useEffect(() => {
+    if (!selectedPlayer) {
+      setXDraft('');
+      setYDraft('');
+      return;
+    }
+    setXDraft(String(selectedPlayer.x));
+    setYDraft(String(selectedPlayer.y));
+  }, [selectedPlayer?.id, selectedPlayer?.x, selectedPlayer?.y]);
+
   const canDrawForSelected = Boolean(selectedPlayer && selectedPlayer.side === primarySide);
   const canClear = Boolean(
     selectedPlayer?.route || selectedPlayer?.preSnapMotion || drawingMode
   );
 
+  const commitCoord = (axis: 'x' | 'y', raw: string) => {
+    if (!selectedPlayer || readOnly) return;
+    const normalized = raw.replace(',', '.').trim();
+    if (normalized === '' || normalized === '-' || normalized === '+' || normalized === '.') {
+      return;
+    }
+    const parsed = Number(normalized);
+    if (!Number.isFinite(parsed)) return;
+
+    if (axis === 'x') {
+      const nextX = clampAndRound(parsed, -maxHalfWidthYards, maxHalfWidthYards);
+      if (nextX !== selectedPlayer.x) {
+        onMovePlayerCoords(selectedPlayer.id, nextX, selectedPlayer.y);
+      }
+    } else {
+      const nextY = clampAndRound(parsed, -MAX_ABS_Y_YARDS, MAX_ABS_Y_YARDS);
+      if (nextY !== selectedPlayer.y) {
+        onMovePlayerCoords(selectedPlayer.id, selectedPlayer.x, nextY);
+      }
+    }
+  };
+
   if (readOnly) {
     return (
-      <div className="flex items-center justify-between gap-2 rounded-xl border border-sl-border bg-sl-surface px-3.5 py-2 text-xs text-sl-muted">
+      <div className="flex items-center justify-between gap-2 rounded-xl border border-sl-border bg-sl-surface px-3 py-2 text-xs text-sl-muted">
         <span className="truncate">{t('readOnlyHint')}</span>
         {selectedPlayer && (
           <span className="font-mono tabular-nums text-sl-primary shrink-0">
-            {selectedPlayer.label} ({selectedPlayer.x >= 0 ? `+${selectedPlayer.x}` : selectedPlayer.x} yd,{' '}
-            {Math.abs(selectedPlayer.y)} yd)
+            {selectedPlayer.label} (X: {selectedPlayer.x}, Y: {selectedPlayer.y} yd)
           </span>
         )}
       </div>
@@ -113,7 +157,7 @@ export function CanvasDrawBar({
   }
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sl-border bg-sl-surface px-3 py-2">
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sl-border bg-sl-surface px-2.5 py-2">
       <div className="flex flex-wrap items-center gap-1.5">
         {/* Freihand-/Wegpunkt-Zeichnen starten oder abschließen */}
         {drawingMode ? (
@@ -121,7 +165,7 @@ export function CanvasDrawBar({
             <button
               type="button"
               onClick={onFinishDrawing}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-sl-accent px-3 py-1.5 text-xs font-semibold text-sl-accent-contrast hover:bg-sl-accent-hover transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-sl-accent px-2.5 py-1.5 text-xs font-semibold text-sl-accent-contrast hover:bg-sl-accent-hover transition-colors whitespace-nowrap"
             >
               <Check className="h-3.5 w-3.5" />
               {t('finishDrawing')} ({draftWaypointCount})
@@ -145,7 +189,7 @@ export function CanvasDrawBar({
                 ? 'Freie Wegpunkte direkt auf das Spielfeld zeichnen'
                 : 'Zuerst einen eigenen Spieler auf dem Feld auswählen'
             }
-            className="inline-flex items-center gap-1.5 rounded-lg bg-sl-accent px-3 py-1.5 text-xs font-semibold text-sl-accent-contrast hover:bg-sl-accent-hover transition-colors disabled:opacity-40 whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-sl-accent px-2.5 py-1.5 text-xs font-semibold text-sl-accent-contrast hover:bg-sl-accent-hover transition-colors disabled:opacity-40 whitespace-nowrap"
           >
             <Pencil className="h-3.5 w-3.5" />
             Zeichnen
@@ -154,7 +198,7 @@ export function CanvasDrawBar({
 
         <div className="mx-0.5 h-5 w-px bg-sl-border hidden sm:block" aria-hidden="true" />
 
-        {/* Kontext-getrennte Zeichenmodi (Offense: Route/Block/Motion · Defense: Blitz/Zone/Man) */}
+        {/* Kontext-getrennte Zeichenmodi */}
         <div
           role="group"
           aria-label="Zeichenmodus"
@@ -169,7 +213,7 @@ export function CanvasDrawBar({
                 aria-pressed={active}
                 disabled={!canDrawForSelected}
                 onClick={() => onSelectDrawMode(opt.kind)}
-                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap disabled:opacity-40 ${
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors whitespace-nowrap disabled:opacity-40 ${
                   active
                     ? 'bg-sl-elevated text-sl-heading'
                     : 'text-sl-muted hover:text-sl-primary'
@@ -219,26 +263,64 @@ export function CanvasDrawBar({
         </div>
       </div>
 
-      {/* Rechter kompakter Kontexthinweis / Spielerkoordinaten */}
-      <div className="flex items-center gap-2 text-xs text-sl-muted min-w-0">
-        <span className="truncate hidden xl:inline">
-          {drawingMode
-            ? drawingRouteKind === 'zone'
-              ? 'Zielpunkt für Zone klicken, dann Fertig.'
-              : drawingRouteKind === 'man'
-                ? 'Gegner-Spieler oder Zielpunkt klicken.'
-                : 'Wegpunkte auf dem Feld klicken, dann Fertig.'
-            : isOffense
-              ? 'Spieler ziehen · Fläche ziehen verschiebt LOS'
-              : 'Spieler & Zonen ziehen · Fläche ziehen verschiebt LOS'}
-        </span>
-        {selectedPlayer && (
-          <span className="font-mono tabular-nums text-[11px] text-sl-primary shrink-0">
-            {selectedPlayer.label} ({selectedPlayer.x >= 0 ? `+${selectedPlayer.x}` : selectedPlayer.x} yd,{' '}
-            {Math.abs(selectedPlayer.y)} yd)
+      {/* Rechts: direkt editierbare signierte Spieler-Koordinaten (X / Y in Yards) */}
+      {selectedPlayer && (
+        <div className="flex items-center gap-1.5 shrink-0">
+          <span className="font-mono text-[11px] font-semibold text-sl-heading">
+            {selectedPlayer.label}
           </span>
-        )}
-      </div>
+
+          <label className="inline-flex items-center gap-1 text-[11px] text-sl-muted">
+            <span>X</span>
+            <input
+              type="number"
+              aria-label="Spieler X-Koordinate in Yards"
+              step={0.5}
+              min={-maxHalfWidthYards}
+              max={maxHalfWidthYards}
+              value={xDraft}
+              onChange={(e) => {
+                setXDraft(e.target.value);
+                commitCoord('x', e.target.value);
+              }}
+              onBlur={() => setXDraft(String(selectedPlayer.x))}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  commitCoord('x', xDraft);
+                  (e.target as HTMLInputElement).blur();
+                }
+              }}
+              className="w-16 rounded-md border border-sl-border bg-sl-canvas px-1.5 py-0.5 text-right font-mono text-[11px] tabular-nums text-sl-primary focus:border-sl-accent focus:outline-none"
+            />
+          </label>
+
+          <label className="inline-flex items-center gap-1 text-[11px] text-sl-muted">
+            <span>Y</span>
+            <input
+              type="number"
+              aria-label="Spieler Y-Koordinate in Yards (signiert)"
+              step={0.5}
+              min={-MAX_ABS_Y_YARDS}
+              max={MAX_ABS_Y_YARDS}
+              value={yDraft}
+              onChange={(e) => {
+                setYDraft(e.target.value);
+                commitCoord('y', e.target.value);
+              }}
+              onBlur={() => setYDraft(String(selectedPlayer.y))}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  commitCoord('y', yDraft);
+                  (e.target as HTMLInputElement).blur();
+                }
+              }}
+              className="w-16 rounded-md border border-sl-border bg-sl-canvas px-1.5 py-0.5 text-right font-mono text-[11px] tabular-nums text-sl-primary focus:border-sl-accent focus:outline-none"
+            />
+          </label>
+
+          <span className="font-mono text-[10px] text-sl-muted">yd</span>
+        </div>
+      )}
     </div>
   );
 }

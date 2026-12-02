@@ -58,11 +58,17 @@ const ROUTE_DISPLAY_LABELS: Record<string, string> = {
 };
 
 const QUICK_DEPTH_PRESETS: Array<{ label: string; yards: number }> = [
-  { label: '3 Steps', yards: 3 },
-  { label: '5 Yds', yards: 5 },
-  { label: '10 Yds', yards: 10 },
-  { label: '15 Yds', yards: 15 },
+  { label: '3 St.', yards: 3 },
+  { label: '5 yd', yards: 5 },
+  { label: '10 yd', yards: 10 },
+  { label: '15 yd', yards: 15 },
 ];
+
+const COMPACT_BLOCK_LABELS: Record<string, string> = {
+  Block: 'Drive',
+  'Reach Block': 'Reach',
+  Pull: 'Pull',
+};
 
 /**
  * Kompaktes 24x24 Mini-SVG-Symbol für Standard-Passrouten, Blocks, Motion & Defense-Aktionen.
@@ -270,18 +276,18 @@ export function RouteToolPanel({
   const isPrimaryPlayer = selectedPlayer.side === primarySide;
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3">
       {/* Ausgewählter Spieler + kompaktes Positions-Label */}
-      <div className="flex items-center justify-between gap-2 pb-3 border-b border-sl-border">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-sl-accent/15 text-sl-heading">
-            <User className="h-4 w-4" />
+      <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-sl-border">
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-sl-accent/15 text-sl-heading">
+            <User className="h-3.5 w-3.5" />
           </div>
           <div className="min-w-0">
-            <p className="text-[11px] text-sl-muted leading-none">
+            <p className="text-[10px] text-sl-muted leading-none">
               {isPrimaryPlayer ? t('selectedPlayerLabel') : t('dummyPanelTitle')}
             </p>
-            <p className="text-sm font-semibold text-sl-heading truncate mt-0.5">
+            <p className="text-xs font-semibold text-sl-heading truncate mt-0.5">
               {selectedPlayer.assignmentKey} ({selectedPlayer.label})
             </p>
           </div>
@@ -291,7 +297,7 @@ export function RouteToolPanel({
           aria-label="Spieler-Label"
           value={selectedPlayer.label}
           onChange={(e) => onRenamePlayerLabel(selectedPlayer.id, e.target.value)}
-          className="w-14 shrink-0 rounded-lg border border-sl-border bg-sl-canvas px-2 py-1 text-center font-mono text-xs font-semibold text-sl-heading focus:border-sl-accent focus:outline-none"
+          className="w-12 shrink-0 rounded-md border border-sl-border bg-sl-canvas px-1.5 py-1 text-center font-mono text-[11px] font-semibold text-sl-heading focus:border-sl-accent focus:outline-none"
         />
       </div>
 
@@ -372,7 +378,7 @@ export function RouteToolPanel({
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-4 gap-1.5">
+                    <div className="grid grid-cols-4 gap-1">
                       {QUICK_DEPTH_PRESETS.map((preset) => {
                         const isActive =
                           activePassName !== null && Math.abs(currentDepth - preset.yards) < 0.05;
@@ -382,7 +388,7 @@ export function RouteToolPanel({
                             type="button"
                             disabled={!activePassName}
                             onClick={() => onChangeRouteDepth(preset.yards)}
-                            className={`rounded-lg border py-1.5 text-xs font-medium tabular-nums transition-colors whitespace-nowrap disabled:cursor-not-allowed ${
+                            className={`rounded-md border py-1 text-[11px] font-medium tabular-nums transition-colors whitespace-nowrap disabled:cursor-not-allowed ${
                               isActive
                                 ? 'border-sl-accent bg-sl-elevated text-sl-heading'
                                 : 'border-sl-border bg-sl-canvas text-sl-primary hover:bg-sl-elevated'
@@ -409,10 +415,10 @@ export function RouteToolPanel({
                 );
               })()}
 
-              {/* 2. Route-Wahl als 2-Spalten-Kacheln mit Mini-SVG-Symbolen (wie im Mockup) */}
+              {/* 2. Route-Wahl als kompakte 2-Spalten-Kacheln mit Mini-SVG-Symbolen */}
               <div className="space-y-2">
                 <p className="text-xs font-medium text-sl-heading">{t('routeChoiceTitle')}</p>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-2 gap-1.5">
                   {ROUTE_NAMES.map((rName) => {
                     const active = selectedPlayer.route?.name === rName;
                     return (
@@ -420,7 +426,7 @@ export function RouteToolPanel({
                         key={rName}
                         type="button"
                         onClick={() => onApplyRouteTemplate(rName)}
-                        className={`flex flex-col items-center justify-center gap-1 rounded-xl border px-2.5 py-2.5 text-xs font-medium transition-colors ${
+                        className={`flex flex-col items-center justify-center gap-1 rounded-lg border px-2 py-2 text-[11px] font-medium transition-colors ${
                           active
                             ? 'border-sl-accent bg-sl-accent text-sl-accent-contrast shadow-sm'
                             : 'border-sl-border bg-sl-canvas text-sl-primary hover:border-sl-border-strong hover:bg-sl-elevated'
@@ -437,7 +443,7 @@ export function RouteToolPanel({
               </div>
 
               {/* 3. Pre-Snap Motion */}
-              <div className="space-y-2 border-t border-sl-border pt-3.5">
+              <div className="space-y-2 border-t border-sl-border pt-3">
                 <div className="flex items-center justify-between gap-2">
                   <p className="text-xs font-medium text-sl-heading">{t('preSnapMotionTitle')}</p>
                   {selectedPlayer.preSnapMotion && (
@@ -450,7 +456,7 @@ export function RouteToolPanel({
                     </button>
                   )}
                 </div>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-2 gap-1.5">
                   {OFFENSE_MOTION_ACTION_KEYS.map((mKey) => {
                     const tpl = FOOTBALL_ACTIONS[mKey];
                     const active = selectedPlayer.preSnapMotion?.name === mKey;
@@ -459,7 +465,7 @@ export function RouteToolPanel({
                         key={mKey}
                         type="button"
                         onClick={() => onApplyRouteTemplate(mKey)}
-                        className={`flex flex-col items-center justify-center gap-1 rounded-xl border px-2.5 py-2 text-xs font-medium transition-colors ${
+                        className={`flex flex-col items-center justify-center gap-1 rounded-lg border px-2 py-2 text-[11px] font-medium transition-colors ${
                           active
                             ? 'border-sl-accent bg-sl-accent text-sl-accent-contrast'
                             : 'border-sl-border bg-sl-canvas text-sl-primary hover:border-sl-border-strong hover:bg-sl-elevated'
@@ -474,16 +480,16 @@ export function RouteToolPanel({
               </div>
 
               {/* 4. Offense-Blocks inkl. Links/Rechts-Richtung */}
-              <div className="space-y-2 border-t border-sl-border pt-3.5">
-                <div className="flex items-center justify-between gap-2">
+              <div className="space-y-2 border-t border-sl-border pt-3">
+                <div className="flex items-center justify-between gap-1.5">
                   <p className="text-xs font-medium text-sl-heading">Blocks</p>
-                  <div className="inline-flex rounded-lg border border-sl-border bg-sl-canvas p-0.5">
+                  <div className="inline-flex rounded-md border border-sl-border bg-sl-canvas p-0.5">
                     {(['auto', 'left', 'right'] as const).map((dir) => (
                       <button
                         key={dir}
                         type="button"
                         onClick={() => onChangeBlockDirection(dir)}
-                        className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
                           blockDirection === dir
                             ? 'bg-sl-elevated text-sl-heading'
                             : 'text-sl-muted hover:text-sl-primary'
@@ -498,7 +504,7 @@ export function RouteToolPanel({
                     ))}
                   </div>
                 </div>
-                <div className="grid grid-cols-3 gap-1.5">
+                <div className="grid grid-cols-3 gap-1">
                   {OFFENSE_BLOCK_ACTION_KEYS.map((aName) => {
                     const tpl = FOOTBALL_ACTIONS[aName];
                     const active = selectedPlayer.route?.name === aName;
@@ -507,14 +513,16 @@ export function RouteToolPanel({
                         key={aName}
                         type="button"
                         onClick={() => onApplyRouteTemplate(aName)}
-                        className={`flex flex-col items-center justify-center gap-1 rounded-xl border px-2 py-2 text-xs font-medium transition-colors ${
+                        className={`flex flex-col items-center justify-center gap-1 rounded-lg border px-1.5 py-2 text-[11px] font-medium transition-colors ${
                           active
                             ? 'border-sl-accent bg-sl-accent text-sl-accent-contrast'
                             : 'border-sl-border bg-sl-canvas text-sl-primary hover:border-sl-border-strong hover:bg-sl-elevated'
                         }`}
                       >
                         <RouteTileGlyph name={aName} />
-                        <span className="whitespace-nowrap">{tpl.labelDe}</span>
+                        <span className="whitespace-nowrap">
+                          {COMPACT_BLOCK_LABELS[aName] ?? tpl.labelDe}
+                        </span>
                       </button>
                     );
                   })}

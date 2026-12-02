@@ -1,3 +1,5 @@
+import { compile } from '@tailwindcss/node';
+import { Scanner } from '@tailwindcss/oxide';
 import { build } from 'esbuild';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -14,6 +16,32 @@ const CORE_IMPORTMAP_EXTERNALS = [
   'lucide-react',
   '@sidelineos/plugin-sdk',
 ];
+
+/**
+ * Kompiliert alle in `src/` verwendeten Tailwind-Klassen isoliert auf `.playbook-plugin-root`,
+ * sodass Layout- und Arbitrary-Klassen auch innerhalb von SidelineOS-Core zuverlässig greifen,
+ * ohne Core-Themes oder globale Styles zu überschreiben.
+ */
+async function buildClientCss() {
+  const cssSource = await fs.readFile(path.join(ROOT_DIR, 'src/plugin.css'), 'utf8');
+  const scanner = new Scanner({
+    sources: [{ base: path.join(ROOT_DIR, 'src'), pattern: '**/*.{ts,tsx}', negated: false }],
+  });
+  const candidates = scanner.scan();
+  const compiler = await compile(cssSource, {
+    base: ROOT_DIR,
+    onDependency() {},
+  });
+  let output = compiler.build(candidates);
+  output = output
+    .replaceAll(':root, :host {', '.playbook-plugin-root {')
+    .replaceAll(
+      '*, ::before, ::after, ::backdrop {',
+      '.playbook-plugin-root *, .playbook-plugin-root ::before, .playbook-plugin-root ::after, .playbook-plugin-root ::backdrop {'
+    );
+  await fs.writeFile(path.join(DIST_DIR, 'client.css'), output, 'utf8');
+  return Buffer.byteLength(output, 'utf8');
+}
 
 async function runBuild() {
   await fs.mkdir(DIST_DIR, { recursive: true });
@@ -48,15 +76,15 @@ async function runBuild() {
     },
   });
 
-  // 3. Optionales Plugin-Stylesheet (dist/client.css) für Druckansicht
-  await fs.copyFile(path.join(ROOT_DIR, 'src/plugin.css'), path.join(DIST_DIR, 'client.css'));
+  // 3. Isoliertes Plugin-Stylesheet (dist/client.css) inkl. Tailwind-Utilities & Druckansicht
+  const cssBytes = await buildClientCss();
 
   const [clientStat, serverStat] = await Promise.all([
     fs.stat(path.join(DIST_DIR, 'client.js')),
     fs.stat(path.join(DIST_DIR, 'server.js')),
   ]);
   console.log(
-    `Plugin-Build abgeschlossen: dist/client.js (${clientStat.size} Bytes), dist/server.js (${serverStat.size} Bytes)`
+    `Plugin-Build abgeschlossen: dist/client.js (${clientStat.size} Bytes), dist/client.css (${cssBytes} Bytes), dist/server.js (${serverStat.size} Bytes)`
   );
 }
 
