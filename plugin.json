@@ -16,6 +16,8 @@
   "navigation": {
     "surface": "app",
     "scopes": ["team"],
+    "layout": "wide",
+    "defaultSidebarCollapsed": true,
     "sidebarGroups": [
       {
         "id": "playbook",

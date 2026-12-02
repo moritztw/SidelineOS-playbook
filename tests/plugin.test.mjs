@@ -68,6 +68,8 @@ test('plugin.json erfüllt alle Validierungsregeln von SidelineOS-Core v0.2.0 (S
   for (const scope of manifest.navigation.scopes) {
     assert.ok(GUELTIGE_SCOPES.has(scope), `Unbekannter Scope: ${scope}`);
   }
+  assert.equal(manifest.navigation.layout, 'wide');
+  assert.equal(manifest.navigation.defaultSidebarCollapsed, true);
   assert.ok(
     Array.isArray(manifest.navigation.sidebarGroups) &&
       manifest.navigation.sidebarGroups.length <= 3
@@ -150,7 +152,10 @@ test('dist/server.js exportiert gültiges SDK-v2.0-BackendPlugin inkl. prüfsumm
 test('src/sdk.d.ts bildet den vollständigen SDK-v2.0-Vertrag ab', async () => {
   const sdkTypes = await fs.readFile(path.join(ROOT_DIR, 'src/sdk.d.ts'), 'utf8');
   assert.match(sdkTypes, /SIDELINE_SDK_VERSION:\s*'2\.0'/);
+  assert.match(sdkTypes, /type PluginNavigationLayout = 'standard' \| 'wide'/);
   assert.match(sdkTypes, /interface PluginNavigationManifest/);
+  assert.match(sdkTypes, /defaultSidebarCollapsed\?: boolean/);
+  assert.match(sdkTypes, /layout\?: PluginNavigationLayout/);
   assert.match(sdkTypes, /interface PluginStorageScope/);
   assert.match(sdkTypes, /effektiveTeamRolle:\s*TeamRolle \| null/);
   assert.match(sdkTypes, /isReadOnly:\s*boolean/);

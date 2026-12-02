@@ -188,11 +188,15 @@ declare module '@sidelineos/plugin-sdk' {
     requiredTeamRoles?: TeamRolle[];
   }
 
+  export type PluginNavigationLayout = 'standard' | 'wide';
+
   export interface PluginNavigationManifest {
     surface: PluginSurfaceTyp;
     scopes: PluginScopeEbene[];
     sidebarGroups?: PluginSidebarGroup[];
     settingsPanels?: PluginSettingsPanelDef[];
+    defaultSidebarCollapsed?: boolean;
+    layout?: PluginNavigationLayout;
   }
 
   export interface PluginManifest {
