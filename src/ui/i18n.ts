@@ -35,8 +35,14 @@ export type PlaybookTextKey =
   | 'none'
   | 'routeTools'
   | 'sidebarTools'
+  | 'sidebarPlayerRoute'
   | 'sidebarAssignments'
   | 'sidebarDetails'
+  | 'selectedPlayerLabel'
+  | 'routeChoiceTitle'
+  | 'undo'
+  | 'redo'
+  | 'moreActions'
   | 'drawModeRoute'
   | 'drawModeBlock'
   | 'drawModeMotion'
@@ -148,8 +154,14 @@ export const PLAYBOOK_WOERTERBUCH: Record<UnterstuetzteSprache, Record<PlaybookT
     none: 'Keine',
     routeTools: 'Zeichenwerkzeuge',
     sidebarTools: 'Werkzeuge',
-    sidebarAssignments: 'Assignments',
+    sidebarPlayerRoute: 'Spieler & Route',
+    sidebarAssignments: 'Aufgaben',
     sidebarDetails: 'Details',
+    selectedPlayerLabel: 'Ausgewählt',
+    routeChoiceTitle: 'Route-Wahl',
+    undo: 'Rückgängig',
+    redo: 'Wiederholen',
+    moreActions: 'Weitere Aktionen',
     drawModeRoute: 'Route (Pfeil)',
     drawModeBlock: 'Block (T-Balken)',
     drawModeMotion: 'Motion (Pre-Snap)',
@@ -260,8 +272,14 @@ export const PLAYBOOK_WOERTERBUCH: Record<UnterstuetzteSprache, Record<PlaybookT
     none: 'None',
     routeTools: 'Drawing Tools',
     sidebarTools: 'Tools',
+    sidebarPlayerRoute: 'Player & Route',
     sidebarAssignments: 'Assignments',
     sidebarDetails: 'Details',
+    selectedPlayerLabel: 'Selected',
+    routeChoiceTitle: 'Route Selection',
+    undo: 'Undo',
+    redo: 'Redo',
+    moreActions: 'More actions',
     drawModeRoute: 'Route (Arrow)',
     drawModeBlock: 'Block (T-Bar)',
     drawModeMotion: 'Motion (Pre-Snap)',
