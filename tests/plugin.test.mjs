@@ -106,8 +106,56 @@ test('dist/client.js ist ein gültiges SDK-v2.0-ESM-Bundle mit Core-Externals un
   const clientCss = await fs.readFile(path.join(ROOT_DIR, 'dist/client.css'), 'utf8');
   assert.match(clientCss, /\.playbook-plugin-root/);
   assert.doesNotMatch(clientCss, /:root,\s*:host\s*\{/);
+  assert.match(
+    clientCss,
+    /\.playbook-plugin-root\s+\.md\\:grid-cols-\\\[minmax\\\(0\\,1fr\\\)_240px\\\]/
+  );
   assert.match(clientCss, /grid-template-columns:\s*minmax\(0,\s*1fr\)\s*240px/);
   assert.match(clientCss, /@media print/);
+
+  // Striktes Zero-Leak-Audit: Jede einzelne Regel in dist/client.css muss auf .playbook-* gescoped sein
+  const unscopedSelectors = [];
+  let inKeyframesOrProperty = 0;
+  for (const rawLine of clientCss.split('\n')) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('/*')) continue;
+    if (inKeyframesOrProperty > 0) {
+      if (line.includes('{')) inKeyframesOrProperty++;
+      if (line.includes('}')) inKeyframesOrProperty--;
+      continue;
+    }
+    if (line.startsWith('@keyframes ') || line.startsWith('@property ')) {
+      inKeyframesOrProperty = 1;
+      continue;
+    }
+    if (
+      line.startsWith('@layer') ||
+      line.startsWith('@media') ||
+      line.startsWith('@supports') ||
+      line === '}'
+    ) {
+      continue;
+    }
+    if (line.endsWith('{')) {
+      const selectorGroup = line.slice(0, -1).trim();
+      for (const sel of selectorGroup.split(/(?<!\\),/).map((s) => s.trim())) {
+        const isScoped =
+          sel.startsWith('.playbook-plugin-root') ||
+          sel.startsWith('.playbook-screen-root') ||
+          sel.startsWith('.playbook-print-root') ||
+          sel.startsWith('.playbook-print-page') ||
+          sel === 'body:has(.playbook-print-root)';
+        if (!isScoped) {
+          unscopedSelectors.push(sel);
+        }
+      }
+    }
+  }
+  assert.deepEqual(
+    unscopedSelectors,
+    [],
+    `Unscoped Selektoren in dist/client.css gefunden (würden SidelineOS-Core überschreiben): ${unscopedSelectors.slice(0, 5).join(', ')}`
+  );
 });
 
 test('dist/server.js exportiert gültiges SDK-v2.0-BackendPlugin inkl. prüfsummengleicher SQL-Migrationen', async () => {

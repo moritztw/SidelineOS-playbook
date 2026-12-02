@@ -28,7 +28,7 @@
 }
 
 @media print {
-  body {
+  body:has(.playbook-print-root) {
     background: #ffffff !important;
     color: #000000 !important;
   }

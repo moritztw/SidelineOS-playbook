@@ -1,6 +1,7 @@
 import { compile } from '@tailwindcss/node';
 import { Scanner } from '@tailwindcss/oxide';
 import { build } from 'esbuild';
+import { Features, transform } from 'lightningcss';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
@@ -18,14 +19,41 @@ const CORE_IMPORTMAP_EXTERNALS = [
 ];
 
 /**
- * Kompiliert alle in `src/` verwendeten Tailwind-Klassen isoliert auf `.playbook-plugin-root`,
- * sodass Layout- und Arbitrary-Klassen auch innerhalb von SidelineOS-Core zuverlässig greifen,
- * ohne Core-Themes oder globale Styles zu überschreiben.
+ * Kapselt alle Regeln eines CSS-Blocks (z. B. `@layer utilities { ... }`) in einen
+ * Scope-Selektor, damit kein einziger Utility-Selektor global auf SidelineOS-Core wirkt.
+ */
+function scopeAtRuleBlock(css, marker, scopeSelector) {
+  const start = css.indexOf(marker);
+  if (start === -1) return css;
+  let depth = 0;
+  let end = -1;
+  for (let i = start + marker.length - 1; i < css.length; i++) {
+    if (css[i] === '{') depth++;
+    else if (css[i] === '}') {
+      depth--;
+      if (depth === 0) {
+        end = i;
+        break;
+      }
+    }
+  }
+  if (end === -1) return css;
+  const inner = css.slice(start + marker.length, end);
+  return `${css.slice(0, start + marker.length)}\n${scopeSelector} {\n${inner}\n}\n${css.slice(end)}`;
+}
+
+/**
+ * Kompiliert alle im Plugin verwendeten Tailwind-Klassen strikt isoliert unter
+ * `.playbook-plugin-root`, sodass weder globale noch responsive Core-Klassen
+ * (z. B. `lg:hidden` im Core-Drawer) jemals überschrieben werden können.
  */
 async function buildClientCss() {
   const cssSource = await fs.readFile(path.join(ROOT_DIR, 'src/plugin.css'), 'utf8');
   const scanner = new Scanner({
-    sources: [{ base: path.join(ROOT_DIR, 'src'), pattern: '**/*.{ts,tsx}', negated: false }],
+    sources: [
+      { base: path.join(ROOT_DIR, 'src'), pattern: '**/*.{ts,tsx}', negated: false },
+      { base: path.join(ROOT_DIR, 'src/preview'), pattern: '**/*', negated: true },
+    ],
   });
   const candidates = scanner.scan();
   const compiler = await compile(cssSource, {
@@ -39,8 +67,16 @@ async function buildClientCss() {
       '*, ::before, ::after, ::backdrop {',
       '.playbook-plugin-root *, .playbook-plugin-root ::before, .playbook-plugin-root ::after, .playbook-plugin-root ::backdrop {'
     );
-  await fs.writeFile(path.join(DIST_DIR, 'client.css'), output, 'utf8');
-  return Buffer.byteLength(output, 'utf8');
+  output = scopeAtRuleBlock(output, '@layer utilities {', '.playbook-plugin-root');
+
+  const flattened = transform({
+    filename: 'client.css',
+    code: Buffer.from(output, 'utf8'),
+    include: Features.Nesting,
+  }).code.toString('utf8');
+
+  await fs.writeFile(path.join(DIST_DIR, 'client.css'), flattened, 'utf8');
+  return Buffer.byteLength(flattened, 'utf8');
 }
 
 async function runBuild() {

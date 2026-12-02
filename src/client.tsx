@@ -293,14 +293,16 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
 
   if (!ctx.team) {
     return (
-      <section className="rounded-xl border border-sl-border bg-sl-surface p-8 text-center text-sm text-sl-muted">
-        Kein Team ausgewählt.
-      </section>
+      <div className="playbook-plugin-root">
+        <section className="rounded-xl border border-sl-border bg-sl-surface p-8 text-center text-sm text-sl-muted">
+          Kein Team ausgewählt.
+        </section>
+      </div>
     );
   }
 
   return (
-    <div className="playbook-plugin-root space-y-3">
+    <div className="playbook-plugin-root">
       <div className="playbook-screen-root space-y-3">
         {ctx.isReadOnly && (
           <div className="flex items-center justify-between rounded-lg border border-sl-border bg-sl-elevated px-3.5 py-2 text-xs text-sl-warning-text">
