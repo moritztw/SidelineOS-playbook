@@ -185,14 +185,12 @@ export function SidelinePreviewHarness() {
   );
 
   const HauptAnsicht = clientPlugin.HauptAnsicht;
-  const containerBreiteKlasse =
-    clientPlugin.manifest.navigation.layout === 'wide' ? 'w-full' : 'max-w-[1440px] mx-auto w-full';
 
   return (
     <div className="min-h-screen bg-sl-canvas text-sl-primary flex flex-col">
       {/* SidelineOS TopBar */}
       <header className="playbook-screen-root sticky top-0 z-20 border-b border-sl-border bg-sl-topbar">
-        <div className={`${containerBreiteKlasse} px-6 h-14 flex items-center justify-between gap-8`}>
+        <div className="max-w-[1440px] mx-auto px-6 h-14 flex items-center justify-between gap-8">
           <span className="font-display text-base font-bold tracking-tight text-sl-heading whitespace-nowrap shrink-0">
             Sideline<span className="text-sl-accent">OS</span>
             <span className="ml-2 font-mono text-[10px] font-normal text-sl-muted">SDK 2.0</span>
@@ -231,7 +229,7 @@ export function SidelinePreviewHarness() {
 
       {/* Kompakte Kontext-Leiste für Rollen-, Gruppen- & Archiv-Test (SDK v2.0) */}
       <div className="playbook-screen-root border-b border-sl-border bg-sl-surface/60">
-        <div className={`${containerBreiteKlasse} px-6 py-2 flex flex-wrap items-center justify-between gap-3 text-xs`}>
+        <div className="max-w-[1440px] mx-auto px-6 py-2 flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="flex items-center gap-2 text-sl-muted">
             <span className="font-medium text-sl-heading">{DEMO_TEAM.name}</span>
             <span aria-hidden="true">·</span>
@@ -282,7 +280,7 @@ export function SidelinePreviewHarness() {
       </div>
 
       {/* Hauptbereich: direktes Rendering des SDK-v2.0-Plugins */}
-      <main className={`flex-1 ${containerBreiteKlasse} min-w-0 px-3 sm:px-6 py-4`}>
+      <main className="flex-1 max-w-[1440px] w-full mx-auto px-6 py-4">
         {HauptAnsicht ? <HauptAnsicht ctx={ctx} /> : null}
       </main>
     </div>

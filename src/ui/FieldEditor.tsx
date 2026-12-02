@@ -1519,7 +1519,7 @@ export function FieldEditor({
         </div>
 
         {/* Rechte Spalte: Schmale 2-Tab-Sidebar ("Spieler & Route" | "Aufgaben") */}
-        <aside className="rounded-xl border border-sl-border bg-sl-surface md:sticky md:top-[calc(var(--sl-topbar-height,3.5rem)+3rem)] md:max-h-[calc(100vh-var(--sl-topbar-height,3.5rem)-4rem)] flex flex-col overflow-hidden">
+        <aside className="rounded-xl border border-sl-border bg-sl-surface md:sticky md:top-4 md:max-h-[calc(100vh-5.5rem)] flex flex-col overflow-hidden">
           {!readOnly ? (
             <div className="grid grid-cols-2 border-b border-sl-border bg-sl-canvas/60 p-1 gap-1 shrink-0">
               <button

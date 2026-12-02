@@ -68,8 +68,8 @@ test('plugin.json erfüllt alle Validierungsregeln von SidelineOS-Core v0.2.0 (S
   for (const scope of manifest.navigation.scopes) {
     assert.ok(GUELTIGE_SCOPES.has(scope), `Unbekannter Scope: ${scope}`);
   }
-  assert.equal(manifest.navigation.layout, 'wide');
-  assert.equal(manifest.navigation.defaultSidebarCollapsed, true);
+  assert.equal(manifest.navigation.defaultSidebarCollapsed, undefined);
+  assert.equal(manifest.navigation.layout, undefined);
   assert.ok(
     Array.isArray(manifest.navigation.sidebarGroups) &&
       manifest.navigation.sidebarGroups.length <= 3
