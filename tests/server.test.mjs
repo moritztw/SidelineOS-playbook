@@ -74,7 +74,7 @@ test('STAFF kann Playbook & Play erstellen, spiegeln, als .play.md in Storage sy
     req('POST', `/playbooks/${pbId}/plays`, {
       name: 'Mesh Right',
       side: 'offense',
-      formationName: 'Shotgun Trips Right',
+      formationName: 'Spread 2x2',
       opposingFormation: '4-3 Over',
       ballHash: 'right',
       tags: 'pass, 3rd down',
@@ -252,9 +252,6 @@ test('Special Teams Playbook: Standard-Formationen, automatische Perspektive und
     (f) => f.format === '11-man tackle' && f.side === 'special_teams'
   );
   assert.ok(stForms11.some((f) => f.name === 'Kickoff'));
-  assert.ok(stForms11.some((f) => f.name === 'Kickoff Return'));
-  assert.ok(stForms11.some((f) => f.name === 'Punt'));
-  assert.ok(stForms11.some((f) => f.name === 'Fieldgoal'));
 
   const pbRes = await backendPlugin.handleRequest(
     req('POST', '/playbooks', {
@@ -269,10 +266,10 @@ test('Special Teams Playbook: Standard-Formationen, automatische Perspektive und
 
   const playRes = await backendPlugin.handleRequest(
     req('POST', `/playbooks/${pbRes.body.playbook.id}/plays`, {
-      name: 'Kick Return Middle',
-      formationName: 'Kickoff Return',
+      name: 'Kickoff Deep Middle',
+      formationName: 'Kickoff',
       opposingFormation: 'Kickoff',
-      playType: 'kick_return',
+      playType: 'kickoff',
       ballHash: 'middle',
     }),
     staffCtx
@@ -653,6 +650,202 @@ test('Profil-Tab (/u/<username>): private, public_profile und shared_users werde
   );
   assert.equal(publicDirect.status, 200);
   assert.equal(publicDirect.body.playbook.id, pbPub.body.playbook.id);
+});
+
+test('GitHub-Sync & Public Base-Plays: RBAC, Token-Schutz, Public-Import, Push & Pull (Issue #16)', async () => {
+  const db = createInMemoryPlaybookDb();
+  const staffCtx = makeCtx(db, { effektiveTeamRolle: 'STAFF' });
+  const memberCtx = makeCtx(db, { effektiveTeamRolle: 'MEMBER' });
+  const archivedCtx = makeCtx(db, { effektiveTeamRolle: 'TEAM_ADMIN', isReadOnly: true });
+
+  // 1. RBAC: MEMBER darf Config nicht speichern (403), archiviertes Team gibt 409
+  const memberPut = await backendPlugin.handleRequest(
+    req('PUT', '/github/config', { repoInput: 'moritztw/team-plays', token: 'github_pat_secret_123456' }),
+    memberCtx
+  );
+  assert.equal(memberPut.status, 403);
+
+  const archivedPut = await backendPlugin.handleRequest(
+    req('PUT', '/github/config', { repoInput: 'moritztw/team-plays', token: 'github_pat_secret_123456' }),
+    archivedCtx
+  );
+  assert.equal(archivedPut.status, 409);
+
+  // 2. STAFF speichert Config -> Antwort enthält niemals das Klartext-PAT
+  const saveCfg = await backendPlugin.handleRequest(
+    req('PUT', '/github/config', {
+      repoInput: 'https://github.com/moritztw/team-plays',
+      branch: 'main',
+      token: 'github_pat_secret_123456',
+      autoSync: true,
+    }),
+    staffCtx
+  );
+  assert.equal(saveCfg.status, 200);
+  assert.equal(saveCfg.body.config.configured, true);
+  assert.equal(saveCfg.body.config.owner, 'moritztw');
+  assert.equal(saveCfg.body.config.repo, 'team-plays');
+  assert.equal(saveCfg.body.config.hasToken, true);
+  assert.equal(saveCfg.body.config.tokenHint, 'gith…3456');
+  assert.equal(JSON.stringify(saveCfg.body).includes('github_pat_secret_123456'), false);
+
+  // 3. Public Browse + Import (mit gemocktem globalThis.fetch)
+  const originalFetch = globalThis.fetch;
+  const sampleFormJson = JSON.stringify({
+    schema: 'sidelineos-formation/v1',
+    name: 'Trips Right Imported',
+    format: '5v5 flag',
+    side: 'offense',
+    players: [
+      ['C', 0, 1],
+      ['QB', 0, 4.5],
+      ['X', -9, 1.5],
+      ['Y', 5, 1.5],
+      ['Z', 9.5, 2],
+    ],
+  });
+  const samplePlayMd = [
+    '---',
+    'schema: sidelineos-play/v1',
+    'id: pl_base_flag_1',
+    'name: "Flag Quick Slant"',
+    'season: "2026"',
+    'format: 5v5 flag',
+    'side: offense',
+    'formation: "Trips Right Imported"',
+    'play_type: pass',
+    'ball_hash: middle',
+    'tags: [base, quick-game]',
+    '---',
+    '',
+    '# Flag Quick Slant',
+    '',
+    '## Coaching Notes',
+    'Schneller 3-Step-Read auf X.',
+    '',
+    '```play-diagram',
+    JSON.stringify({
+      format: '5v5 flag',
+      primarySide: 'offense',
+      ballHash: 'middle',
+      players: [
+        { id: 'o1', side: 'offense', label: 'C', assignmentKey: 'C', x: 0, y: 1 },
+        { id: 'o2', side: 'offense', label: 'QB', assignmentKey: 'QB', x: 0, y: 4.5 },
+        { id: 'o3', side: 'offense', label: 'X', assignmentKey: 'X', x: -9, y: 1.5 },
+        { id: 'o4', side: 'offense', label: 'Y', assignmentKey: 'Y', x: 5, y: 1.5 },
+        { id: 'o5', side: 'offense', label: 'Z', assignmentKey: 'Z', x: 9.5, y: 2 },
+      ],
+    }),
+    '```',
+  ].join('\n');
+
+  globalThis.fetch = async (url, init) => {
+    const u = String(url);
+    if (u.endsWith('/catalog.json')) {
+      return new Response(
+        JSON.stringify({
+          schemaVersion: 1,
+          formations: [
+            {
+              id: 'f-trips',
+              name: 'Trips Right Imported',
+              format: '5v5 flag',
+              side: 'offense',
+              path: 'formations/5v5-flag/offense/trips-right.formation.json',
+            },
+          ],
+          plays: [
+            {
+              id: 'p-slant',
+              name: 'Flag Quick Slant',
+              format: '5v5 flag',
+              side: 'offense',
+              path: 'plays/5v5-flag/offense/flag-quick-slant.play.md',
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    if (u.endsWith('/trips-right.formation.json')) {
+      return new Response(sampleFormJson, { status: 200 });
+    }
+    if (u.endsWith('/flag-quick-slant.play.md')) {
+      return new Response(samplePlayMd, { status: 200 });
+    }
+    // GitHub Sync API Mocks für status / push
+    if (u.endsWith('/git/ref/heads/main')) {
+      return new Response(JSON.stringify({ object: { sha: 'head-sha-1' } }), { status: 200 });
+    }
+    if (u.endsWith('/git/commits/head-sha-1')) {
+      return new Response(JSON.stringify({ tree: { sha: 'tree-sha-1' } }), { status: 200 });
+    }
+    if (u.includes('/git/trees/tree-sha-1')) {
+      return new Response(JSON.stringify({ tree: [] }), { status: 200 });
+    }
+    if (u.endsWith('/git/trees') && init?.method === 'POST') {
+      const body = JSON.parse(String(init.body));
+      return new Response(
+        JSON.stringify({
+          sha: 'tree-sha-2',
+          tree: body.tree.map((t, idx) => ({ path: t.path, sha: `blob-${idx + 1}` })),
+        }),
+        { status: 201 }
+      );
+    }
+    if (u.endsWith('/git/commits') && init?.method === 'POST') {
+      return new Response(JSON.stringify({ sha: 'commit-sha-2' }), { status: 201 });
+    }
+    if (u.endsWith('/git/refs/heads/main') && init?.method === 'PATCH') {
+      return new Response(JSON.stringify({ ref: 'refs/heads/main' }), { status: 200 });
+    }
+    return new Response('Not Found', { status: 404 });
+  };
+
+  try {
+    const browseRes = await backendPlugin.handleRequest(
+      req('GET', '/github/public/browse', undefined, { refresh: '1' }),
+      staffCtx
+    );
+    assert.equal(browseRes.status, 200);
+    assert.equal(browseRes.body.source, 'catalog');
+    assert.equal(browseRes.body.entries.length, 2);
+
+    const importRes = await backendPlugin.handleRequest(
+      req('POST', '/github/public/import', {
+        items: [
+          { kind: 'formation', path: 'formations/5v5-flag/offense/trips-right.formation.json' },
+          { kind: 'play', path: 'plays/5v5-flag/offense/flag-quick-slant.play.md' },
+        ],
+      }),
+      staffCtx
+    );
+    assert.equal(importRes.status, 200);
+    assert.equal(importRes.body.importedFormations, 1);
+    assert.equal(importRes.body.importedPlays, 1);
+
+    // 4. Sync-Status zeigt die neu importierten Dateien als toPush
+    const statusRes = await backendPlugin.handleRequest(req('GET', '/github/status'), staffCtx);
+    assert.equal(statusRes.status, 200);
+    assert.ok(statusRes.body.plan.toPush.length >= 2);
+
+    // 5. Atomarer 1-Commit-Push
+    const pushRes = await backendPlugin.handleRequest(
+      req('POST', '/github/push', { message: 'feat: initial playbook push' }),
+      staffCtx
+    );
+    assert.equal(pushRes.status, 200);
+    assert.equal(pushRes.body.commitSha, 'commit-sha-2');
+    assert.ok(pushRes.body.pushed >= 2);
+
+    // 6. Konfiguration trennen
+    const delCfg = await backendPlugin.handleRequest(req('DELETE', '/github/config'), staffCtx);
+    assert.equal(delCfg.status, 200);
+    const afterDel = await backendPlugin.handleRequest(req('GET', '/github/config'), staffCtx);
+    assert.equal(afterDel.body.config.configured, false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
 

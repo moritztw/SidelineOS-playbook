@@ -103,16 +103,48 @@ export function SidelinePreviewHarness() {
   }, [theme]);
 
   useEffect(() => {
+    const originalDescriptor = Object.getOwnPropertyDescriptor(window, 'fetch');
+    if (originalDescriptor && !originalDescriptor.configurable && !originalDescriptor.writable) {
+      return undefined;
+    }
+
     const originalFetch = window.fetch.bind(window);
-    window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const patchedFetch: typeof window.fetch = async (
+      input: RequestInfo | URL,
+      init?: RequestInit
+    ): Promise<Response> => {
       const urlStr =
         typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       const handled = storageRef.current.handleSignedFetch(urlStr, init);
       if (handled) return handled;
       return originalFetch(input, init);
     };
+
+    try {
+      Object.defineProperty(window, 'fetch', {
+        configurable: true,
+        writable: true,
+        value: patchedFetch,
+      });
+    } catch {
+      // In gesandboxten Umgebungen mit schreibgeschütztem window.fetch greift Graceful Degradation
+      return undefined;
+    }
+
     return () => {
-      window.fetch = originalFetch;
+      try {
+        if (originalDescriptor) {
+          Object.defineProperty(window, 'fetch', originalDescriptor);
+        } else {
+          Object.defineProperty(window, 'fetch', {
+            configurable: true,
+            writable: true,
+            value: originalFetch,
+          });
+        }
+      } catch {
+        // Ignorieren, falls window.fetch inzwischen fixiert wurde
+      }
     };
   }, []);
 

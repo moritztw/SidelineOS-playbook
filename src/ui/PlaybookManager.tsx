@@ -2,9 +2,9 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   Copy,
-  Download,
   FileUp,
   FolderSync,
+  GitBranch,
   Globe,
   Layers,
   Lock,
@@ -76,10 +76,9 @@ interface PlaybookManagerProps {
   }) => Promise<void>;
   onMirrorPlay: (playId: string) => Promise<void>;
   onDeletePlay: (playId: string) => Promise<void>;
-  onExportPlaybook: (playbookId: string) => Promise<void>;
   onImportPlaybook: (rawJson: string) => Promise<void>;
   onImportPlayFile: (playbookId: string, rawMarkdown: string) => Promise<void>;
-  onPrintPlaybook: (playbook: PlaybookRecord, plays: PlayRecord[]) => void;
+  onOpenExport: (playbook: PlaybookRecord, plays: PlayRecord[]) => void;
   workspaceType?: PlaybookScopeType;
   workspaceLabel?: string;
   workspaces?: WorkspaceTarget[];
@@ -96,6 +95,7 @@ interface PlaybookManagerProps {
     playbookId: string,
     payload: { visibility: PlaybookVisibility; sharedWith: string[] }
   ) => Promise<void>;
+  onOpenGitHub?: (initialTab: 'public' | 'sync') => void;
 }
 
 const UNIT_LABELS: Record<PlayUnit, string> = {
@@ -123,15 +123,15 @@ export function PlaybookManager({
   onCreatePlay,
   onMirrorPlay,
   onDeletePlay,
-  onExportPlaybook,
   onImportPlaybook,
   onImportPlayFile,
-  onPrintPlaybook,
+  onOpenExport,
   workspaceType = 'team',
   workspaceLabel,
   workspaces = [],
   onClonePlaybook,
   onUpdatePlaybookVisibility,
+  onOpenGitHub,
 }: PlaybookManagerProps) {
   const [unitFilter, setUnitFilter] = useState<'ALL' | PlayUnit>('ALL');
   const [search, setSearch] = useState('');
@@ -673,14 +673,26 @@ export function PlaybookManager({
             <h3 className="text-base font-semibold text-sl-heading">{t('noPlaybooksTitle')}</h3>
             <p className="text-sm text-sl-muted max-w-md mx-auto">{t('noPlaybooksHint')}</p>
             {!readOnly && (
-              <button
-                type="button"
-                onClick={() => setShowNewPbForm(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-sl-accent px-4 py-2 text-xs font-semibold text-sl-accent-contrast hover:bg-sl-accent-hover"
-              >
-                <Plus className="h-4 w-4" />
-                {t('newPlaybook')}
-              </button>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowNewPbForm(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-sl-accent px-4 py-2 text-xs font-semibold text-sl-accent-contrast hover:bg-sl-accent-hover"
+                >
+                  <Plus className="h-4 w-4" />
+                  {t('newPlaybook')}
+                </button>
+                {onOpenGitHub && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenGitHub('public')}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-sl-border bg-sl-canvas px-4 py-2 text-xs font-medium text-sl-primary hover:bg-sl-elevated"
+                  >
+                    <GitBranch className="h-4 w-4" />
+                    {t('githubButton')}
+                  </button>
+                )}
+              </div>
             )}
           </div>
         ) : (
@@ -749,23 +761,24 @@ export function PlaybookManager({
                   </button>
                 )}
 
-                <button
-                  type="button"
-                  onClick={() => void onExportPlaybook(activePlaybook.id)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-sl-border bg-sl-surface px-3 py-1.5 text-xs font-medium text-sl-primary hover:bg-sl-elevated transition-colors whitespace-nowrap"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  {t('exportJson')}
-                </button>
+                {onOpenGitHub && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenGitHub('public')}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-sl-border bg-sl-surface px-3 py-1.5 text-xs font-medium text-sl-primary hover:bg-sl-elevated transition-colors whitespace-nowrap"
+                  >
+                    <GitBranch className="h-3.5 w-3.5" />
+                    {t('githubButton')}
+                  </button>
+                )}
 
                 <button
                   type="button"
-                  disabled={filteredPlays.length === 0}
-                  onClick={() => onPrintPlaybook(activePlaybook, filteredPlays)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-sl-border bg-sl-surface px-3 py-1.5 text-xs font-medium text-sl-primary hover:bg-sl-elevated transition-colors disabled:opacity-40 whitespace-nowrap"
+                  onClick={() => onOpenExport(activePlaybook, filteredPlays)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-sl-border bg-sl-surface px-3 py-1.5 text-xs font-medium text-sl-primary hover:bg-sl-elevated transition-colors whitespace-nowrap"
                 >
                   <Printer className="h-3.5 w-3.5" />
-                  {t('printPlaybook')}
+                  {t('printAndExport')}
                 </button>
 
                 {!readOnly && (

@@ -189,11 +189,14 @@ test('dist/server.js exportiert gültiges SDK-v2.0-BackendPlugin inkl. prüfsumm
   const mig001 = await fs.readFile(path.join(ROOT_DIR, 'migrations/001_playbook_init.sql'), 'utf8');
   const mig002 = await fs.readFile(path.join(ROOT_DIR, 'migrations/002_playbook_v2_metadata.sql'), 'utf8');
   const mig003 = await fs.readFile(path.join(ROOT_DIR, 'migrations/003_playbook_multiscope.sql'), 'utf8');
+  const mig004 = await fs.readFile(path.join(ROOT_DIR, 'migrations/004_github_sync.sql'), 'utf8');
   assert.match(mig001, /CREATE TABLE IF NOT EXISTS mod_playbook_playbooks/);
   assert.match(mig002, /ADD COLUMN IF NOT EXISTS storage_key TEXT/);
   assert.match(mig002, /ADD COLUMN IF NOT EXISTS play_type TEXT/);
   assert.match(mig003, /ADD COLUMN IF NOT EXISTS scope_type TEXT/);
   assert.match(mig003, /ADD COLUMN IF NOT EXISTS visibility TEXT/);
+  assert.match(mig004, /CREATE TABLE IF NOT EXISTS mod_playbook_github_sync/);
+  assert.match(mig004, /CREATE TABLE IF NOT EXISTS mod_playbook_github_file_state/);
 
   assert.ok(Array.isArray(plugin.migrations), 'backendPlugin.migrations muss für Core v0.2.0 gesetzt sein');
   assert.deepEqual(
@@ -202,6 +205,7 @@ test('dist/server.js exportiert gültiges SDK-v2.0-BackendPlugin inkl. prüfsumm
       '001_playbook_init.sql',
       '002_playbook_v2_metadata.sql',
       '003_playbook_multiscope.sql',
+      '004_github_sync.sql',
     ]
   );
 
@@ -220,6 +224,11 @@ test('dist/server.js exportiert gültiges SDK-v2.0-BackendPlugin inkl. prüfsumm
     sha256(plugin.migrations[2].sql),
     sha256(mig003),
     '003_playbook_multiscope.sql muss byte-identisch (SHA-256) eingebettet sein'
+  );
+  assert.equal(
+    sha256(plugin.migrations[3].sql),
+    sha256(mig004),
+    '004_github_sync.sql muss byte-identisch (SHA-256) eingebettet sein'
   );
 });
 
@@ -243,7 +252,7 @@ test('src/sdk.d.ts bildet den vollständigen SDK-v2.0-Vertrag inkl. Multi-Scope 
   assert.match(sdkTypes, /function definiereBackendPlugin/);
 });
 
-test('Release-Packaging erzeugt valides USTAR .tar.gz mit plugin.json und allen drei SQL-Migrationen', async () => {
+test('Release-Packaging erzeugt valides USTAR .tar.gz mit plugin.json und allen vier SQL-Migrationen', async () => {
   const { erzeugeTarGzBuffer } = await import(path.join(ROOT_DIR, 'scripts/pack.mjs'));
   const manifestBuf = await fs.readFile(path.join(ROOT_DIR, 'plugin.json'));
   const clientBuf = await fs.readFile(path.join(ROOT_DIR, 'dist/client.js'));
@@ -251,6 +260,7 @@ test('Release-Packaging erzeugt valides USTAR .tar.gz mit plugin.json und allen 
   const mig001Buf = await fs.readFile(path.join(ROOT_DIR, 'migrations/001_playbook_init.sql'));
   const mig002Buf = await fs.readFile(path.join(ROOT_DIR, 'migrations/002_playbook_v2_metadata.sql'));
   const mig003Buf = await fs.readFile(path.join(ROOT_DIR, 'migrations/003_playbook_multiscope.sql'));
+  const mig004Buf = await fs.readFile(path.join(ROOT_DIR, 'migrations/004_github_sync.sql'));
 
   const gz = erzeugeTarGzBuffer({
     'plugin.json': manifestBuf,
@@ -259,6 +269,7 @@ test('Release-Packaging erzeugt valides USTAR .tar.gz mit plugin.json und allen 
     'migrations/001_playbook_init.sql': mig001Buf,
     'migrations/002_playbook_v2_metadata.sql': mig002Buf,
     'migrations/003_playbook_multiscope.sql': mig003Buf,
+    'migrations/004_github_sync.sql': mig004Buf,
   });
 
   const sha = crypto.createHash('sha256').update(gz).digest('hex');
@@ -291,6 +302,7 @@ test('Release-Packaging erzeugt valides USTAR .tar.gz mit plugin.json und allen 
     'migrations/001_playbook_init.sql',
     'migrations/002_playbook_v2_metadata.sql',
     'migrations/003_playbook_multiscope.sql',
+    'migrations/004_github_sync.sql',
   ]);
 });
 
@@ -306,4 +318,11 @@ test('README verweist auf AdrianMelendez/obsidian-football-playbook und Release-
   assert.match(workflow, /npm install --legacy-peer-deps/);
   assert.match(workflow, /build-release\/\*\.tar\.gz/);
   assert.match(workflow, /build-release\/plugin\.json/);
+
+  const handshake = await fs.readFile(
+    path.join(ROOT_DIR, 'docs/AI_HANDSHAKE_BASEPLAYS.md'),
+    'utf8'
+  );
+  assert.match(handshake, /sidelineos-playbook-baseplays/);
+  assert.match(handshake, /schemaVersion/);
 });

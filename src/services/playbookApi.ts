@@ -14,6 +14,13 @@ import type {
   PlayerTuple,
   WorkspaceTarget,
 } from '../domain/types.ts';
+import type {
+  ConflictResolutionStrategy,
+  GitHubRepoRef,
+  GitHubSyncConfigPublic,
+  PublicCatalogEntry,
+  ThreeWaySyncPlan,
+} from '../domain/githubSync.ts';
 
 export type PluginApiFetch = (subPfad: string, init?: RequestInit) => Promise<Response>;
 
@@ -422,5 +429,120 @@ export const playbookApi = {
       }
     }
     return res;
+  },
+
+  async browsePublicGitHubRepo(
+    apiFetch: PluginApiFetch,
+    params: { repo?: string; branch?: string; basePath?: string; refresh?: boolean }
+  ): Promise<{
+    repo: GitHubRepoRef;
+    source: 'catalog' | 'tree';
+    entries: PublicCatalogEntry[];
+    cached: boolean;
+  }> {
+    const q = new URLSearchParams();
+    if (params.repo) q.set('repo', params.repo);
+    if (params.branch) q.set('branch', params.branch);
+    if (params.basePath) q.set('basePath', params.basePath);
+    if (params.refresh) q.set('refresh', '1');
+    const qs = q.toString();
+    return requestJson(apiFetch, `/github/public/browse${qs ? `?${qs}` : ''}`);
+  },
+
+  async importFromPublicGitHubRepo(
+    apiFetch: PluginApiFetch,
+    data: {
+      repo?: string;
+      branch?: string;
+      basePath?: string;
+      targetPlaybookId?: string | null;
+      items: Array<{ kind: 'formation' | 'play'; path: string }>;
+    }
+  ): Promise<{
+    importedFormations: number;
+    importedPlays: number;
+    targetPlaybookId: string | null;
+    formations: FormationRecord[];
+    plays: PlayRecord[];
+    errors: string[];
+  }> {
+    return requestJson(apiFetch, '/github/public/import', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  },
+
+  async getGitHubConfig(apiFetch: PluginApiFetch): Promise<GitHubSyncConfigPublic> {
+    const res = await requestJson<{ config: GitHubSyncConfigPublic }>(apiFetch, '/github/config');
+    return res.config;
+  },
+
+  async saveGitHubConfig(
+    apiFetch: PluginApiFetch,
+    data: {
+      repoInput?: string;
+      owner?: string;
+      repo?: string;
+      branch?: string;
+      basePath?: string;
+      token?: string;
+      clearToken?: boolean;
+      autoSync?: boolean;
+    }
+  ): Promise<GitHubSyncConfigPublic> {
+    const res = await requestJson<{ config: GitHubSyncConfigPublic }>(apiFetch, '/github/config', {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+    return res.config;
+  },
+
+  async deleteGitHubConfig(apiFetch: PluginApiFetch): Promise<void> {
+    await requestJson(apiFetch, '/github/config', { method: 'DELETE' });
+  },
+
+  async getGitHubSyncStatus(apiFetch: PluginApiFetch): Promise<{
+    config: GitHubSyncConfigPublic;
+    headCommitSha: string;
+    plan: ThreeWaySyncPlan;
+  }> {
+    return requestJson(apiFetch, '/github/status');
+  },
+
+  async pushToGitHub(
+    apiFetch: PluginApiFetch,
+    data: {
+      message?: string;
+      paths?: string[];
+      resolveKeepLocalPaths?: string[];
+    }
+  ): Promise<{
+    pushed: number;
+    commitSha: string;
+    syncedAt?: string;
+    message?: string;
+  }> {
+    return requestJson(apiFetch, '/github/push', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  },
+
+  async pullFromGitHub(
+    apiFetch: PluginApiFetch,
+    data: {
+      defaultPlaybookId?: string | null;
+      resolutions?: Record<string, ConflictResolutionStrategy>;
+    }
+  ): Promise<{
+    pulledPlays: number;
+    pulledFormations: number;
+    headCommitSha: string;
+    errors: string[];
+  }> {
+    return requestJson(apiFetch, '/github/pull', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
   },
 };

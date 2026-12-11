@@ -69,10 +69,38 @@ interface StoredPlay {
   updated_at: string;
 }
 
+interface StoredGitHubSync {
+  scope_type: string;
+  scope_id: string;
+  owner: string;
+  repo: string;
+  branch: string;
+  base_path: string;
+  token_encrypted: string;
+  token_hint: string;
+  auto_sync: boolean;
+  last_sync_at: string | null;
+  last_commit_sha: string | null;
+  updated_at: string;
+}
+
+interface StoredGitHubFileState {
+  scope_type: string;
+  scope_id: string;
+  file_path: string;
+  entity_type: string;
+  entity_id: string;
+  last_synced_sha256: string;
+  remote_blob_sha: string | null;
+  updated_at: string;
+}
+
 interface DbState {
   playbooks: StoredPlaybook[];
   formations: StoredFormation[];
   plays: StoredPlay[];
+  githubSync?: StoredGitHubSync[];
+  githubFileStates?: StoredGitHubFileState[];
 }
 
 function normalizeLoadedState(parsed: DbState): DbState {
@@ -96,6 +124,8 @@ function normalizeLoadedState(parsed: DbState): DbState {
       scope_type: p.scope_type || 'team',
       scope_id: p.scope_id || p.team_id,
     })),
+    githubSync: parsed.githubSync ?? [],
+    githubFileStates: parsed.githubFileStates ?? [],
   };
 }
 
@@ -105,11 +135,11 @@ function buildSeedState(teamId: string, seedUser?: { uuid: string; username: str
   const pbDefId = 'pb_seed_defense_2026';
   const pbFlagId = 'pb_seed_flag_2026';
 
-  // Play 1: Mesh Rail Right (Shotgun Trips Right vs 4-3 Over)
+  // Play 1: Mesh Rail Right (Spread 2x2 vs 4-3 Over)
   const meshInit = buildInitialDiagram({
     format: '11-man tackle',
     primarySide: 'offense',
-    primaryPlayers: FORMATS['11-man tackle'].offense['Shotgun Trips Right'],
+    primaryPlayers: FORMATS['11-man tackle'].offense['Spread 2x2'],
     ballHash: 'middle',
     opposingFormation: '4-3 Over',
     opposingPlayers: FORMATS['11-man tackle'].defense['4-3 Over'],
@@ -146,11 +176,11 @@ function buildSeedState(teamId: string, seedUser?: { uuid: string; username: str
     return { ...a, text: map[a.position] ?? '' };
   });
 
-  // Play 2: Power Right (I-Form Pro)
+  // Play 2: Power Right (Spread 2x2)
   const powerInit = buildInitialDiagram({
     format: '11-man tackle',
     primarySide: 'offense',
-    primaryPlayers: FORMATS['11-man tackle'].offense['I-Form Pro'],
+    primaryPlayers: FORMATS['11-man tackle'].offense['Spread 2x2'],
     ballHash: 'left',
     opposingFormation: '4-3 Over',
     opposingPlayers: FORMATS['11-man tackle'].defense['4-3 Over'],
@@ -232,7 +262,7 @@ function buildSeedState(teamId: string, seedUser?: { uuid: string; username: str
   const flagInit = buildInitialDiagram({
     format: '5v5 flag',
     primarySide: 'offense',
-    primaryPlayers: FORMATS['5v5 flag'].offense['Trips Right'],
+    primaryPlayers: FORMATS['5v5 flag'].offense['Spread 2x1'],
     ballHash: 'middle',
     opposingFormation: 'Zone 1-2-2',
     opposingPlayers: FORMATS['5v5 flag'].defense['Zone 1-2-2'],
@@ -463,7 +493,7 @@ function buildSeedState(teamId: string, seedUser?: { uuid: string; username: str
     });
   }
 
-  return { playbooks, formations: [], plays };
+  return { playbooks, formations: [], plays, githubSync: [], githubFileStates: [] };
 }
 
 /**
@@ -1036,6 +1066,177 @@ export function createInMemoryPlaybookDb(options?: {
         );
         persist();
         return { rows: [], rowCount: before - state.formations.length };
+      }
+
+      // ---- mod_playbook_formations Lookup nach format/side/name ----
+      if (
+        s.startsWith(
+          'SELECT id FROM mod_playbook_formations WHERE scope_type = $1 AND scope_id = $2 AND format = $3 AND side = $4 AND LOWER(name) = LOWER($5)'
+        )
+      ) {
+        const rows = state.formations
+          .filter(
+            (f) =>
+              f.scope_type === params[0] &&
+              f.scope_id === params[1] &&
+              f.format === params[2] &&
+              f.side === params[3] &&
+              f.name.toLowerCase() === String(params[4]).toLowerCase()
+          )
+          .map((f) => ({ id: f.id }));
+        return { rows: rows as unknown as T[], rowCount: rows.length };
+      }
+
+      if (s.startsWith('UPDATE mod_playbook_formations SET players_json = $1')) {
+        let count = 0;
+        state.formations = state.formations.map((f) => {
+          if (f.id === params[4] && f.scope_type === params[5] && f.scope_id === params[6]) {
+            count += 1;
+            return {
+              ...f,
+              players_json: String(params[0]),
+              storage_key: params[1] ? String(params[1]) : f.storage_key,
+              content_sha256: params[2] ? String(params[2]) : f.content_sha256,
+              updated_at: String(params[3]),
+            };
+          }
+          return f;
+        });
+        persist();
+        return { rows: [], rowCount: count };
+      }
+
+      // ---- mod_playbook_plays Scope-Liste (für GitHub Sync Snapshot) ----
+      if (
+        s.startsWith(
+          'SELECT * FROM mod_playbook_plays WHERE scope_type = $1 AND scope_id = $2 ORDER BY updated_at DESC'
+        )
+      ) {
+        const rows = state.plays
+          .filter((p) => p.scope_type === params[0] && p.scope_id === params[1])
+          .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+        return { rows: rows as unknown as T[], rowCount: rows.length };
+      }
+
+      // ---- mod_playbook_github_sync ----
+      if (
+        s.startsWith(
+          'SELECT * FROM mod_playbook_github_sync WHERE scope_type = $1 AND scope_id = $2'
+        )
+      ) {
+        const list = state.githubSync ?? [];
+        const rows = list.filter((g) => g.scope_type === params[0] && g.scope_id === params[1]);
+        return { rows: rows as unknown as T[], rowCount: rows.length };
+      }
+      if (s.startsWith('INSERT INTO mod_playbook_github_sync')) {
+        if (!state.githubSync) state.githubSync = [];
+        const rec: StoredGitHubSync = {
+          scope_type: String(params[0]),
+          scope_id: String(params[1]),
+          owner: String(params[2]),
+          repo: String(params[3]),
+          branch: String(params[4]),
+          base_path: String(params[5]),
+          token_encrypted: String(params[6]),
+          token_hint: String(params[7]),
+          auto_sync: Boolean(params[8]),
+          last_sync_at: params[9] ? String(params[9]) : null,
+          last_commit_sha: params[10] ? String(params[10]) : null,
+          updated_at: String(params[11]),
+        };
+        const idx = state.githubSync.findIndex(
+          (g) => g.scope_type === rec.scope_type && g.scope_id === rec.scope_id
+        );
+        if (idx >= 0) {
+          state.githubSync[idx] = {
+            ...state.githubSync[idx],
+            ...rec,
+            last_sync_at: state.githubSync[idx].last_sync_at,
+            last_commit_sha: state.githubSync[idx].last_commit_sha,
+          };
+        } else {
+          state.githubSync.push(rec);
+        }
+        persist();
+        return { rows: [], rowCount: 1 };
+      }
+      if (s.startsWith('UPDATE mod_playbook_github_sync SET last_sync_at = $1')) {
+        if (!state.githubSync) state.githubSync = [];
+        let count = 0;
+        state.githubSync = state.githubSync.map((g) => {
+          if (g.scope_type === params[3] && g.scope_id === params[4]) {
+            count += 1;
+            return {
+              ...g,
+              last_sync_at: String(params[0]),
+              last_commit_sha: params[1] ? String(params[1]) : g.last_commit_sha,
+              updated_at: String(params[2]),
+            };
+          }
+          return g;
+        });
+        persist();
+        return { rows: [], rowCount: count };
+      }
+      if (
+        s.startsWith(
+          'DELETE FROM mod_playbook_github_sync WHERE scope_type = $1 AND scope_id = $2'
+        )
+      ) {
+        const list = state.githubSync ?? [];
+        const before = list.length;
+        state.githubSync = list.filter(
+          (g) => !(g.scope_type === params[0] && g.scope_id === params[1])
+        );
+        persist();
+        return { rows: [], rowCount: before - state.githubSync.length };
+      }
+
+      // ---- mod_playbook_github_file_state ----
+      if (
+        s.startsWith(
+          'SELECT * FROM mod_playbook_github_file_state WHERE scope_type = $1 AND scope_id = $2'
+        )
+      ) {
+        const list = state.githubFileStates ?? [];
+        const rows = list.filter((f) => f.scope_type === params[0] && f.scope_id === params[1]);
+        return { rows: rows as unknown as T[], rowCount: rows.length };
+      }
+      if (s.startsWith('INSERT INTO mod_playbook_github_file_state')) {
+        if (!state.githubFileStates) state.githubFileStates = [];
+        const rec: StoredGitHubFileState = {
+          scope_type: String(params[0]),
+          scope_id: String(params[1]),
+          file_path: String(params[2]),
+          entity_type: String(params[3]),
+          entity_id: String(params[4]),
+          last_synced_sha256: String(params[5]),
+          remote_blob_sha: params[6] ? String(params[6]) : null,
+          updated_at: String(params[7]),
+        };
+        const idx = state.githubFileStates.findIndex(
+          (f) =>
+            f.scope_type === rec.scope_type &&
+            f.scope_id === rec.scope_id &&
+            f.file_path === rec.file_path
+        );
+        if (idx >= 0) state.githubFileStates[idx] = rec;
+        else state.githubFileStates.push(rec);
+        persist();
+        return { rows: [], rowCount: 1 };
+      }
+      if (
+        s.startsWith(
+          'DELETE FROM mod_playbook_github_file_state WHERE scope_type = $1 AND scope_id = $2'
+        )
+      ) {
+        const list = state.githubFileStates ?? [];
+        const before = list.length;
+        state.githubFileStates = list.filter(
+          (f) => !(f.scope_type === params[0] && f.scope_id === params[1])
+        );
+        persist();
+        return { rows: [], rowCount: before - state.githubFileStates.length };
       }
 
       throw new Error(`Nicht unterstützte In-Memory-SQL-Abfrage: ${s}`);

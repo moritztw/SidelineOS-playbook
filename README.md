@@ -4,7 +4,7 @@ Interaktives American-Football-Playbook- und Taktik-Editor-Plugin für [Sideline
 
 ## Funktionsumfang
 
-- **Multi-Format-Formationsbibliothek:** Eingebaute Standard-Formationen für **11-Man Tackle**, **9-Man Tackle** und **5v5 Flag** (Offense & Defense) sowie Speichern eigener Team-Formationen.
+- **Multi-Format-Formationsbibliothek:** Schlanke eingebaute Basis-Formationen (1 pro Format & Unit für **11-Man Tackle**, **9-Man Tackle** und **5v5 Flag**) für sofortigen Offline-Start sowie unbegrenzte eigene Team-Formationen und 1-Klick-Nachladen aller 45 Standard-Formationen & Base-Plays aus [`sidelineos-playbook-baseplays`](https://github.com/moritztw/sidelineos-playbook-baseplays).
 - **Interaktiver Vektor-Feld-Editor (SVG) mit responsiver Sidebar:**
   - Kompaktes 2-Spalten-Layout mit fester Werkzeug-Sidebar (Werkzeuge, Assignments, Details) für schnelles Arbeiten ohne unnötiges Scrollen.
   - Kontextgetrennte Offense- und Defense-Werkzeugleisten mit eindeutigen Zeichenmodi (`Route`, `Block`, `Motion` vs. `Laufweg / Blitz`, `Zone`, `Man-to-Man`).
@@ -18,7 +18,14 @@ Interaktives American-Football-Playbook- und Taktik-Editor-Plugin für [Sideline
 - **Hybrid-Speicherung (`.play.md` im Team-Storage + SQL-Index):**
   - Jedes Play wird im kanonischen, menschen- und maschinenlesbaren `.play.md`-Format (YAML-Frontmatter + Markdown-Notizen/Assignments + `play-diagram`-JSON-Block) per Presigned URL im internen SidelineOS-Storage (`storage:team-rw`) unter Git-kompatiblen Pfaden abgelegt (`<saison>/<playbook>/plays/<play>.play.md`) – inklusive `storage_key`- und `content_sha256`-Tracking für künftige GitHub-Sync-Funktionen.
   - Graceful Degradation: Auch ohne konfigurierten Storage-Provider bleibt das Plugin über den SQL-Cache (`db:plugin-schema`) voll funktionsfähig.
-  - Einzel-Download und -Import von `.play.md`-Dateien sowie kompletter Playbook-JSON-Import/-Export und Druck-/PDF-Ansicht (`@media print`).
+  - **Vereintes Drucken & Exportieren (erweiterbar durch Plugins):**
+    - Einheitlicher Dialog im Playbook-Manager und Play-Editor für **Browser-Druck**, **SVG** (Einzel-SVG bzw. `.zip`), **PNG** (2× Retina, Einzel-PNG bzw. `.zip`), **JSON** (`.playbook.json` / `.play.json`), **`.play.md`** sowie Umschalter zwischen **Feld-Ansicht (Farbig)** und **Druck-Ansicht (S&W)**.
+    - **Native [`sidelineos-pdfme`](https://github.com/moritztw/sidelineos-pdfme) v0.4.0 Integration:** Erkennt freigegebene Vorlagen (`targetModules: ["playbook"]`) ebenenübergreifend (`user`/`club`/`team`) und unterstützt sowohl **Direkt-PDF (Option A)** als auch **Vorausgefüllte Nachbearbeitung per Handoff (Option C)** inkl. 1:1-Feldern (`playName`, `playbookName`, `teamName`, `season`, `formationName`, `formationTag`, `playType`, `ballHash`, `losYardLine`, `tags`, `coachingPoints`, `diagramImage`, `assignments`).
+    - **Offenes `PlaybookExportProvider`-Interface:** Zusätzliche Plugins (z. B. Social-Media-Teilen) können sich per `registerPlaybookExportProvider()` oder `window.__SIDELINEOS_PLAYBOOK_EXPORTERS__` direkt im Export-Dialog einhängen.
+  - **GitHub-Sync & Public Base-Plays (`#16`):**
+    - **Öffentliche Repos & Base-Plays importieren:** Durchsuchen und selektives Importieren einzelner `.formation.json`- und `.play.md`-Dateien aus [`moritztw/sidelineos-playbook-baseplays`](https://github.com/moritztw/sidelineos-playbook-baseplays) (per `catalog.json`) oder jedem beliebigen öffentlichen GitHub-Repository (Fallback über GitHub Tree API) direkt über **„GitHub / Base-Plays“** im Playbook-Manager bzw. **„Aus Repo laden“** in der Formationsbibliothek.
+    - **Bidirektionaler GitHub-Sync (Push & Pull):** Workspace-Konfiguration (Repository, Branch, optionaler Unterordner, AES-256-GCM-verschlüsseltes Fine-Grained PAT über `PLAYBOOK_GITHUB_SECRET`), **3-Wege-Diff & Konflikterkennung** (Lokal behalten, GitHub übernehmen oder Als Kopie anlegen) sowie **atomarer 1-Commit-Push** über die GitHub Git Data API.
+    - **AI-Handshake & Generator für `sidelineos-playbook-baseplays`:** Verbindliche Spezifikation in [`docs/AI_HANDSHAKE_BASEPLAYS.md`](./docs/AI_HANDSHAKE_BASEPLAYS.md) sowie Export-Skript (`npm run export:baseplays`), das ein push-fertiges Repository inkl. aller 45 Formationen, 6 Base-Plays, `catalog.json` und Validierungs-Workflow erzeugt.
 - **SDK v2.0 Rollen, Gruppen & Archivierung:**
   - `TEAM_ADMIN` (inkl. `CLUB_ADMIN`-Kaskade) und `STAFF` bearbeiten; `MEMBER` liest schreibgeschützt (optional gefiltert über `ctx.userGroups`).
   - Archivierte Teams (`ctx.isReadOnly`) erzwingen Schreibschutz im UI und Backend (`HTTP 409 TEAM_ARCHIVED_READ_ONLY`).
@@ -51,6 +58,9 @@ npm run build:plugin
 
 # Release-Archiv für SidelineOS-Core erzeugen (build-release/playbook.tar.gz)
 npm run pack:plugin
+
+# Push-fertiges Base-Plays-Repository (45 Formationen + Base-Plays + catalog.json) erzeugen
+npm run export:baseplays
 ```
 
 ## Installation in SidelineOS-Core v0.2.0+

@@ -9,7 +9,6 @@ import {
   Copy,
   Database,
   Eraser,
-  FileDown,
   FlipHorizontal2,
   FlipVertical2,
   Hand,
@@ -114,8 +113,7 @@ interface FieldEditorProps {
     side: PlaySide;
     players: PlayerTuple[];
   }) => Promise<void>;
-  onPrintSingle: (play: PlayRecord) => void;
-  onDownloadPlayFile: (playId: string) => Promise<void>;
+  onOpenExport: (play: PlayRecord) => void;
 }
 
 export function FieldEditor({
@@ -130,8 +128,7 @@ export function FieldEditor({
   onMirrorCopy,
   onDelete,
   onSaveFormation,
-  onPrintSingle,
-  onDownloadPlayFile,
+  onOpenExport,
 }: FieldEditorProps) {
   const [name, setName] = useState(play.name);
   const [formationName, setFormationName] = useState(play.formationName);
@@ -1059,11 +1056,11 @@ export function FieldEditor({
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={() => onPrintSingle(activePlaySnapshot)}
+            onClick={() => onOpenExport(activePlaySnapshot)}
             className="inline-flex items-center gap-1.5 rounded-lg border border-sl-border bg-sl-surface px-3 py-1.5 text-xs font-medium text-sl-primary hover:bg-sl-elevated transition-colors whitespace-nowrap shrink-0"
           >
             <Printer className="h-3.5 w-3.5" />
-            {t('printPlay')}
+            {t('printAndExport')}
           </button>
 
           {!readOnly && (
@@ -1107,102 +1104,88 @@ export function FieldEditor({
           )}
 
           {/* Kompaktes Überlauf-Menü für Sekundäraktionen */}
-          <div className="relative" ref={moreMenuRef}>
-            <button
-              type="button"
-              onClick={() => {
-                setShowMoreMenu((prev) => !prev);
-                setConfirmDelete(false);
-              }}
-              aria-label={t('moreActions')}
-              title={t('moreActions')}
-              className="inline-flex items-center justify-center rounded-lg border border-sl-border bg-sl-surface p-1.5 text-sl-muted hover:bg-sl-elevated hover:text-sl-primary transition-colors"
-            >
-              <MoreHorizontal className="h-4 w-4" />
-            </button>
+          {!readOnly && (
+            <div className="relative" ref={moreMenuRef}>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMoreMenu((prev) => !prev);
+                  setConfirmDelete(false);
+                }}
+                aria-label={t('moreActions')}
+                title={t('moreActions')}
+                className="inline-flex items-center justify-center rounded-lg border border-sl-border bg-sl-surface p-1.5 text-sl-muted hover:bg-sl-elevated hover:text-sl-primary transition-colors"
+              >
+                <MoreHorizontal className="h-4 w-4" />
+              </button>
 
-            {showMoreMenu && (
-              <div className="absolute right-0 mt-1.5 z-30 w-56 rounded-xl border border-sl-border bg-sl-surface p-1.5 shadow-lg space-y-0.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowMoreMenu(false);
-                    void onDownloadPlayFile(play.id);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-sl-primary hover:bg-sl-elevated transition-colors"
-                >
-                  <FileDown className="h-3.5 w-3.5 text-sl-muted" />
-                  Als .play.md herunterladen
-                </button>
-
-                {!readOnly && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={handleToggleFlipVertical}
-                      className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-sl-primary hover:bg-sl-elevated transition-colors"
-                    >
-                      <span className="inline-flex items-center gap-2">
-                        <FlipVertical2 className="h-3.5 w-3.5 text-sl-muted" />
-                        {t('flipVertical')}
-                      </span>
-                      {diagram.flipVertical && (
-                        <Check className="h-3.5 w-3.5 text-sl-heading" />
-                      )}
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowMoreMenu(false);
-                        void onMirrorCopy();
-                      }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-sl-primary hover:bg-sl-elevated transition-colors"
-                    >
-                      <Copy className="h-3.5 w-3.5 text-sl-muted" />
-                      {t('mirrorCopy')}
-                    </button>
-
-                    <div className="my-1 border-t border-sl-border" />
-
-                    {confirmDelete ? (
-                      <div className="p-2 space-y-2">
-                        <p className="text-xs text-sl-danger-text">{t('confirmDelete')}</p>
-                        <div className="flex items-center justify-end gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDelete(false)}
-                            className="rounded-md border border-sl-border px-2 py-1 text-xs text-sl-muted hover:text-sl-primary"
-                          >
-                            {t('cancel')}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setShowMoreMenu(false);
-                              void onDelete();
-                            }}
-                            className="rounded-md bg-sl-danger px-2.5 py-1 text-xs font-semibold text-white"
-                          >
-                            {t('deletePlay')}
-                          </button>
-                        </div>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDelete(true)}
-                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-sl-danger-text hover:bg-sl-elevated transition-colors"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        {t('deletePlay')}
-                      </button>
+              {showMoreMenu && (
+                <div className="absolute right-0 mt-1.5 z-30 w-56 rounded-xl border border-sl-border bg-sl-surface p-1.5 shadow-lg space-y-0.5">
+                  <button
+                    type="button"
+                    onClick={handleToggleFlipVertical}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-sl-primary hover:bg-sl-elevated transition-colors"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <FlipVertical2 className="h-3.5 w-3.5 text-sl-muted" />
+                      {t('flipVertical')}
+                    </span>
+                    {diagram.flipVertical && (
+                      <Check className="h-3.5 w-3.5 text-sl-heading" />
                     )}
-                  </>
-                )}
-              </div>
-            )}
-          </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowMoreMenu(false);
+                      void onMirrorCopy();
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-sl-primary hover:bg-sl-elevated transition-colors"
+                  >
+                    <Copy className="h-3.5 w-3.5 text-sl-muted" />
+                    {t('mirrorCopy')}
+                  </button>
+
+                  <div className="my-1 border-t border-sl-border" />
+
+                  {confirmDelete ? (
+                    <div className="p-2 space-y-2">
+                      <p className="text-xs text-sl-danger-text">{t('confirmDelete')}</p>
+                      <div className="flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDelete(false)}
+                          className="rounded-md border border-sl-border px-2 py-1 text-xs text-sl-muted hover:text-sl-primary"
+                        >
+                          {t('cancel')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowMoreMenu(false);
+                            void onDelete();
+                          }}
+                          className="rounded-md bg-sl-danger px-2.5 py-1 text-xs font-semibold text-white"
+                        >
+                          {t('deletePlay')}
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDelete(true)}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-sl-danger-text hover:bg-sl-elevated transition-colors"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      {t('deletePlay')}
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
 

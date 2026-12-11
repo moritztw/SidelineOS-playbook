@@ -1,6 +1,38 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  buildPlayExportRecord,
+  buildSinglePlayJsonPayload,
+  buildStoreZip,
+  listRegisteredExportProviders,
+  registerPlaybookExportProvider,
+  slugifyExportFilename,
+} from '../src/domain/export.ts';
+import {
+  buildCatalogEntriesFromTreePaths,
+  computeThreeWaySyncPlan,
+  isSafeRepoRelativePath,
+  normalizeGitHubBasePath,
+  parseBaseplaysCatalog,
+  parseFormationFileJson,
+  parseGitHubRepoInput,
+} from '../src/domain/githubSync.ts';
+import {
+  browsePublicGitHubRepo,
+  decryptGitHubToken,
+  encryptGitHubToken,
+  maskGitHubTokenHint,
+  pushFilesAtomicallyToGitHub,
+} from '../src/services/githubClient.ts';
+import {
+  buildPdfmeExportBase,
+  createPdfmeHandoff,
+  fetchPdfmeTemplates,
+  PDFME_MAX_RECORDS_PER_EXPORT,
+  renderPdfmeDirectPdf,
+  resolvePdfmeAppUrl,
+} from '../src/ui/pdfmeExport.ts';
+import {
   buildInitialDiagram,
   clampFieldSpanYards,
   computeFieldViewport,
@@ -183,7 +215,7 @@ test('Issue #3 & #6: Pre-Snap Motion + Post-Snap Route Verkettung, Gegner-Dummy-
   const { diagram } = buildInitialDiagram({
     format: '11-man tackle',
     primarySide: 'offense',
-    primaryPlayers: FORMATS['11-man tackle'].offense['Shotgun Trips Right'],
+    primaryPlayers: FORMATS['11-man tackle'].offense['Spread 2x2'],
     opposingPlayers: FORMATS['11-man tackle'].defense['4-3 Over'],
     opposingFormation: '4-3 Over',
     ballHash: 'middle',
@@ -237,7 +269,7 @@ test('swapSides, mirroredName und mirrorDiagram spiegeln konsistent links/rechts
   const { diagram, assignments } = buildInitialDiagram({
     format: '11-man tackle',
     primarySide: 'offense',
-    primaryPlayers: FORMATS['11-man tackle'].offense['Shotgun Trips Right'],
+    primaryPlayers: FORMATS['11-man tackle'].offense['Spread 2x2'],
     ballHash: 'left',
   });
   diagram.players[0].route = createDiagramRoute('Slant', diagram.players[0].x, 'offense');
@@ -268,7 +300,7 @@ test('Kanonisches .play.md Dateiformat und Git-kompatible Storage-Pfade sind ver
   const { diagram, assignments } = buildInitialDiagram({
     format: '11-man tackle',
     primarySide: 'offense',
-    primaryPlayers: FORMATS['11-man tackle'].offense['Shotgun Trips Right'],
+    primaryPlayers: FORMATS['11-man tackle'].offense['Spread 2x2'],
     opposingPlayers: FORMATS['11-man tackle'].defense['4-3 Over'],
     opposingFormation: '4-3 Over',
     ballHash: 'middle',
@@ -691,11 +723,12 @@ test('Play-Type-Presets, Filterung und Gruppierung nach Formation / Play-Type (I
 });
 
 test('Special Teams Formationen & vergrößerte Spielfeld-Tiefe funktionieren durchgängig (Issues #20 & #21)', () => {
-  const expectedSt = ['Kickoff', 'Kickoff Return', 'Punt', 'Punt Return', 'Fieldgoal', 'Fieldgoal Block'];
+  // Option 1B: Genau 1 verschlankte Basis-Formation je Format & Unit eingebaut (Rest über baseplays-Repo)
   for (const [fmtKey, def] of Object.entries(FORMATS)) {
-    for (const name of expectedSt) {
-      assert.ok(def.special_teams[name], `${fmtKey} fehlt Special-Teams-Formation "${name}"`);
-    }
+    assert.equal(Object.keys(def.offense).length, 1, `${fmtKey} offense Basis-Formation`);
+    assert.equal(Object.keys(def.defense).length, 1, `${fmtKey} defense Basis-Formation`);
+    assert.equal(Object.keys(def.special_teams).length, 1, `${fmtKey} special_teams Basis-Formation`);
+    assert.ok(def.special_teams.Kickoff, `${fmtKey} fehlt Special-Teams-Basis-Formation "Kickoff"`);
   }
 
   assert.equal(getOpposingFormationSide('special_teams'), 'special_teams');
@@ -713,9 +746,9 @@ test('Special Teams Formationen & vergrößerte Spielfeld-Tiefe funktionieren du
   const { diagram } = buildInitialDiagram({
     format: '11-man tackle',
     primarySide: 'special_teams',
-    primaryPlayers: FORMATS['11-man tackle'].special_teams['Kickoff Return'],
+    primaryPlayers: FORMATS['11-man tackle'].special_teams.Kickoff,
     opposingFormation: 'Kickoff',
-    opposingPlayers: FORMATS['11-man tackle'].special_teams['Kickoff'],
+    opposingPlayers: FORMATS['11-man tackle'].special_teams.Kickoff,
     ballHash: 'middle',
     fieldSpanYards: 65,
     losYardLine: 35,
@@ -805,6 +838,400 @@ test('Reales 120-yd Tackle- & 70-yd Flag-Footballfeld mit LOS-Yardline, beiden E
     viewOffsetY: 50,
   });
   assert.equal(backedUpVp.bottomYards, 13);
+});
+
+test('Export-Datenmapper, Store-ZIP-Builder & erweiterbare ExportProvider-Registry (Issue #18)', () => {
+  const { diagram } = buildInitialDiagram({
+    format: '11-man tackle',
+    primarySide: 'offense',
+    primaryPlayers: FORMATS['11-man tackle'].offense['Spread 2x2'],
+    ballHash: 'right',
+  });
+  const qb = diagram.players.find((p) => p.label === 'QB');
+  const wr = diagram.players.find((p) => p.label === 'X');
+  assert.ok(qb && wr);
+  wr.route = {
+    kind: 'pass',
+    name: 'Post',
+    depthYards: 12,
+    points: [
+      [0, 0],
+      [0, -12],
+      [5, -18],
+    ],
+  };
+
+  const play = {
+    id: 'play-1',
+    playbookId: 'pb-1',
+    name: 'Trips Right — Mesh',
+    side: 'offense',
+    formationName: 'Spread 2x2',
+    playType: 'pass',
+    ballHash: 'right',
+    tags: ['3rd-down', 'pass'],
+    notes: 'QB liest zuerst Corner gegen Cover 2.',
+    diagram,
+    assignments: [{ playerId: wr.id, text: '12 yd Stem, innen über Safety brechen' }],
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+  };
+  const playbook = {
+    id: 'pb-1',
+    name: 'Offense 2026',
+    format: '11-man tackle',
+    unit: 'OFFENSE',
+    season: '2026',
+    description: '',
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+  };
+
+  const rec = buildPlayExportRecord({
+    play,
+    playbook,
+    teamName: 'Nord Falcons',
+    season: '2026',
+    locale: 'de',
+    diagramImage: 'data:image/png;base64,iVBORw0KGgo=',
+  });
+
+  assert.equal(rec.playName, 'Trips Right — Mesh');
+  assert.equal(rec.playbookName, 'Offense 2026');
+  assert.equal(rec.teamName, 'Nord Falcons');
+  assert.equal(rec.coachingPoints, 'QB liest zuerst Corner gegen Cover 2.');
+  assert.equal(rec.diagramImage, 'data:image/png;base64,iVBORw0KGgo=');
+  assert.ok(Array.isArray(rec.assignments));
+  assert.equal(rec.assignments.length, 11);
+  const wrRow = rec.assignments.find((row) => row[0] === wr.assignmentKey);
+  assert.deepEqual(wrRow, [wr.assignmentKey, 'Post (12 yd)', '12 yd Stem, innen über Safety brechen']);
+
+  const singleJson = JSON.parse(
+    buildSinglePlayJsonPayload({ play, playbook, teamName: 'Nord Falcons', season: '2026' })
+  );
+  assert.equal(singleJson.kind, 'sidelineos-play');
+  assert.equal(singleJson.play.id, 'play-1');
+
+  assert.equal(slugifyExportFilename('Trips Right — Mesh (ÄÖÜ)!'), 'trips-right-mesh-aou');
+
+  // Store-ZIP-Struktur prüfen (Local Header, Central Directory, EOCD)
+  const enc = new TextEncoder();
+  const zip = buildStoreZip([
+    { name: '01-play.svg', data: enc.encode('<svg></svg>') },
+    { name: '02-play.svg', data: enc.encode('<svg id="b"></svg>') },
+  ]);
+  const dv = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+  assert.equal(dv.getUint32(0, true), 0x04034b50); // Local File Header
+  assert.equal(dv.getUint32(zip.length - 22, true), 0x06054b50); // EOCD
+  assert.equal(dv.getUint16(zip.length - 12, true), 2); // 2 Einträge
+
+  // Erweiterbare ExportProvider-Registry (lokal + globaler Plugin-Hook)
+  const unregister = registerPlaybookExportProvider({
+    id: 'social-share-test',
+    label: 'In Social Media teilen',
+    scopes: ['play'],
+    execute: async () => ({ message: 'Geteilt' }),
+  });
+  try {
+    assert.ok(listRegisteredExportProviders('play').some((p) => p.id === 'social-share-test'));
+    assert.equal(listRegisteredExportProviders('playbook').some((p) => p.id === 'social-share-test'), false);
+  } finally {
+    unregister();
+  }
+  assert.equal(listRegisteredExportProviders().some((p) => p.id === 'social-share-test'), false);
+});
+
+test('sidelineos-pdfme v0.4.0 Integration: Scope-Routing, Option A, Option C & Archiv-409-Fallback (Issue #18)', async () => {
+  assert.equal(
+    buildPdfmeExportBase({ scopeType: 'user', scopeId: 'u1' }),
+    '/api/v2/plugins/pdfme/me/export'
+  );
+  assert.equal(
+    buildPdfmeExportBase({ scopeType: 'team', scopeId: 't1', clubId: 'c1', teamId: 't1' }),
+    '/api/v2/plugins/pdfme/teams/t1/export'
+  );
+  assert.equal(
+    buildPdfmeExportBase({ scopeType: 'club', scopeId: 'c1', clubId: 'c1' }),
+    '/api/v2/plugins/pdfme/clubs/c1/export'
+  );
+
+  assert.equal(
+    resolvePdfmeAppUrl('?handoff=hof-1', '/teams/t1/playbook/editor'),
+    '/teams/t1/pdfme?handoff=hof-1'
+  );
+  assert.equal(resolvePdfmeAppUrl('?handoff=hof-2', '/other'), '/app/pdfme?handoff=hof-2');
+
+  // 404 blendet pdfme still aus
+  const hidden = await fetchPdfmeTemplates(
+    { scopeType: 'team', scopeId: 't1', teamId: 't1' },
+    'playbook',
+    async () => new Response('Not Found', { status: 404 })
+  );
+  assert.equal(hidden.available, false);
+  assert.deepEqual(hidden.templates, []);
+
+  // Option A Direkt-PDF mit 409-Archiv-Fallback auf /me
+  const calledUrls = [];
+  const pdfResult = await renderPdfmeDirectPdf(
+    { scopeType: 'team', scopeId: 't1', teamId: 't1', isArchived: true },
+    { templateId: 'tpl-1', fileName: 'offense', inputs: [{ playName: 'Mesh' }] },
+    async (url) => {
+      calledUrls.push(String(url));
+      if (String(url).includes('/teams/t1/')) {
+        return new Response('Archived', { status: 409 });
+      }
+      return new Response(
+        JSON.stringify({
+          pdfBase64: Buffer.from('%PDF-1.7 test').toString('base64'),
+          fileName: 'offense.pdf',
+          pageCount: 1,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+  );
+  assert.deepEqual(calledUrls, [
+    '/api/v2/plugins/pdfme/teams/t1/export/templates/tpl-1/render',
+    '/api/v2/plugins/pdfme/me/export/templates/tpl-1/render',
+  ]);
+  assert.equal(pdfResult.fileName, 'offense.pdf');
+  assert.equal(pdfResult.pageCount, 1);
+
+  // Limit > 50 Plays wird clientseitig abgefangen
+  await assert.rejects(
+    () =>
+      renderPdfmeDirectPdf(
+        { scopeType: 'user', scopeId: 'u1' },
+        {
+          templateId: 'tpl-1',
+          fileName: 'big',
+          inputs: Array.from({ length: PDFME_MAX_RECORDS_PER_EXPORT + 1 }, () => ({})),
+        },
+        async () => new Response('', { status: 200 })
+      ),
+    /maximal 50 Plays/
+  );
+
+  // Option C Handoff
+  const handoff = await createPdfmeHandoff(
+    { scopeType: 'user', scopeId: 'u1' },
+    { templateId: 'tpl-1', fileName: 'mesh', inputs: [{ playName: 'Mesh' }] },
+    async () =>
+      new Response(
+        JSON.stringify({
+          handoffId: 'hof-123',
+          openQuery: '?handoff=hof-123',
+          expiresAt: '2026-12-11T12:00:00Z',
+        }),
+        { status: 201, headers: { 'Content-Type': 'application/json' } }
+      )
+  );
+  assert.equal(handoff.handoffId, 'hof-123');
+  assert.equal(handoff.openQuery, '?handoff=hof-123');
+});
+
+test('GitHub-Sync Domain: Repo-Validierung, Katalog-Parser, Formations-Parser & 3-Wege-Sync-Plan (Issue #16)', () => {
+  const parsedSlug = parseGitHubRepoInput('moritztw/sidelineos-playbook-baseplays', 'main', 'sub/dir');
+  assert.deepEqual(parsedSlug, {
+    owner: 'moritztw',
+    repo: 'sidelineos-playbook-baseplays',
+    branch: 'main',
+    basePath: 'sub/dir',
+  });
+
+  const parsedUrl = parseGitHubRepoInput('https://github.com/moritztw/my-playbook.git', 'dev');
+  assert.equal(parsedUrl.owner, 'moritztw');
+  assert.equal(parsedUrl.repo, 'my-playbook');
+  assert.equal(parsedUrl.branch, 'dev');
+
+  // Nicht-GitHub-Hosts & Path Traversal werden strikt abgelehnt
+  assert.throws(() => parseGitHubRepoInput('https://evil.example.com/a/b'), /github\.com/);
+  assert.throws(() => normalizeGitHubBasePath('../secret'), /Ungültiger Basis-Pfad/);
+  assert.equal(isSafeRepoRelativePath('plays/test.play.md'), true);
+  assert.equal(isSafeRepoRelativePath('../etc/passwd'), false);
+  assert.equal(isSafeRepoRelativePath('/abs/path.md'), false);
+
+  // Formations-Datei validieren
+  const validForm = parseFormationFileJson(
+    JSON.stringify({
+      schema: 'sidelineos-formation/v1',
+      name: 'Trips Right',
+      format: '5v5 flag',
+      side: 'offense',
+      players: [
+        ['C', 0, 1],
+        ['QB', 0, 4.5],
+        ['X', -9, 1.5],
+        ['Y', 5, 1.5],
+        ['Z', 9.5, 2],
+      ],
+    })
+  );
+  assert.equal(validForm?.name, 'Trips Right');
+  assert.equal(validForm?.players.length, 5);
+  // Falsche Spieleranzahl wird abgewiesen
+  assert.equal(
+    parseFormationFileJson(
+      JSON.stringify({ name: 'Broken', format: '5v5 flag', side: 'offense', players: [['C', 0, 1]] })
+    ),
+    null
+  );
+
+  // catalog.json & Tree-Fallback
+  const catEntries = parseBaseplaysCatalog(
+    JSON.stringify({
+      schemaVersion: 1,
+      formations: [
+        {
+          id: 'f1',
+          name: 'Trips Right',
+          format: '11-man tackle',
+          side: 'offense',
+          path: 'formations/11-man-tackle/offense/trips-right.formation.json',
+          tags: ['spread'],
+        },
+        {
+          id: 'bad',
+          name: 'Traversal',
+          path: '../evil.formation.json',
+        },
+      ],
+      plays: [
+        {
+          id: 'p1',
+          name: 'Mesh Concept',
+          format: '11-man tackle',
+          side: 'offense',
+          path: 'plays/11-man-tackle/offense/mesh.play.md',
+        },
+      ],
+    })
+  );
+  assert.equal(catEntries?.length, 2);
+  assert.equal(catEntries?.[0].kind, 'formation');
+  assert.equal(catEntries?.[1].kind, 'play');
+
+  const treeEntries = buildCatalogEntriesFromTreePaths([
+    'plays/5v5-flag/offense/quick-slants.play.md',
+    'formations/9-man-tackle/defense/2-4-3.formation.json',
+    'README.md',
+  ]);
+  assert.equal(treeEntries.length, 2);
+  assert.equal(treeEntries[0].format, '5v5 flag');
+  assert.equal(treeEntries[1].side, 'defense');
+
+  // 3-Wege-Sync-Plan: Push, Pull, Conflict & Unchanged
+  const plan = computeThreeWaySyncPlan({
+    localFiles: [
+      { path: 'a/only-local.play.md', entityType: 'play', entityId: 'p1', label: 'Local', content: '', sha256: 'sha-l1' },
+      { path: 'a/changed-local.play.md', entityType: 'play', entityId: 'p2', label: 'ModL', content: '', sha256: 'sha-l2-new' },
+      { path: 'a/changed-remote.play.md', entityType: 'play', entityId: 'p3', label: 'ModR', content: '', sha256: 'sha-base3' },
+      { path: 'a/conflict.play.md', entityType: 'play', entityId: 'p4', label: 'Conf', content: '', sha256: 'sha-local4' },
+      { path: 'a/same.play.md', entityType: 'play', entityId: 'p5', label: 'Same', content: '', sha256: 'sha-same5' },
+    ],
+    remoteFiles: [
+      { path: 'a/only-remote.play.md', blobSha: 'b0', sha256: 'sha-r0' },
+      { path: 'a/changed-local.play.md', blobSha: 'b2', sha256: 'sha-base2' },
+      { path: 'a/changed-remote.play.md', blobSha: 'b3-new', sha256: 'sha-r3-new' },
+      { path: 'a/conflict.play.md', blobSha: 'b4-new', sha256: 'sha-remote4' },
+      { path: 'a/same.play.md', blobSha: 'b5', sha256: 'sha-same5' },
+    ],
+    trackedState: [
+      { filePath: 'a/changed-local.play.md', entityType: 'play', entityId: 'p2', lastSyncedSha256: 'sha-base2', remoteBlobSha: 'b2' },
+      { filePath: 'a/changed-remote.play.md', entityType: 'play', entityId: 'p3', lastSyncedSha256: 'sha-base3', remoteBlobSha: 'b3' },
+      { filePath: 'a/conflict.play.md', entityType: 'play', entityId: 'p4', lastSyncedSha256: 'sha-base4', remoteBlobSha: 'b4' },
+      { filePath: 'a/same.play.md', entityType: 'play', entityId: 'p5', lastSyncedSha256: 'sha-same5', remoteBlobSha: 'b5' },
+    ],
+  });
+
+  assert.deepEqual(plan.toPush.map((i) => i.path), ['a/changed-local.play.md', 'a/only-local.play.md']);
+  assert.deepEqual(plan.toPull.map((i) => i.path), ['a/changed-remote.play.md', 'a/only-remote.play.md']);
+  assert.deepEqual(plan.conflicts.map((i) => i.path), ['a/conflict.play.md']);
+  assert.equal(plan.unchangedCount, 1);
+});
+
+test('GitHub-Client: AES-256-GCM Token-Verschlüsselung, Public-Browse & atomarer 1-Commit-Push (Issue #16)', async () => {
+  const token = 'github_pat_11ABCDEF1234567890_secretToken';
+  const enc = encryptGitHubToken(token);
+  assert.ok(enc.startsWith('v1:'));
+  assert.notEqual(enc, token);
+  assert.equal(decryptGitHubToken(enc), token);
+  assert.equal(maskGitHubTokenHint(token), 'gith…oken');
+
+  // Public Browse über catalog.json (1 Request via raw.githubusercontent.com)
+  const catalogResult = await browsePublicGitHubRepo(
+    { owner: 'moritztw', repo: 'sidelineos-playbook-baseplays', branch: 'main' },
+    {
+      bypassCache: true,
+      fetchImpl: async (url) => {
+        assert.match(String(url), /^https:\/\/raw\.githubusercontent\.com\/moritztw\/sidelineos-playbook-baseplays\/main\/catalog\.json$/);
+        return new Response(
+          JSON.stringify({
+            schemaVersion: 1,
+            formations: [
+              { id: 'f1', name: 'Spread 2x2', format: '11-man tackle', side: 'offense', path: 'formations/11-man-tackle/offense/spread-2x2.formation.json' },
+            ],
+            plays: [],
+          }),
+          { status: 200 }
+        );
+      },
+    }
+  );
+  assert.equal(catalogResult.source, 'catalog');
+  assert.equal(catalogResult.entries.length, 1);
+
+  // Atomarer 1-Commit-Push (createTree -> createCommit -> updateRef)
+  const calls = [];
+  const pushRes = await pushFilesAtomicallyToGitHub({
+    ref: { owner: 'moritztw', repo: 'my-plays', branch: 'main', basePath: '' },
+    token: 'ghp_testtoken123456',
+    message: 'feat: sync 2 plays',
+    files: [
+      { path: '2026/offense/plays/mesh.play.md', content: '# Mesh' },
+      { path: 'formations/11-man-tackle/offense/trips.formation.json', content: '{}' },
+    ],
+    fetchImpl: async (url, init) => {
+      const u = String(url);
+      calls.push(`${init?.method ?? 'GET'} ${u}`);
+      if (u.endsWith('/git/ref/heads/main')) {
+        return new Response(JSON.stringify({ object: { sha: 'commit-head-1' } }), { status: 200 });
+      }
+      if (u.endsWith('/git/commits/commit-head-1')) {
+        return new Response(JSON.stringify({ tree: { sha: 'tree-base-1' } }), { status: 200 });
+      }
+      if (u.includes('/git/trees/tree-base-1')) {
+        return new Response(JSON.stringify({ tree: [] }), { status: 200 });
+      }
+      if (u.endsWith('/git/trees') && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body));
+        assert.equal(body.tree.length, 2);
+        return new Response(
+          JSON.stringify({
+            sha: 'tree-new-2',
+            tree: body.tree.map((t, idx) => ({ path: t.path, sha: `blob-${idx + 1}` })),
+          }),
+          { status: 201 }
+        );
+      }
+      if (u.endsWith('/git/commits') && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body));
+        assert.equal(body.message, 'feat: sync 2 plays');
+        assert.deepEqual(body.parents, ['commit-head-1']);
+        return new Response(JSON.stringify({ sha: 'commit-new-2' }), { status: 201 });
+      }
+      if (u.endsWith('/git/refs/heads/main') && init?.method === 'PATCH') {
+        const body = JSON.parse(String(init.body));
+        assert.equal(body.sha, 'commit-new-2');
+        return new Response(JSON.stringify({ ref: 'refs/heads/main' }), { status: 200 });
+      }
+      return new Response('Unexpected', { status: 500 });
+    },
+  });
+  assert.equal(pushRes.commitSha, 'commit-new-2');
+  assert.equal(pushRes.fileCount, 2);
+  assert.equal(pushRes.updatedBlobShas['2026/offense/plays/mesh.play.md'], 'blob-1');
+  assert.equal(calls.filter((c) => c.startsWith('POST ') && c.endsWith('/git/commits')).length, 1);
 });
 
 

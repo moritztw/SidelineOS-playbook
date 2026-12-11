@@ -10,6 +10,7 @@
     "build": "vite build && node scripts/build.mjs",
     "build:plugin": "node scripts/build.mjs",
     "pack:plugin": "node scripts/build.mjs && node scripts/pack.mjs",
+    "export:baseplays": "node scripts/export-baseplays-repo.mjs",
     "preview": "vite preview",
     "clean": "rm -rf dist build-release .bundle",
     "lint": "tsc --noEmit",

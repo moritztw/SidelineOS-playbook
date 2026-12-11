@@ -148,7 +148,52 @@ export type PlaybookTextKey =
   | 'profileTabTitle'
   | 'profileTabEmpty'
   | 'profileTabPublicBadge'
-  | 'profileTabSharedBadge';
+  | 'profileTabSharedBadge'
+  | 'printAndExport'
+  | 'exportStyleLabel'
+  | 'exportStyleHint'
+  | 'exportStyleField'
+  | 'exportStylePrint'
+  | 'exportBuiltinSection'
+  | 'exportBrowserPrint'
+  | 'exportBrowserPrintHint'
+  | 'exportSvg'
+  | 'exportSvgZip'
+  | 'exportSvgHint'
+  | 'exportPng'
+  | 'exportPngZip'
+  | 'exportPngHint'
+  | 'exportPlayMd'
+  | 'exportPlayMdHint'
+  | 'exportPdfmeSection'
+  | 'exportPdfmeLoading'
+  | 'exportPdfmeEmpty'
+  | 'exportPdfmeTemplateLabel'
+  | 'exportPdfmeDirect'
+  | 'exportPdfmeHandoff'
+  | 'exportPluginsSection'
+  | 'exportDone'
+  | 'githubButton'
+  | 'githubLoadFormations'
+  | 'githubModalTitle'
+  | 'githubTabPublic'
+  | 'githubTabSync'
+  | 'githubRepoLabel'
+  | 'githubBasePathLabel'
+  | 'githubLoadRepo'
+  | 'githubTargetPlaybook'
+  | 'githubImportSelected'
+  | 'githubImportDone'
+  | 'githubPublicLoadError'
+  | 'githubSyncConfigTitle'
+  | 'githubTokenLabel'
+  | 'githubDisconnect'
+  | 'githubConfigSaved'
+  | 'githubConfigRemoved'
+  | 'githubSyncStatusTitle'
+  | 'githubCheckStatus'
+  | 'githubPushNow'
+  | 'githubPullNow';
 
 export const PLAYBOOK_WOERTERBUCH: Record<UnterstuetzteSprache, Record<PlaybookTextKey, string>> = {
   de: {
@@ -300,6 +345,51 @@ export const PLAYBOOK_WOERTERBUCH: Record<UnterstuetzteSprache, Record<PlaybookT
     profileTabEmpty: 'Dieser Nutzer hat aktuell keine freigegebenen Playbooks.',
     profileTabPublicBadge: 'Öffentlich',
     profileTabSharedBadge: 'Geteilt',
+    printAndExport: 'Drucken / Exportieren',
+    exportStyleLabel: 'Diagramm-Darstellung',
+    exportStyleHint: 'Gilt für SVG, PNG und pdfme-Diagrammbilder',
+    exportStyleField: 'Feld (Farbig)',
+    exportStylePrint: 'Druck (S&W)',
+    exportBuiltinSection: 'Integrierte Formate',
+    exportBrowserPrint: 'Drucken / Browser-PDF',
+    exportBrowserPrintHint: 'Direkter Seiten-Ausdruck inkl. Assignments',
+    exportSvg: 'Als SVG exportieren',
+    exportSvgZip: 'Alle als SVG (.zip)',
+    exportSvgHint: 'Verlustfreie Vektorgrafik',
+    exportPng: 'Als PNG exportieren',
+    exportPngZip: 'Alle als PNG (.zip)',
+    exportPngHint: 'Hochauflösende Bilddatei (2×)',
+    exportPlayMd: 'Als .play.md speichern',
+    exportPlayMdHint: 'Kanonisches Markdown-Format (Git-kompatibel)',
+    exportPdfmeSection: 'PDF-Vorlagen (pdfme)',
+    exportPdfmeLoading: 'Prüfe verfügbare pdfme-Vorlagen…',
+    exportPdfmeEmpty: 'Keine pdfme-Vorlage für das Modul „playbook“ freigegeben.',
+    exportPdfmeTemplateLabel: 'Vorlage auswählen',
+    exportPdfmeDirect: 'Direkt als PDF',
+    exportPdfmeHandoff: 'In pdfme bearbeiten',
+    exportPluginsSection: 'Weitere Plugins',
+    exportDone: 'Export erfolgreich abgeschlossen.',
+    githubButton: 'GitHub / Base-Plays',
+    githubLoadFormations: 'Aus Repo laden',
+    githubModalTitle: 'GitHub-Sync & Base-Plays',
+    githubTabPublic: 'Base-Plays & Repos',
+    githubTabSync: 'GitHub-Sync (Push/Pull)',
+    githubRepoLabel: 'GitHub-Repository (owner/repo oder URL)',
+    githubBasePathLabel: 'Unterordner',
+    githubLoadRepo: 'Laden',
+    githubTargetPlaybook: 'Ziel-Playbook (für Plays)',
+    githubImportSelected: 'Auswahl importieren',
+    githubImportDone: 'Import abgeschlossen',
+    githubPublicLoadError: 'Repository konnte nicht geladen werden.',
+    githubSyncConfigTitle: 'Repository-Verbindung (Workspace)',
+    githubTokenLabel: 'Fine-Grained Personal Access Token',
+    githubDisconnect: 'Verbindung trennen',
+    githubConfigSaved: 'GitHub-Konfiguration gespeichert.',
+    githubConfigRemoved: 'GitHub-Verbindung entfernt.',
+    githubSyncStatusTitle: '3-Wege-Sync-Status',
+    githubCheckStatus: 'Status prüfen',
+    githubPushNow: 'Jetzt zu GitHub pushen (1 Commit)',
+    githubPullNow: 'Von GitHub pullen',
   },
   en: {
     tabPlaybooks: 'Playbooks',
@@ -450,6 +540,51 @@ export const PLAYBOOK_WOERTERBUCH: Record<UnterstuetzteSprache, Record<PlaybookT
     profileTabEmpty: 'This user has not shared any playbooks yet.',
     profileTabPublicBadge: 'Public',
     profileTabSharedBadge: 'Shared',
+    printAndExport: 'Print / Export',
+    exportStyleLabel: 'Diagram Appearance',
+    exportStyleHint: 'Applies to SVG, PNG, and pdfme diagram images',
+    exportStyleField: 'Field (Color)',
+    exportStylePrint: 'Print (B&W)',
+    exportBuiltinSection: 'Built-in Formats',
+    exportBrowserPrint: 'Print / Browser PDF',
+    exportBrowserPrintHint: 'Direct print layout with assignments',
+    exportSvg: 'Export as SVG',
+    exportSvgZip: 'All as SVG (.zip)',
+    exportSvgHint: 'Scalable vector graphic',
+    exportPng: 'Export as PNG',
+    exportPngZip: 'All as PNG (.zip)',
+    exportPngHint: 'High-resolution image (2×)',
+    exportPlayMd: 'Save as .play.md',
+    exportPlayMdHint: 'Canonical Markdown format (Git-friendly)',
+    exportPdfmeSection: 'PDF Templates (pdfme)',
+    exportPdfmeLoading: 'Checking available pdfme templates…',
+    exportPdfmeEmpty: 'No pdfme template published for module "playbook".',
+    exportPdfmeTemplateLabel: 'Select template',
+    exportPdfmeDirect: 'Download PDF',
+    exportPdfmeHandoff: 'Edit in pdfme',
+    exportPluginsSection: 'Connected Plugins',
+    exportDone: 'Export completed successfully.',
+    githubButton: 'GitHub / Base Plays',
+    githubLoadFormations: 'Load from Repo',
+    githubModalTitle: 'GitHub Sync & Base Plays',
+    githubTabPublic: 'Base Plays & Repos',
+    githubTabSync: 'GitHub Sync (Push/Pull)',
+    githubRepoLabel: 'GitHub Repository (owner/repo or URL)',
+    githubBasePathLabel: 'Subfolder',
+    githubLoadRepo: 'Load',
+    githubTargetPlaybook: 'Target Playbook (for plays)',
+    githubImportSelected: 'Import Selected',
+    githubImportDone: 'Import completed',
+    githubPublicLoadError: 'Repository could not be loaded.',
+    githubSyncConfigTitle: 'Repository Connection (Workspace)',
+    githubTokenLabel: 'Fine-Grained Personal Access Token',
+    githubDisconnect: 'Disconnect',
+    githubConfigSaved: 'GitHub configuration saved.',
+    githubConfigRemoved: 'GitHub connection removed.',
+    githubSyncStatusTitle: '3-Way Sync Status',
+    githubCheckStatus: 'Check Status',
+    githubPushNow: 'Push to GitHub (1 Commit)',
+    githubPullNow: 'Pull from GitHub',
   },
 };
 

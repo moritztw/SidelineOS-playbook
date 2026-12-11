@@ -10,6 +10,8 @@ import manifest from '../plugin.json' with { type: 'json' };
 import sql001PlaybookInit from '../migrations/001_playbook_init.sql';
 import sql002PlaybookV2Metadata from '../migrations/002_playbook_v2_metadata.sql';
 import sql003PlaybookMultiscope from '../migrations/003_playbook_multiscope.sql';
+import sql004GithubSync from '../migrations/004_github_sync.sql';
+import { handleGitHubRoutes } from './services/githubRoutes.ts';
 import {
   buildInitialDiagram,
   FORMATS,
@@ -647,6 +649,7 @@ const backendPlugin: SidelineBackendPlugin = {
     { name: '001_playbook_init.sql', sql: sql001PlaybookInit },
     { name: '002_playbook_v2_metadata.sql', sql: sql002PlaybookV2Metadata },
     { name: '003_playbook_multiscope.sql', sql: sql003PlaybookMultiscope },
+    { name: '004_github_sync.sql', sql: sql004GithubSync },
   ],
 
   async handleRequest(req, ctx) {
@@ -2383,6 +2386,41 @@ const backendPlugin: SidelineBackendPlugin = {
         );
         return { status: 200, body: { geloescht: true } };
       }
+    }
+
+    // ------------------------------------------------------------------
+    // GitHub-Sync & Public Base-Plays Import (Issue #16)
+    // ------------------------------------------------------------------
+    if (path.startsWith('/github/')) {
+      const ghRes = await handleGitHubRoutes(req, ctx, path, {
+        scopeType,
+        scopeId,
+        legacyTeamKey,
+        checkWriteAccess: () => pruefeSchreibzugriff(ctx, scope),
+        loadScopePlaybooks: async () => {
+          const r = await ctx.db.query<PlaybookRow>(
+            `SELECT * FROM mod_playbook_playbooks WHERE scope_type = $1 AND scope_id = $2 ORDER BY updated_at DESC`,
+            [scopeType, scopeId]
+          );
+          return r.rows.map((row) => mapPlaybook(row));
+        },
+        loadScopePlays: async () => {
+          const r = await ctx.db.query<PlayRow>(
+            `SELECT * FROM mod_playbook_plays WHERE scope_type = $1 AND scope_id = $2 ORDER BY updated_at DESC`,
+            [scopeType, scopeId]
+          );
+          return r.rows.map(mapPlay);
+        },
+        loadScopeCustomFormations: async () => {
+          const r = await ctx.db.query<FormationRow>(
+            `SELECT * FROM mod_playbook_formations WHERE scope_type = $1 AND scope_id = $2 ORDER BY updated_at DESC`,
+            [scopeType, scopeId]
+          );
+          return r.rows.map(mapCustomFormation);
+        },
+        newId: neueId,
+      });
+      if (ghRes) return ghRes;
     }
 
     return { status: 404, body: { fehler: `Unbekannter Endpunkt: ${method} ${path}` } };

@@ -17,9 +17,20 @@ import type {
   PlayerTuple,
   WorkspaceTarget,
 } from './domain/types.ts';
+import {
+  registerPlaybookExportProvider,
+  type ExportScopeMode,
+  type PlaybookExportProvider,
+} from './domain/export.ts';
 import { playbookApi } from './services/playbookApi.ts';
+import { ExportModal } from './ui/ExportModal.tsx';
 import { FieldEditor } from './ui/FieldEditor.tsx';
 import { FormationLibraryView } from './ui/FormationLibraryView.tsx';
+import {
+  GitHubSyncModal,
+  type GitHubKindFilter,
+  type GitHubModalTab,
+} from './ui/GitHubSyncModal.tsx';
 import { translatePlaybook } from './ui/i18n.ts';
 import { PlaybookManager } from './ui/PlaybookManager.tsx';
 import { PrintPlaybookView } from './ui/PrintPlaybookView.tsx';
@@ -103,6 +114,17 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
     playbook: PlaybookRecord | null;
     plays: PlayRecord[];
   }>({ playbook: null, plays: [] });
+  const [exportDialog, setExportDialog] = useState<{
+    open: boolean;
+    mode: ExportScopeMode;
+    playbook: PlaybookRecord | null;
+    plays: PlayRecord[];
+  }>({ open: false, mode: 'playbook', playbook: null, plays: [] });
+  const [githubDialog, setGithubDialog] = useState<{
+    open: boolean;
+    initialTab: GitHubModalTab;
+    initialKindFilter: GitHubKindFilter;
+  }>({ open: false, initialTab: 'public', initialKindFilter: 'all' });
 
   const prevScopeKeyRef = useRef(scopeKey);
 
@@ -472,8 +494,14 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
               onMirrorCopy={() => handleMirrorPlay(activePlay.id)}
               onDelete={() => handleDeletePlay(activePlay.id)}
               onSaveFormation={handleSaveCustomFormation}
-              onPrintSingle={(p) => triggerPrint(activePlaybook, [p])}
-              onDownloadPlayFile={handleDownloadPlayFile}
+              onOpenExport={(p) =>
+                setExportDialog({
+                  open: true,
+                  mode: 'play',
+                  playbook: activePlaybook,
+                  plays: [p],
+                })
+              }
             />
           ) : activePlayId && (loading || playsLoading) ? (
             <section className="rounded-xl border border-sl-border bg-sl-surface p-10 text-center text-sm text-sl-muted">
@@ -502,6 +530,13 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
             onCreateFormation={handleSaveCustomFormation}
             onUpdateFormation={handleUpdateCustomFormation}
             onDeleteCustomFormation={handleDeleteCustomFormation}
+            onOpenGitHubFormations={() =>
+              setGithubDialog({
+                open: true,
+                initialTab: 'public',
+                initialKindFilter: 'formation',
+              })
+            }
           />
         ) : (
           <PlaybookManager
@@ -535,13 +570,73 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
             onCreatePlay={handleCreatePlay}
             onMirrorPlay={handleMirrorPlay}
             onDeletePlay={handleDeletePlay}
-            onExportPlaybook={handleExportPlaybook}
             onImportPlaybook={handleImportPlaybook}
             onImportPlayFile={handleImportPlayFile}
-            onPrintPlaybook={(pb, list) => triggerPrint(pb, list)}
+            onOpenExport={(pb, list) =>
+              setExportDialog({
+                open: true,
+                mode: 'playbook',
+                playbook: pb,
+                plays: list,
+              })
+            }
+            onOpenGitHub={(tab) =>
+              setGithubDialog({
+                open: true,
+                initialTab: tab,
+                initialKindFilter: 'all',
+              })
+            }
           />
         )}
       </div>
+
+      {/* Einheitlicher Drucken-/Exportieren-Dialog (SVG, PNG, JSON, .play.md, pdfme, Plugins) */}
+      <ExportModal
+        open={exportDialog.open}
+        mode={exportDialog.mode}
+        playbook={exportDialog.playbook}
+        plays={exportDialog.plays}
+        teamName={ctx.team?.name ?? ctx.user.vollerName}
+        season={exportDialog.playbook?.season ?? activePlaybook?.season ?? selectedSeason}
+        locale={ctx.locale === 'en' ? 'en' : 'de'}
+        runtime={{
+          scopeType,
+          scopeId,
+          clubId: ctx.club?.id ?? null,
+          teamId: ctx.team?.id ?? null,
+          isArchived: ctx.isReadOnly,
+        }}
+        t={t}
+        onClose={() => setExportDialog((prev) => ({ ...prev, open: false }))}
+        onTriggerBrowserPrint={triggerPrint}
+        onExportPlaybookJson={handleExportPlaybook}
+        onDownloadPlayFile={handleDownloadPlayFile}
+      />
+
+      {/* GitHub-Sync & Base-Plays-Import (#16) */}
+      <GitHubSyncModal
+        open={githubDialog.open}
+        initialTab={githubDialog.initialTab}
+        initialKindFilter={githubDialog.initialKindFilter}
+        apiFetch={ctx.apiFetch}
+        playbooks={playbooks}
+        activePlaybookId={activePlaybookId}
+        readOnly={readOnly}
+        locale={ctx.locale === 'en' ? 'en' : 'de'}
+        t={t}
+        onClose={() => setGithubDialog((prev) => ({ ...prev, open: false }))}
+        onDataChanged={async (hint) => {
+          await loadPlaybooksAndFormations();
+          const targetId = hint?.targetPlaybookId ?? activePlaybookId;
+          if (hint?.targetPlaybookId) {
+            setActivePlaybookId(hint.targetPlaybookId);
+          }
+          if (targetId) {
+            await loadPlaysForPlaybook(targetId);
+          }
+        }}
+      />
 
       {/* Dedizierte Druck-/PDF-Ausgabe */}
       <PrintPlaybookView
@@ -560,4 +655,5 @@ const plugin: SidelinePlugin = {
   ProfileTab: ProfilePlaybooksTab,
 };
 
+export { registerPlaybookExportProvider, type PlaybookExportProvider };
 export default plugin;

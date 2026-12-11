@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Copy, Pencil, Plus, Trash2 } from 'lucide-react';
+import { Copy, GitBranch, Pencil, Plus, Trash2 } from 'lucide-react';
 import {
   buildInitialDiagram,
   FORMATS,
@@ -19,6 +19,7 @@ interface FormationLibraryViewProps {
   onCreateFormation: (payload: FormationDraftPayload) => Promise<void>;
   onUpdateFormation: (formationId: string, payload: FormationDraftPayload) => Promise<void>;
   onDeleteCustomFormation: (formationId: string) => Promise<void>;
+  onOpenGitHubFormations?: () => void;
 }
 
 type EditorState =
@@ -35,6 +36,7 @@ export function FormationLibraryView({
   onCreateFormation,
   onUpdateFormation,
   onDeleteCustomFormation,
+  onOpenGitHubFormations,
 }: FormationLibraryViewProps) {
   const [formatFilter, setFormatFilter] = useState<PlayFormatKey>('11-man tackle');
   const [sideFilter, setSideFilter] = useState<PlaySide>('offense');
@@ -122,6 +124,17 @@ export function FormationLibraryView({
               </button>
             ))}
           </div>
+
+          {!readOnly && onOpenGitHubFormations && (
+            <button
+              type="button"
+              onClick={onOpenGitHubFormations}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-sl-border bg-sl-surface px-3 py-1.5 text-xs font-medium text-sl-primary hover:bg-sl-elevated transition-colors whitespace-nowrap"
+            >
+              <GitBranch className="h-3.5 w-3.5" />
+              {t('githubLoadFormations')}
+            </button>
+          )}
 
           {!readOnly && (
             <button
