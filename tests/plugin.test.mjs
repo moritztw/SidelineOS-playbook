@@ -11,6 +11,7 @@ const GUELTIGE_PERMISSIONS = new Set([
   'db:plugin-schema',
   'storage:team-rw',
   'storage:club-rw',
+  'storage:user-rw',
   'notifications:send',
   'notifications:channel',
   'share:public-links',
@@ -18,6 +19,7 @@ const GUELTIGE_PERMISSIONS = new Set([
   'ui:account-panel',
   'ui:club-panel',
   'ui:system-panel',
+  'ui:profile-tab',
   'storage:provider',
   'core:org-manage',
   'core:users-manage',
@@ -42,9 +44,9 @@ const GUELTIGE_ICONS = new Set([
 ]);
 
 const GUELTIGE_SURFACES = new Set(['app', 'headless', 'system']);
-const GUELTIGE_SCOPES = new Set(['club', 'team', 'global']);
+const GUELTIGE_SCOPES = new Set(['user', 'club', 'team', 'global']);
 
-test('plugin.json erfüllt alle Validierungsregeln von SidelineOS-Core v0.2.0 (SDK v2.0)', async () => {
+test('plugin.json erfüllt alle Validierungsregeln von SidelineOS-Core (SDK v2.0 + Multi-Scope)', async () => {
   const raw = await fs.readFile(path.join(ROOT_DIR, 'plugin.json'), 'utf8');
   const manifest = JSON.parse(raw);
 
@@ -56,18 +58,28 @@ test('plugin.json erfüllt alle Validierungsregeln von SidelineOS-Core v0.2.0 (S
   assert.equal(manifest.minCoreVersion, '0.2.0');
   assert.ok(GUELTIGE_ICONS.has(manifest.icon));
   assert.equal(manifest.storagePrefix, 'playbook');
-  assert.deepEqual(manifest.permissions, ['db:plugin-schema', 'storage:team-rw']);
+  assert.deepEqual(manifest.permissions, [
+    'db:plugin-schema',
+    'storage:team-rw',
+    'storage:user-rw',
+    'ui:profile-tab',
+  ]);
   for (const perm of manifest.permissions) {
     assert.ok(GUELTIGE_PERMISSIONS.has(perm), `Unbekannte SDK-v2-Permission: ${perm}`);
   }
 
-  // 4-Ebenen-Navigation prüfen
+  // 4-Ebenen-Navigation inkl. Multi-Scope & ProfileTab prüfen
   assert.ok(manifest.navigation && typeof manifest.navigation === 'object');
   assert.ok(GUELTIGE_SURFACES.has(manifest.navigation.surface));
-  assert.ok(Array.isArray(manifest.navigation.scopes) && manifest.navigation.scopes.length > 0);
+  assert.deepEqual(manifest.navigation.scopes, ['user', 'team']);
   for (const scope of manifest.navigation.scopes) {
     assert.ok(GUELTIGE_SCOPES.has(scope), `Unbekannter Scope: ${scope}`);
   }
+  assert.deepEqual(manifest.navigation.profileTab, {
+    id: 'playbooks',
+    label: 'Playbooks',
+    routeSegment: 'playbooks',
+  });
   assert.equal(manifest.navigation.defaultSidebarCollapsed, undefined);
   assert.equal(manifest.navigation.layout, undefined);
   assert.ok(
@@ -101,6 +113,7 @@ test('dist/client.js ist ein gültiges SDK-v2.0-ESM-Bundle mit Core-Externals un
   assert.match(bundleCode, /\btext-sl-primary\b/);
   assert.match(bundleCode, /\btext-sl-muted\b/);
   assert.match(bundleCode, /\bHauptAnsicht\b/);
+  assert.match(bundleCode, /\bProfileTab\b/);
   assert.match(bundleCode, /export\s*\{[\s\S]*default[\s\S]*\}/);
 
   const clientCss = await fs.readFile(path.join(ROOT_DIR, 'dist/client.css'), 'utf8');
@@ -171,17 +184,25 @@ test('dist/server.js exportiert gültiges SDK-v2.0-BackendPlugin inkl. prüfsumm
   assert.equal(plugin.manifest.id, 'playbook');
   assert.equal(plugin.manifest.sdkVersion, '2.0');
   assert.equal(typeof plugin.handleRequest, 'function');
+  assert.equal(typeof plugin.handlePublicRequest, 'function');
 
   const mig001 = await fs.readFile(path.join(ROOT_DIR, 'migrations/001_playbook_init.sql'), 'utf8');
   const mig002 = await fs.readFile(path.join(ROOT_DIR, 'migrations/002_playbook_v2_metadata.sql'), 'utf8');
+  const mig003 = await fs.readFile(path.join(ROOT_DIR, 'migrations/003_playbook_multiscope.sql'), 'utf8');
   assert.match(mig001, /CREATE TABLE IF NOT EXISTS mod_playbook_playbooks/);
   assert.match(mig002, /ADD COLUMN IF NOT EXISTS storage_key TEXT/);
   assert.match(mig002, /ADD COLUMN IF NOT EXISTS play_type TEXT/);
+  assert.match(mig003, /ADD COLUMN IF NOT EXISTS scope_type TEXT/);
+  assert.match(mig003, /ADD COLUMN IF NOT EXISTS visibility TEXT/);
 
   assert.ok(Array.isArray(plugin.migrations), 'backendPlugin.migrations muss für Core v0.2.0 gesetzt sein');
   assert.deepEqual(
     plugin.migrations.map((m) => m.name),
-    ['001_playbook_init.sql', '002_playbook_v2_metadata.sql']
+    [
+      '001_playbook_init.sql',
+      '002_playbook_v2_metadata.sql',
+      '003_playbook_multiscope.sql',
+    ]
   );
 
   const sha256 = (value) => crypto.createHash('sha256').update(value).digest('hex');
@@ -195,32 +216,41 @@ test('dist/server.js exportiert gültiges SDK-v2.0-BackendPlugin inkl. prüfsumm
     sha256(mig002),
     '002_playbook_v2_metadata.sql muss byte-identisch (SHA-256) eingebettet sein'
   );
+  assert.equal(
+    sha256(plugin.migrations[2].sql),
+    sha256(mig003),
+    '003_playbook_multiscope.sql muss byte-identisch (SHA-256) eingebettet sein'
+  );
 });
 
-test('src/sdk.d.ts bildet den vollständigen SDK-v2.0-Vertrag ab', async () => {
+test('src/sdk.d.ts bildet den vollständigen SDK-v2.0-Vertrag inkl. Multi-Scope & ProfileTab ab', async () => {
   const sdkTypes = await fs.readFile(path.join(ROOT_DIR, 'src/sdk.d.ts'), 'utf8');
   assert.match(sdkTypes, /SIDELINE_SDK_VERSION:\s*'2\.0'/);
   assert.match(sdkTypes, /type PluginNavigationLayout = 'standard' \| 'wide'/);
   assert.match(sdkTypes, /interface PluginNavigationManifest/);
   assert.match(sdkTypes, /defaultSidebarCollapsed\?: boolean/);
   assert.match(sdkTypes, /layout\?: PluginNavigationLayout/);
+  assert.match(sdkTypes, /interface ActiveScope/);
+  assert.match(sdkTypes, /interface PluginProfileTabProps/);
   assert.match(sdkTypes, /interface PluginStorageScope/);
   assert.match(sdkTypes, /effektiveTeamRolle:\s*TeamRolle \| null/);
   assert.match(sdkTypes, /isReadOnly:\s*boolean/);
   assert.match(sdkTypes, /userGroups:\s*string\[\]/);
   assert.match(sdkTypes, /HauptAnsicht\?:\s*ComponentType<PluginAnsichtProps>/);
+  assert.match(sdkTypes, /ProfileTab\?:\s*ComponentType<PluginProfileTabProps>/);
   assert.match(sdkTypes, /SettingsPanel\?:\s*ComponentType<PluginSettingsPanelProps>/);
   assert.match(sdkTypes, /function definierePlugin/);
   assert.match(sdkTypes, /function definiereBackendPlugin/);
 });
 
-test('Release-Packaging erzeugt valides USTAR .tar.gz mit plugin.json und beiden SQL-Migrationen', async () => {
+test('Release-Packaging erzeugt valides USTAR .tar.gz mit plugin.json und allen drei SQL-Migrationen', async () => {
   const { erzeugeTarGzBuffer } = await import(path.join(ROOT_DIR, 'scripts/pack.mjs'));
   const manifestBuf = await fs.readFile(path.join(ROOT_DIR, 'plugin.json'));
   const clientBuf = await fs.readFile(path.join(ROOT_DIR, 'dist/client.js'));
   const serverBuf = await fs.readFile(path.join(ROOT_DIR, 'dist/server.js'));
   const mig001Buf = await fs.readFile(path.join(ROOT_DIR, 'migrations/001_playbook_init.sql'));
   const mig002Buf = await fs.readFile(path.join(ROOT_DIR, 'migrations/002_playbook_v2_metadata.sql'));
+  const mig003Buf = await fs.readFile(path.join(ROOT_DIR, 'migrations/003_playbook_multiscope.sql'));
 
   const gz = erzeugeTarGzBuffer({
     'plugin.json': manifestBuf,
@@ -228,6 +258,7 @@ test('Release-Packaging erzeugt valides USTAR .tar.gz mit plugin.json und beiden
     'dist/server.js': serverBuf,
     'migrations/001_playbook_init.sql': mig001Buf,
     'migrations/002_playbook_v2_metadata.sql': mig002Buf,
+    'migrations/003_playbook_multiscope.sql': mig003Buf,
   });
 
   const sha = crypto.createHash('sha256').update(gz).digest('hex');
@@ -259,6 +290,7 @@ test('Release-Packaging erzeugt valides USTAR .tar.gz mit plugin.json und beiden
     'dist/server.js',
     'migrations/001_playbook_init.sql',
     'migrations/002_playbook_v2_metadata.sql',
+    'migrations/003_playbook_multiscope.sql',
   ]);
 });
 

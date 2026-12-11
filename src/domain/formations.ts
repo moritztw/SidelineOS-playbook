@@ -39,6 +39,8 @@ export const FORMATS: Record<PlayFormatKey, FormatDefinition> = {
     labelEn: '11-Man Tackle',
     players: 11,
     width: 53.3,
+    fieldLengthYards: 100,
+    endzoneYards: 10,
     hash: 53.3 / 6,
     offense: {
       'Shotgun Trips Right': [
@@ -237,6 +239,8 @@ export const FORMATS: Record<PlayFormatKey, FormatDefinition> = {
     labelEn: '9-Man Tackle',
     players: 9,
     width: 40,
+    fieldLengthYards: 100,
+    endzoneYards: 10,
     hash: 40 / 6,
     offense: {
       Spread: [
@@ -415,6 +419,8 @@ export const FORMATS: Record<PlayFormatKey, FormatDefinition> = {
     labelEn: '5v5 Flag',
     players: 5,
     width: 30,
+    fieldLengthYards: 50,
+    endzoneYards: 10,
     offense: {
       'Spread 2x1': [
         ['C', 0, 0.6],
@@ -581,13 +587,48 @@ export function getOpposingPlayerSide(primarySide: PlaySide): PlaySide {
   return primarySide === 'defense' ? 'offense' : 'defense';
 }
 
-export function getDefaultFieldSpanForFormation(side: PlaySide, formationName?: string): number | undefined {
+export function getDefaultFieldSpanForFormation(
+  side: PlaySide,
+  formationName?: string,
+  format: PlayFormatKey = '11-man tackle'
+): number | undefined {
   if (side !== 'special_teams') return undefined;
+  const totalLen = getTotalFieldLengthYards(format);
   const lower = (formationName ?? '').toLowerCase();
   if (lower.includes('fieldgoal') || lower.includes('fg') || lower.includes('pat')) {
     return undefined;
   }
-  return 65;
+  if (lower.includes('kickoff')) {
+    return totalLen; // Gesamtfeld (120 yd Tackle / 70 yd Flag) für realistisches Kickoff-Spacing
+  }
+  return Math.min(totalLen, 65);
+}
+
+/**
+ * Liefert eine realistische Start-LOS (in Yards ab eigener Goalline) für neue Plays.
+ */
+export function getDefaultLosYardLineForFormation(
+  format: PlayFormatKey,
+  side: PlaySide,
+  formationName?: string
+): number | undefined {
+  const fmt = FORMATS[format] ?? FORMATS['11-man tackle'];
+  const len = fmt.fieldLengthYards;
+  if (side !== 'special_teams') return undefined;
+  const lower = (formationName ?? '').toLowerCase();
+  if (lower.includes('fieldgoal') || lower.includes('fg') || lower.includes('pat')) {
+    return len === 50 ? 40 : 83; // Opp 10 (Flag) / Opp 17 (Tackle)
+  }
+  if (lower.includes('kickoff')) {
+    return len === 50 ? 25 : 35; // Eigene 35 (Tackle) / Midfield 25 (Flag)
+  }
+  if (lower.includes('punt return')) {
+    return len === 50 ? 25 : 40;
+  }
+  if (lower.includes('punt')) {
+    return len === 50 ? 20 : 30;
+  }
+  return undefined;
 }
 
 /**
@@ -602,6 +643,7 @@ export function buildInitialDiagram(params: {
   opposingFormation?: string;
   opposingPlayers?: readonly PlayerTuple[];
   fieldSpanYards?: number;
+  losYardLine?: number;
 }): { diagram: PlayDiagram; assignments: PlayAssignment[] } {
   const formatDef = FORMATS[params.format];
   const shift = hashShiftYards(formatDef, params.ballHash);
@@ -643,7 +685,8 @@ export function buildInitialDiagram(params: {
       text: '',
     }));
 
-  const normalizedSpan = clampFieldSpanYards(params.fieldSpanYards);
+  const normalizedSpan = clampFieldSpanYards(params.fieldSpanYards, params.format);
+  const normalizedLos = clampLosYardLine(params.losYardLine, params.format);
 
   return {
     diagram: {
@@ -651,6 +694,7 @@ export function buildInitialDiagram(params: {
       primarySide: params.primarySide,
       ballHash: params.ballHash,
       ...(params.opposingFormation ? { opposingFormation: params.opposingFormation } : {}),
+      ...(normalizedLos !== undefined ? { losYardLine: normalizedLos } : {}),
       ...(normalizedSpan !== undefined ? { fieldSpanYards: normalizedSpan } : {}),
       players,
     },
@@ -672,17 +716,41 @@ export function extractFormationTuples(diagram: PlayDiagram, side: PlaySide): Pl
     ]);
 }
 
-export const MAX_VIEW_OFFSET_Y = 30;
+export const MAX_VIEW_OFFSET_Y = 100;
 export const DEFAULT_FIELD_SPAN_YARDS = 28;
 export const MIN_FIELD_SPAN_YARDS = 24;
-export const MAX_FIELD_SPAN_YARDS = 80;
-export const FIELD_SPAN_PRESETS = [28, 45, 65, 80] as const;
+export const MAX_FIELD_SPAN_YARDS = 120;
+export const FIELD_SPAN_PRESETS = [28, 45, 65, 90, 120] as const;
 
-export function clampFieldSpanYards(raw: number | undefined): number | undefined {
+export function getTotalFieldLengthYards(format?: PlayFormatKey): number {
+  const fmt = FORMATS[format ?? '11-man tackle'] ?? FORMATS['11-man tackle'];
+  return fmt.fieldLengthYards + fmt.endzoneYards * 2;
+}
+
+export function getFieldSpanPresets(format?: PlayFormatKey): number[] {
+  const totalLen = getTotalFieldLengthYards(format);
+  const filtered = FIELD_SPAN_PRESETS.filter((yd) => yd < totalLen);
+  return [...filtered, totalLen];
+}
+
+export function clampFieldSpanYards(
+  raw: number | undefined,
+  format?: PlayFormatKey
+): number | undefined {
   if (typeof raw !== 'number' || !Number.isFinite(raw)) return undefined;
-  const clamped = Math.max(MIN_FIELD_SPAN_YARDS, Math.min(MAX_FIELD_SPAN_YARDS, Math.round(raw)));
+  const maxSpan = format ? getTotalFieldLengthYards(format) : MAX_FIELD_SPAN_YARDS;
+  const clamped = Math.max(MIN_FIELD_SPAN_YARDS, Math.min(maxSpan, Math.round(raw)));
   if (clamped === DEFAULT_FIELD_SPAN_YARDS) return undefined;
   return clamped;
+}
+
+export function clampLosYardLine(
+  raw: number | undefined,
+  format?: PlayFormatKey
+): number | undefined {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return undefined;
+  const fmt = FORMATS[format ?? '11-man tackle'] ?? FORMATS['11-man tackle'];
+  return Math.max(1, Math.min(fmt.fieldLengthYards - 1, Math.round(raw)));
 }
 
 export function getDefaultYardLineForZone(fieldZone: PlayDiagram['fieldZone']): number | undefined {
@@ -691,57 +759,168 @@ export function getDefaultYardLineForZone(fieldZone: PlayDiagram['fieldZone']): 
   return undefined;
 }
 
+export function getDefaultLosYardLine(format?: PlayFormatKey): number {
+  const fmt = FORMATS[format ?? '11-man tackle'] ?? FORMATS['11-man tackle'];
+  return fmt.fieldLengthYards === 50 ? 15 : 25;
+}
+
+/**
+ * Ermittelt die reale LOS-Position in Yards ab eigener Goalline (1..99 bzw. 1..49 bei 5v5 Flag).
+ * Abwärtskompatibel zu bestehenden `fieldZone`/`yardLine`-Plays.
+ */
+export function resolveLosYardLine(
+  diagram: Pick<PlayDiagram, 'losYardLine' | 'fieldZone' | 'yardLine'> & { format?: PlayFormatKey }
+): number {
+  const fmt = FORMATS[diagram.format ?? '11-man tackle'] ?? FORMATS['11-man tackle'];
+  const len = fmt.fieldLengthYards;
+  if (typeof diagram.losYardLine === 'number' && Number.isFinite(diagram.losYardLine)) {
+    return Math.max(1, Math.min(len - 1, Math.round(diagram.losYardLine)));
+  }
+  if (diagram.fieldZone === 'goalline' || diagram.fieldZone === 'redzone') {
+    const fallback = diagram.fieldZone === 'goalline' ? 3 : 15;
+    const dist =
+      typeof diagram.yardLine === 'number' && Number.isFinite(diagram.yardLine)
+        ? Math.max(1, Math.min(Math.min(25, len - 1), Math.round(diagram.yardLine)))
+        : fallback;
+    return Math.max(1, Math.min(len - 1, len - dist));
+  }
+  return getDefaultLosYardLine(diagram.format);
+}
+
+/**
+ * Formatiert eine absolute Yardline lesbar (z. B. "Eig. 25", "50", "Geg. 15").
+ */
+export function formatYardLineLabel(
+  losYardLine: number,
+  fieldLengthYards = 100,
+  locale?: string
+): string {
+  const mid = fieldLengthYards / 2;
+  if (losYardLine === mid) return `${mid}`;
+  const isEn = locale === 'en';
+  if (losYardLine < mid) {
+    return `${isEn ? 'Own' : 'Eig.'} ${losYardLine}`;
+  }
+  return `${isEn ? 'Opp' : 'Geg.'} ${fieldLengthYards - losYardLine}`;
+}
+
+/**
+ * Vollständige reale Footballfeld-Geometrie in Offense-relativen Yards (y = 0 ist LOS, -y = Downfield, +y = Backfield).
+ */
+export function resolveFieldGeometry(
+  diagram: Pick<PlayDiagram, 'losYardLine' | 'fieldZone' | 'yardLine'> & { format?: PlayFormatKey }
+): {
+  fieldLengthYards: number;
+  endzoneYards: number;
+  totalLengthYards: number;
+  losYardLine: number;
+  distanceToOppGoal: number;
+  ownGoalLineY: number;
+  ownEndzoneBackY: number;
+  oppGoalLineY: number;
+  oppEndzoneBackY: number;
+} {
+  const fmt = FORMATS[diagram.format ?? '11-man tackle'] ?? FORMATS['11-man tackle'];
+  const fieldLengthYards = fmt.fieldLengthYards;
+  const endzoneYards = fmt.endzoneYards;
+  const losYardLine = resolveLosYardLine(diagram);
+  return {
+    fieldLengthYards,
+    endzoneYards,
+    totalLengthYards: fieldLengthYards + endzoneYards * 2,
+    losYardLine,
+    distanceToOppGoal: fieldLengthYards - losYardLine,
+    ownGoalLineY: losYardLine,
+    ownEndzoneBackY: losYardLine + endzoneYards,
+    oppGoalLineY: losYardLine - fieldLengthYards,
+    oppEndzoneBackY: losYardLine - (fieldLengthYards + endzoneYards),
+  };
+}
+
 /**
  * Liefert Goalline- und Endzonen-Grenzen in Offense-Yards (negativ = Downfield)
  * oder `null` im Standard-Modus („Offenes Feld“).
  */
 export function resolveFieldZoneBounds(
-  diagram: Pick<PlayDiagram, 'fieldZone' | 'yardLine'>
+  diagram: Pick<PlayDiagram, 'fieldZone' | 'yardLine' | 'losYardLine'> & { format?: PlayFormatKey }
 ): { fieldZone: 'redzone' | 'goalline'; yardLine: number; goalLineY: number; endzoneBackY: number } | null {
-  if (diagram.fieldZone !== 'redzone' && diagram.fieldZone !== 'goalline') {
-    return null;
+  const fmt = FORMATS[diagram.format ?? '11-man tackle'] ?? FORMATS['11-man tackle'];
+  if (diagram.fieldZone === 'redzone' || diagram.fieldZone === 'goalline') {
+    const dist =
+      typeof diagram.losYardLine === 'number' && Number.isFinite(diagram.losYardLine)
+        ? Math.max(1, Math.min(25, fmt.fieldLengthYards - Math.round(diagram.losYardLine)))
+        : typeof diagram.yardLine === 'number' && Number.isFinite(diagram.yardLine)
+          ? Math.max(1, Math.min(25, Math.round(diagram.yardLine)))
+          : diagram.fieldZone === 'goalline'
+            ? 3
+            : 15;
+    return {
+      fieldZone: diagram.fieldZone,
+      yardLine: dist,
+      goalLineY: -dist,
+      endzoneBackY: -(dist + fmt.endzoneYards),
+    };
   }
-  const fallback = diagram.fieldZone === 'goalline' ? 3 : 15;
-  const raw =
-    typeof diagram.yardLine === 'number' && Number.isFinite(diagram.yardLine)
-      ? diagram.yardLine
-      : fallback;
-  const yardLine = Math.max(1, Math.min(25, Math.round(raw)));
-  return {
-    fieldZone: diagram.fieldZone,
-    yardLine,
-    goalLineY: -yardLine,
-    endzoneBackY: -(yardLine + 10),
-  };
+  return null;
 }
 
 /**
- * Berechnet Achsenrichtungen und sichtbares Yard-Fenster für Offense/Defense/Special Teams,
- * vertikale LOS-Spiegelung (`flipVertical`), vertikales Feld-Panning (`viewOffsetY`),
- * skalierbare Feld-Tiefe (`fieldSpanYards`, Issue #21) sowie Redzone-/Goalline-Layouts (Issue #11).
+ * Berechnet Achsenrichtungen und sichtbares Yard-Fenster auf dem realen 120-yd (bzw. 70-yd Flag) Footballfeld,
+ * inkl. vertikaler LOS-Spiegelung (`flipVertical`), realer LOS-Position (`losYardLine`),
+ * skalierbarer Feld-Tiefe (`fieldSpanYards` bis Gesamtfeld) und auf Feldgrenzen geclamptem Panning (`viewOffsetY`).
  */
 export function computeFieldViewport(
   diagram: Pick<
     PlayDiagram,
-    'primarySide' | 'flipVertical' | 'viewOffsetY' | 'fieldZone' | 'yardLine' | 'fieldSpanYards'
-  >
+    'primarySide' | 'flipVertical' | 'viewOffsetY' | 'fieldZone' | 'yardLine' | 'losYardLine' | 'fieldSpanYards'
+  > & { format?: PlayFormatKey }
 ): {
   dirX: 1 | -1;
   dirY: 1 | -1;
   topYards: number;
   bottomYards: number;
   viewOffsetY: number;
+  minViewOffsetY: number;
+  maxViewOffsetY: number;
   fieldSpanYards: number;
+  losYardLine: number;
+  isFullField: boolean;
 } {
   const dirX: 1 | -1 = diagram.primarySide === 'defense' ? -1 : 1;
   const baseDirY: 1 | -1 = diagram.primarySide === 'defense' ? -1 : 1;
   const dirY: 1 | -1 = diagram.flipVertical ? (baseDirY === 1 ? -1 : 1) : baseDirY;
 
+  const geom = resolveFieldGeometry(diagram);
   const zoneBounds = resolveFieldZoneBounds(diagram);
-  const effectiveSpan = clampFieldSpanYards(diagram.fieldSpanYards) ?? DEFAULT_FIELD_SPAN_YARDS;
+  const effectiveSpan =
+    clampFieldSpanYards(diagram.fieldSpanYards, diagram.format) ?? DEFAULT_FIELD_SPAN_YARDS;
+
+  // Reale Feldgrenzen in Screen-Yards (inkl. beider 10-yd-Endzonen + 1 yd Außenrand)
+  const ownBackScreen = geom.ownEndzoneBackY * dirY;
+  const oppBackScreen = geom.oppEndzoneBackY * dirY;
+  const fieldMinScreen = Math.min(ownBackScreen, oppBackScreen) - 1;
+  const fieldMaxScreen = Math.max(ownBackScreen, oppBackScreen) + 1;
+
+  // Gesamtfeld-Ansicht (120 yd Tackle / 70 yd Flag)
+  if (effectiveSpan >= geom.totalLengthYards) {
+    return {
+      dirX,
+      dirY,
+      topYards: fieldMinScreen,
+      bottomYards: fieldMaxScreen,
+      viewOffsetY: 0,
+      minViewOffsetY: 0,
+      maxViewOffsetY: 0,
+      fieldSpanYards: geom.totalLengthYards,
+      losYardLine: geom.losYardLine,
+      isFullField: true,
+    };
+  }
 
   let downfieldSpan: number;
   let backfieldSpan: number;
+  const nearOppGoal = geom.distanceToOppGoal <= 20;
+
   if (zoneBounds) {
     downfieldSpan =
       zoneBounds.fieldZone === 'goalline'
@@ -754,24 +933,44 @@ export function computeFieldViewport(
           ? 9
           : 10;
   } else if (effectiveSpan === DEFAULT_FIELD_SPAN_YARDS) {
-    // Exaktes Standard-Fenster: 18 yd Downfield, 10 yd Backfield
-    downfieldSpan = 18;
-    backfieldSpan = 10;
+    if (nearOppGoal) {
+      // Automatisch gesamte gegnerische Endzone einrahmen, wenn LOS in Redzone/Goalline verschoben wird
+      downfieldSpan = Math.min(effectiveSpan, Math.max(18, geom.distanceToOppGoal + geom.endzoneYards + 1));
+      backfieldSpan = Math.max(9, effectiveSpan - downfieldSpan);
+    } else {
+      downfieldSpan = 18;
+      backfieldSpan = 10;
+    }
   } else {
-    // Vergrößertes Fenster (z. B. Special Teams): 44 % Backfield (Returner/Punter), 56 % Downfield
+    // Vergrößertes Fenster (z. B. Special Teams): 44 % Backfield, 56 % Downfield
     backfieldSpan = Math.round(effectiveSpan * 0.44);
     downfieldSpan = effectiveSpan - backfieldSpan;
   }
 
-  const baseTop = dirY === 1 ? -downfieldSpan : -backfieldSpan;
-  const baseBottom = dirY === 1 ? backfieldSpan : downfieldSpan;
+  let baseTop = dirY === 1 ? -downfieldSpan : -backfieldSpan;
+  let baseBottom = dirY === 1 ? backfieldSpan : downfieldSpan;
+  const windowSpan = baseBottom - baseTop;
+
+  // Basis-Fenster innerhalb der realen Feldgrenzen halten (z. B. Backed-up an eigener 2-yd-Linie)
+  if (baseTop < fieldMinScreen) {
+    baseTop = fieldMinScreen;
+    baseBottom = Math.min(fieldMaxScreen, baseTop + windowSpan);
+  }
+  if (baseBottom > fieldMaxScreen) {
+    baseBottom = fieldMaxScreen;
+    baseTop = Math.max(fieldMinScreen, baseBottom - windowSpan);
+  }
+
+  const minViewOffsetY = Math.max(-MAX_VIEW_OFFSET_Y, Math.round((fieldMinScreen - baseTop) * 2) / 2);
+  const maxViewOffsetY = Math.min(MAX_VIEW_OFFSET_Y, Math.round((fieldMaxScreen - baseBottom) * 2) / 2);
 
   const rawOffset =
     typeof diagram.viewOffsetY === 'number' && Number.isFinite(diagram.viewOffsetY)
       ? diagram.viewOffsetY
       : 0;
+  const clampedRaw = Math.round(rawOffset * 2) / 2;
   const viewOffsetY =
-    Math.max(-MAX_VIEW_OFFSET_Y, Math.min(MAX_VIEW_OFFSET_Y, Math.round(rawOffset * 2) / 2)) + 0;
+    Math.max(minViewOffsetY, Math.min(maxViewOffsetY, clampedRaw)) + 0;
 
   return {
     dirX,
@@ -779,7 +978,11 @@ export function computeFieldViewport(
     topYards: baseTop + viewOffsetY,
     bottomYards: baseBottom + viewOffsetY,
     viewOffsetY,
-    fieldSpanYards: downfieldSpan + backfieldSpan,
+    minViewOffsetY,
+    maxViewOffsetY,
+    fieldSpanYards: Math.round((baseBottom - baseTop) * 10) / 10,
+    losYardLine: geom.losYardLine,
+    isFullField: false,
   };
 }
 

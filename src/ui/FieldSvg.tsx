@@ -2,9 +2,9 @@ import React, { useId, useRef, useState } from 'react';
 import {
   computeFieldViewport,
   FORMATS,
+  formatYardLineLabel,
   hashShiftYards,
-  MAX_VIEW_OFFSET_Y,
-  resolveFieldZoneBounds,
+  resolveFieldGeometry,
 } from '../domain/formations.ts';
 import { getRouteOrigin, getZoneRadii } from '../domain/routes.ts';
 import {
@@ -125,8 +125,16 @@ export function FieldSvg({
 
   const formatDef = FORMATS[diagram.format] ?? FORMATS['11-man tackle'];
   const halfW = formatDef.width / 2;
-  const { dirX, dirY, topYards, bottomYards, viewOffsetY } = computeFieldViewport(diagram);
-  const zoneBounds = resolveFieldZoneBounds(diagram);
+  const fieldGeom = resolveFieldGeometry(diagram);
+  const {
+    dirX,
+    dirY,
+    topYards,
+    bottomYards,
+    viewOffsetY,
+    minViewOffsetY,
+    maxViewOffsetY,
+  } = computeFieldViewport(diagram);
   const spanYards = bottomYards - topYards;
 
   // Offense-relative Yards -> SVG-Koordinaten
@@ -162,12 +170,12 @@ export function FieldSvg({
   };
 
   const clampYardY = (rawYardY: number, margin: number): number => {
-    let clampedOffY = rawYardY;
-    // Bei Redzone/Goalline bleibt der Spieler innerhalb der Endzonen-Rücklinie
-    if (zoneBounds) {
-      clampedOffY = Math.max(zoneBounds.endzoneBackY + 0.5, clampedOffY);
-    }
-    const screenY = clampedOffY * dirY;
+    // Spieler bleibt stets innerhalb beider Endzonen-Rücklinien des realen Felds
+    const clampedFieldOffY = Math.max(
+      fieldGeom.oppEndzoneBackY + 0.5,
+      Math.min(fieldGeom.ownEndzoneBackY - 0.5, rawYardY)
+    );
+    const screenY = clampedFieldOffY * dirY;
     const clampedScreenY = Math.max(topYards + margin, Math.min(bottomYards - margin, screenY));
     return roundHalfYard(clampedScreenY * dirY);
   };
@@ -298,8 +306,8 @@ export function FieldSvg({
     if (!rect || rect.height <= 0) return;
     const deltaYards = (deltaPx / rect.height) * spanYards;
     const nextOffset = Math.max(
-      -MAX_VIEW_OFFSET_Y,
-      Math.min(MAX_VIEW_OFFSET_Y, roundHalfYard(pan.startOffsetY - deltaYards))
+      minViewOffsetY,
+      Math.min(maxViewOffsetY, roundHalfYard(pan.startOffsetY - deltaYards))
     );
     if (nextOffset !== viewOffsetY) {
       onPanView(nextOffset);
@@ -339,47 +347,100 @@ export function FieldSvg({
     onSelectPlayer?.(null);
   };
 
-  // Dynamische 5-Yard-Linien & 1-Yard-Hash-Ticks passend zum Sichtfenster & Feld-Modus (#11)
-  const firstYard = Math.ceil(topYards);
-  const lastYard = Math.floor(bottomYards);
-  const yardLines: Array<{ screenY: number; label: string }> = [];
-  const hashTicks: number[] = [];
+  // Reales Footballfeld (100 yd + 2×10 yd Endzonen bei Tackle; 50 yd + 2×10 yd bei 5v5 Flag)
+  const fieldLen = fieldGeom.fieldLengthYards;
+  const midfieldYard = fieldLen / 2;
+  const losYardLine = fieldGeom.losYardLine;
 
-  const labelEvery10Yards = spanYards > 42;
-  const showHashTicks = spanYards <= 55;
+  const ownGoalSvgY = fieldGeom.ownGoalLineY * dirY * SCALE;
+  const ownBackSvgY = fieldGeom.ownEndzoneBackY * dirY * SCALE;
+  const oppGoalSvgY = fieldGeom.oppGoalLineY * dirY * SCALE;
+  const oppBackSvgY = fieldGeom.oppEndzoneBackY * dirY * SCALE;
 
-  for (let sy = firstYard; sy <= lastYard; sy += 1) {
-    const offenseYard = sy * dirY;
-    if (zoneBounds) {
-      // Keine Yard-Linien/Hashes innerhalb oder hinter der Endzone zeichnen
-      if (offenseYard <= zoneBounds.goalLineY) continue;
-      const distFromGoal = offenseYard - zoneBounds.goalLineY;
-      if (distFromGoal % 5 === 0) {
-        const showLabel = !labelEvery10Yards || distFromGoal % 10 === 0;
-        yardLines.push({ screenY: sy, label: showLabel ? `${distFromGoal}` : '' });
-      } else if (sy !== 0 && showHashTicks) {
-        hashTicks.push(sy);
-      }
+  const fieldOuterTopSvg = Math.min(ownBackSvgY, oppBackSvgY);
+  const fieldOuterBottomSvg = Math.max(ownBackSvgY, oppBackSvgY);
+  const fieldOuterHeightSvg = fieldOuterBottomSvg - fieldOuterTopSvg;
+
+  // Sichtbarer Bereich realer Yardlinien (1..fieldLen-1)
+  const visFyA = losYardLine - topYards * dirY;
+  const visFyB = losYardLine - bottomYards * dirY;
+  const minVisFy = Math.max(1, Math.floor(Math.min(visFyA, visFyB)) - 1);
+  const maxVisFy = Math.min(fieldLen - 1, Math.ceil(Math.max(visFyA, visFyB)) + 1);
+
+  const yardLines: Array<{ fieldYard: number; svgY: number; isTen: boolean; isMidfield: boolean }> = [];
+  const hashSegments: string[] = [];
+  const sidelineTickLen = 7;
+  const innerHashHalf = 5;
+
+  for (let fy = minVisFy; fy <= maxVisFy; fy += 1) {
+    const offenseY = losYardLine - fy;
+    const svgY = offenseY * dirY * SCALE;
+    if (fy % 5 === 0) {
+      yardLines.push({
+        fieldYard: fy,
+        svgY,
+        isTen: fy % 10 === 0,
+        isMidfield: fy === midfieldYard,
+      });
     } else {
-      if (sy === 0) continue;
-      if (sy % 5 === 0) {
-        const showLabel = !labelEvery10Yards || sy % 10 === 0;
-        const label = showLabel
-          ? offenseYard < 0
-            ? `+${Math.abs(offenseYard)} yd`
-            : `-${offenseYard} yd`
-          : '';
-        yardLines.push({ screenY: sy, label });
-      } else if (showHashTicks) {
-        hashTicks.push(sy);
+      const yStr = svgY.toFixed(1);
+      // Sideline 1-Yard-Ticks links & rechts
+      hashSegments.push(
+        `M ${(-halfW * SCALE).toFixed(1)} ${yStr} h ${sidelineTickLen}`,
+        `M ${(halfW * SCALE - sidelineTickLen).toFixed(1)} ${yStr} h ${sidelineTickLen}`
+      );
+      // Innere Hashmarks (11-Man & 9-Man Tackle)
+      if (formatDef.hash) {
+        const hx = formatDef.hash * SCALE;
+        hashSegments.push(
+          `M ${(-hx - innerHashHalf).toFixed(1)} ${yStr} h ${innerHashHalf * 2}`,
+          `M ${(hx - innerHashHalf).toFixed(1)} ${yStr} h ${innerHashHalf * 2}`
+        );
       }
     }
   }
+  const hashPathD = hashSegments.join(' ');
+
+  // Klassische Football-Yard-Zahlen (10–50–10 bei Tackle; 10–20–25–20–10 bei Flag)
+  const numberYardMarks =
+    fieldLen === 100 ? [10, 20, 30, 40, 50, 60, 70, 80, 90] : [10, 20, 25, 30, 40];
+  const visibleYardNumbers = numberYardMarks
+    .filter((fy) => fy >= minVisFy - 2 && fy <= maxVisFy + 2)
+    .map((fy) => {
+      const offenseY = losYardLine - fy;
+      const svgY = offenseY * dirY * SCALE;
+      const displayNum = fy === midfieldYard ? midfieldYard : Math.min(fy, fieldLen - fy);
+      // Richtungspfeil zeigt immer zur näheren Goalline (nicht an der Mittellinie)
+      const arrowDirY: -1 | 0 | 1 =
+        fy === midfieldYard ? 0 : fy < midfieldYard ? (dirY === 1 ? 1 : -1) : dirY === 1 ? -1 : 1;
+      return { fieldYard: fy, svgY, displayNum, arrowDirY };
+    });
+
+  // Beide 10-Yard-Endzonen (nur rendern, wenn im sichtbaren Viewport)
+  const visibleEndzones = [
+    {
+      key: 'opp',
+      goalSvgY: oppGoalSvgY,
+      backSvgY: oppBackSvgY,
+      top: Math.min(oppGoalSvgY, oppBackSvgY),
+      height: Math.abs(oppBackSvgY - oppGoalSvgY),
+      inwardSign: oppGoalSvgY < oppBackSvgY ? -1 : 1,
+    },
+    {
+      key: 'own',
+      goalSvgY: ownGoalSvgY,
+      backSvgY: ownBackSvgY,
+      top: Math.min(ownGoalSvgY, ownBackSvgY),
+      height: Math.abs(ownBackSvgY - ownGoalSvgY),
+      inwardSign: ownGoalSvgY < ownBackSvgY ? -1 : 1,
+    },
+  ].filter((ez) => ez.top + ez.height >= minY - SCALE && ez.top <= minY + heightSvg + SCALE);
 
   // Farben angepasst für Screen (SidelineOS-Tokens) vs. Druck (Schwarz/Weiß)
   const fieldBg = printMode ? '#ffffff' : 'var(--sl-bg-canvas)';
   const fieldSurface = printMode ? '#ffffff' : 'var(--sl-bg-surface)';
-  const lineColor = printMode ? '#cbd5e1' : 'var(--sl-border-strong)';
+  const lineColor = printMode ? '#94a3b8' : 'var(--sl-border-strong)';
+  const numberColor = printMode ? '#64748b' : 'var(--sl-text-subtle)';
   const goalLineColor = printMode ? '#0f172a' : 'var(--sl-text-heading)';
   const losColor = printMode ? '#0f172a' : 'var(--sl-accent)';
   const offenseColor = printMode ? '#111827' : 'var(--sl-text-heading)';
@@ -390,8 +451,14 @@ export function FieldSvg({
   const endzoneFill = printMode ? 'rgba(15, 23, 42, 0.05)' : 'rgba(245, 158, 11, 0.08)';
   const endzoneStripe = printMode ? 'rgba(15, 23, 42, 0.09)' : 'rgba(245, 158, 11, 0.14)';
 
-  const playerRadius = compact ? 13 : 15;
-  const labelFontSize = compact ? 10 : 11;
+  // Sanfte Skalierung von Spielern/Ball bei weit aufgezogenem Feld (Special Teams / Gesamtfeld)
+  const iconScale =
+    !compact && spanYards > 45 ? Math.min(1.65, 1 + (spanYards - 45) / 110) : 1;
+  const routeScale = !compact && spanYards > 55 ? Math.min(1.45, 1 + (spanYards - 55) / 140) : 1;
+  const playerRadius = (compact ? 13 : 15) * iconScale;
+  const labelFontSize = (compact ? 10 : 11) * iconScale;
+  const numberOffsetX = (halfW > 20 ? halfW - 7.5 : halfW * 0.65) * SCALE;
+  const numberFontSize = compact ? 18 : formatDef.width >= 40 ? 30 : 22;
 
   const sortedPlayers = [...diagram.players].sort((a, b) => {
     const aPrimary = a.side === diagram.primarySide ? 1 : 0;
@@ -399,28 +466,7 @@ export function FieldSvg({
     return aPrimary - bPrimary;
   });
 
-  // Redzone / Goalline SVG-Geometrie (#11)
-  const ezGeom = zoneBounds
-    ? (() => {
-        const goalSvgY = zoneBounds.goalLineY * dirY * SCALE;
-        const backSvgY = zoneBounds.endzoneBackY * dirY * SCALE;
-        const ezTop = Math.min(goalSvgY, backSvgY);
-        const ezBottom = Math.max(goalSvgY, backSvgY);
-        const ezHeight = Math.abs(backSvgY - goalSvgY);
-        // Spielfeld-Körper (ohne Aus-Bereich hinter der Endzone)
-        const playFieldTop = dirY === 1 ? ezTop : minY;
-        const playFieldBottom = dirY === 1 ? minY + heightSvg : ezBottom;
-        return {
-          goalSvgY,
-          backSvgY,
-          ezTop,
-          ezBottom,
-          ezHeight,
-          playFieldTop,
-          playFieldHeight: Math.max(0, playFieldBottom - playFieldTop),
-        };
-      })()
-    : null;
+  const losDisplayLabel = formatYardLineLabel(losYardLine, fieldLen);
 
   return (
     <svg
@@ -433,18 +479,18 @@ export function FieldSvg({
       onPointerUp={handlePointerUpField}
       onPointerCancel={handlePointerUpField}
       role="img"
-      aria-label={`Football-Felddiagramm (${formatDef.labelDe})`}
+      aria-label={`Football-Felddiagramm (${formatDef.labelDe}, LOS ${losDisplayLabel})`}
       className={`w-full h-auto block select-none ${
         interactive && drawingMode
           ? 'cursor-crosshair'
-          : interactive && !readOnly && panMode && onPanView
+          : interactive && !readOnly && panMode && onPanView && (minViewOffsetY !== 0 || maxViewOffsetY !== 0)
             ? panning
               ? 'cursor-grabbing'
               : 'cursor-grab'
             : ''
       } ${className}`}
     >
-      {ezGeom && (
+      {visibleEndzones.length > 0 && (
         <defs>
           <pattern
             id={`ez-hatch-${patternId}`}
@@ -459,38 +505,38 @@ export function FieldSvg({
         </defs>
       )}
 
-      {/* Außenbereich & Spielfeld */}
+      {/* Außenbereich & exakte Spielfeldfläche (inkl. beider 10-yd-Endzonen) */}
       <rect x={minX} y={minY} width={widthSvg} height={heightSvg} fill={fieldBg} />
       <rect
         x={-halfW * SCALE}
-        y={ezGeom ? ezGeom.playFieldTop : minY}
+        y={fieldOuterTopSvg}
         width={formatDef.width * SCALE}
-        height={ezGeom ? ezGeom.playFieldHeight : heightSvg}
+        height={fieldOuterHeightSvg}
         fill={fieldSurface}
-        stroke={lineColor}
-        strokeWidth={2}
+        stroke={goalLineColor}
+        strokeOpacity={printMode ? 0.85 : 0.45}
+        strokeWidth={2.2}
       />
 
-      {/* Endzone, Goalline, End Line & 4 Pylons bei Redzone/Goalline (Issue #11) */}
-      {ezGeom && zoneBounds && (
-        <g>
+      {/* Beide 10-Yard-Endzonen mit Schraffur, Goalline, End Line & Eck-Pylons (#23) */}
+      {visibleEndzones.map((ez) => (
+        <g key={`endzone-${ez.key}`}>
           <rect
             x={-halfW * SCALE}
-            y={ezGeom.ezTop}
+            y={ez.top}
             width={formatDef.width * SCALE}
-            height={ezGeom.ezHeight}
+            height={ez.height}
             fill={`url(#ez-hatch-${patternId})`}
           />
 
-          {/* Dezenter ENDZONE-Schriftzug */}
           <text
             x={0}
-            y={ezGeom.ezTop + ezGeom.ezHeight / 2}
+            y={ez.top + ez.height / 2}
             textAnchor="middle"
             dominantBaseline="central"
-            fill={printMode ? '#94a3b8' : 'var(--sl-text-subtle)'}
-            fillOpacity={printMode ? 0.5 : 0.35}
-            fontSize={compact ? 24 : 36}
+            fill={numberColor}
+            fillOpacity={printMode ? 0.45 : 0.32}
+            fontSize={compact ? 22 : formatDef.width >= 40 ? 38 : 26}
             fontWeight={800}
             letterSpacing="0.45em"
             fontFamily="var(--font-display, sans-serif)"
@@ -498,47 +544,35 @@ export function FieldSvg({
             ENDZONE
           </text>
 
-          {/* Goalline (kräftig durchgezogen) */}
+          {/* Goalline */}
           <line
             x1={-halfW * SCALE}
-            y1={ezGeom.goalSvgY}
+            y1={ez.goalSvgY}
             x2={halfW * SCALE}
-            y2={ezGeom.goalSvgY}
+            y2={ez.goalSvgY}
             stroke={goalLineColor}
             strokeWidth={3.5}
           />
-          {!compact && (
-            <text
-              x={-halfW * SCALE + 10}
-              y={ezGeom.goalSvgY + (dirY === 1 ? 13 : -6)}
-              fill={goalLineColor}
-              fontSize={10}
-              fontWeight={700}
-              fontFamily="var(--font-mono)"
-            >
-              GL
-            </text>
-          )}
 
           {/* End Line (Endzonen-Rücklinie) */}
           <line
             x1={-halfW * SCALE}
-            y1={ezGeom.backSvgY}
+            y1={ez.backSvgY}
             x2={halfW * SCALE}
-            y2={ezGeom.backSvgY}
+            y2={ez.backSvgY}
             stroke={goalLineColor}
             strokeWidth={3}
           />
 
           {/* 4 orange Eck-Pylons */}
           {[
-            [-halfW * SCALE, ezGeom.goalSvgY],
-            [halfW * SCALE, ezGeom.goalSvgY],
-            [-halfW * SCALE, ezGeom.backSvgY],
-            [halfW * SCALE, ezGeom.backSvgY],
+            [-halfW * SCALE, ez.goalSvgY],
+            [halfW * SCALE, ez.goalSvgY],
+            [-halfW * SCALE, ez.backSvgY],
+            [halfW * SCALE, ez.backSvgY],
           ].map(([px, py], idx) => (
             <rect
-              key={`pylon-${idx}`}
+              key={`pylon-${ez.key}-${idx}`}
               x={px - 4.5}
               y={py - 4.5}
               width={9}
@@ -550,70 +584,132 @@ export function FieldSvg({
             />
           ))}
         </g>
+      ))}
+
+      {/* Durchgehende 5- & 10-Yard-Linien sowie Mittellinie */}
+      {yardLines.map(({ fieldYard, svgY, isTen, isMidfield }) => (
+        <line
+          key={`yl-${fieldYard}`}
+          x1={-halfW * SCALE}
+          y1={svgY}
+          x2={halfW * SCALE}
+          y2={svgY}
+          stroke={isMidfield ? goalLineColor : lineColor}
+          strokeWidth={isMidfield ? 2.2 : isTen ? 1.5 : 1}
+          strokeOpacity={
+            isMidfield
+              ? printMode
+                ? 0.8
+                : 0.55
+              : isTen
+                ? printMode
+                  ? 0.85
+                  : 0.65
+                : printMode
+                  ? 0.65
+                  : 0.42
+          }
+        />
+      ))}
+
+      {/* 1-Yard-Hashmarks (innen + Sideline-Ticks) als einzelner performanter SVG-Pfad */}
+      {hashPathD && (
+        <path
+          d={hashPathD}
+          fill="none"
+          stroke={lineColor}
+          strokeWidth={1.1}
+          strokeOpacity={printMode ? 0.78 : 0.52}
+        />
       )}
 
-      {/* 5-Yard-Linien */}
-      {yardLines.map(({ screenY, label }) => (
-        <g key={screenY}>
-          <line
-            x1={-halfW * SCALE}
-            y1={screenY * SCALE}
-            x2={halfW * SCALE}
-            y2={screenY * SCALE}
-            stroke={lineColor}
-            strokeWidth={1}
-            strokeOpacity={printMode ? 0.8 : 0.55}
-          />
-          {!compact && label && (
-            <text
-              x={-halfW * SCALE + 10}
-              y={screenY * SCALE - 4}
-              fill={printMode ? '#64748b' : 'var(--sl-text-subtle)'}
-              fontSize={10}
-              fontFamily="var(--font-mono)"
-            >
-              {label}
-            </text>
+      {/* Echte Football-Yard-Nummern (10–50–10) beidseitig gedreht inkl. Richtungspfeil zur Goalline */}
+      {visibleYardNumbers.map(({ fieldYard, svgY, displayNum, arrowDirY }) => (
+        <g
+          key={`num-${fieldYard}`}
+          fill={numberColor}
+          fillOpacity={printMode ? 0.5 : 0.36}
+          pointerEvents="none"
+        >
+          {/* Linke Feldseite (nach rechts gedreht) */}
+          <text
+            x={0}
+            y={0}
+            transform={`translate(${(-numberOffsetX).toFixed(1)}, ${svgY.toFixed(1)}) rotate(90)`}
+            textAnchor="middle"
+            dominantBaseline="central"
+            fontSize={numberFontSize}
+            fontWeight={800}
+            letterSpacing="0.06em"
+            fontFamily="var(--font-mono)"
+          >
+            {displayNum}
+          </text>
+          {/* Rechte Feldseite (nach links gedreht) */}
+          <text
+            x={0}
+            y={0}
+            transform={`translate(${numberOffsetX.toFixed(1)}, ${svgY.toFixed(1)}) rotate(-90)`}
+            textAnchor="middle"
+            dominantBaseline="central"
+            fontSize={numberFontSize}
+            fontWeight={800}
+            letterSpacing="0.06em"
+            fontFamily="var(--font-mono)"
+          >
+            {displayNum}
+          </text>
+          {/* Richtungspfeile zur näheren Goalline */}
+          {arrowDirY !== 0 && !compact && (
+            <>
+              <polygon
+                points={
+                  arrowDirY > 0
+                    ? `0,${numberFontSize * 0.95} -5,${numberFontSize * 0.72} 5,${numberFontSize * 0.72}`
+                    : `0,${-numberFontSize * 0.95} -5,${-numberFontSize * 0.72} 5,${-numberFontSize * 0.72}`
+                }
+                transform={`translate(${(-numberOffsetX).toFixed(1)}, ${svgY.toFixed(1)})`}
+              />
+              <polygon
+                points={
+                  arrowDirY > 0
+                    ? `0,${numberFontSize * 0.95} -5,${numberFontSize * 0.72} 5,${numberFontSize * 0.72}`
+                    : `0,${-numberFontSize * 0.95} -5,${-numberFontSize * 0.72} 5,${-numberFontSize * 0.72}`
+                }
+                transform={`translate(${numberOffsetX.toFixed(1)}, ${svgY.toFixed(1)})`}
+              />
+            </>
           )}
         </g>
       ))}
 
-      {/* Hashmarks (nur bei Formaten mit Hash) */}
-      {formatDef.hash && (
-        <g stroke={lineColor} strokeWidth={1.1} strokeOpacity={printMode ? 0.8 : 0.5}>
-          {hashTicks.map((yt) => (
-            <React.Fragment key={yt}>
-              <line
-                x1={-formatDef.hash! * SCALE - 5}
-                y1={yt * SCALE}
-                x2={-formatDef.hash! * SCALE + 5}
-                y2={yt * SCALE}
-              />
-              <line
-                x1={formatDef.hash! * SCALE - 5}
-                y1={yt * SCALE}
-                x2={formatDef.hash! * SCALE + 5}
-                y2={yt * SCALE}
-              />
-            </React.Fragment>
-          ))}
-        </g>
-      )}
-
-      {/* Line of Scrimmage */}
+      {/* Line of Scrimmage (LOS) */}
       <line
         x1={-halfW * SCALE}
         y1={0}
         x2={halfW * SCALE}
         y2={0}
         stroke={losColor}
-        strokeWidth={2}
+        strokeWidth={2 * Math.min(1.5, routeScale)}
         strokeDasharray="8 5"
-        strokeOpacity={0.85}
+        strokeOpacity={0.9}
       />
+      {!compact && (
+        <text
+          x={-halfW * SCALE + 12}
+          y={-6 * Math.min(1.4, iconScale)}
+          fill={losColor}
+          fontSize={10 * Math.min(1.5, iconScale)}
+          fontWeight={700}
+          fontFamily="var(--font-mono)"
+          pointerEvents="none"
+        >
+          LOS · {losDisplayLabel}
+        </text>
+      )}
 
       {/* Football an der aktiven Hash */}
-      <g transform={`translate(${ballSvgX}, ${ballSvgY})`}>
+      <g transform={`translate(${ballSvgX}, ${ballSvgY}) scale(${iconScale.toFixed(2)})`}>
         <ellipse
           cx={0}
           cy={0}
@@ -644,7 +740,7 @@ export function FieldSvg({
           const motionPathD = buildRoutePath(motionScreenPts, m.curved);
           const motionLastPt = motionScreenPts[motionScreenPts.length - 1];
           const motionAngle = endSegmentAngle(motionScreenPts);
-          const baseMotionStroke = m.strokeWidth ?? DEFAULT_ROUTE_STROKE_WIDTH;
+          const baseMotionStroke = (m.strokeWidth ?? DEFAULT_ROUTE_STROKE_WIDTH) * routeScale;
           const motionStrokeW = compact
             ? Math.max(1.5, baseMotionStroke * 0.85)
             : isSelected && !printMode
@@ -667,7 +763,7 @@ export function FieldSvg({
                 <circle
                   cx={motionLastPt[0]}
                   cy={motionLastPt[1]}
-                  r={compact ? 3 : 4}
+                  r={compact ? 3 : 4 * routeScale}
                   fill={fieldSurface}
                   stroke={motionColor}
                   strokeWidth={2}
@@ -687,7 +783,7 @@ export function FieldSvg({
         const routeNode = (() => {
           if (!hasRoute || !player.route) return null;
           const r = player.route;
-          const baseStroke = r.strokeWidth ?? DEFAULT_ROUTE_STROKE_WIDTH;
+          const baseStroke = (r.strokeWidth ?? DEFAULT_ROUTE_STROKE_WIDTH) * routeScale;
           const strokeW = compact
             ? Math.max(1.6, baseStroke * 0.85)
             : isSelected && !printMode

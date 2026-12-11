@@ -4,12 +4,18 @@ import {
   Copy,
   Download,
   FileUp,
+  FolderSync,
+  Globe,
   Layers,
+  Lock,
   Plus,
   Printer,
   Search,
+  Share2,
   Trash2,
   Upload,
+  User,
+  Users,
 } from 'lucide-react';
 import { FORMATS, getOpposingFormationSide, PLAY_FORMAT_KEYS } from '../domain/formations.ts';
 import {
@@ -30,6 +36,9 @@ import type {
   PlaySide,
   PlayUnit,
   PlaybookRecord,
+  PlaybookScopeType,
+  PlaybookVisibility,
+  WorkspaceTarget,
 } from '../domain/types.ts';
 import { FieldSvg } from './FieldSvg.tsx';
 
@@ -71,6 +80,22 @@ interface PlaybookManagerProps {
   onImportPlaybook: (rawJson: string) => Promise<void>;
   onImportPlayFile: (playbookId: string, rawMarkdown: string) => Promise<void>;
   onPrintPlaybook: (playbook: PlaybookRecord, plays: PlayRecord[]) => void;
+  workspaceType?: PlaybookScopeType;
+  workspaceLabel?: string;
+  workspaces?: WorkspaceTarget[];
+  onClonePlaybook?: (
+    playbookId: string,
+    payload: {
+      targetScopeType: PlaybookScopeType;
+      targetScopeId: string;
+      name?: string;
+      season?: string;
+    }
+  ) => Promise<{ clonedPlays: number; clonedFormations: number; targetLabel: string }>;
+  onUpdatePlaybookVisibility?: (
+    playbookId: string,
+    payload: { visibility: PlaybookVisibility; sharedWith: string[] }
+  ) => Promise<void>;
 }
 
 const UNIT_LABELS: Record<PlayUnit, string> = {
@@ -102,6 +127,11 @@ export function PlaybookManager({
   onImportPlaybook,
   onImportPlayFile,
   onPrintPlaybook,
+  workspaceType = 'team',
+  workspaceLabel,
+  workspaces = [],
+  onClonePlaybook,
+  onUpdatePlaybookVisibility,
 }: PlaybookManagerProps) {
   const [unitFilter, setUnitFilter] = useState<'ALL' | PlayUnit>('ALL');
   const [search, setSearch] = useState('');
@@ -132,6 +162,14 @@ export function PlaybookManager({
 
   const [submitting, setSubmitting] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
+  const [statusInfo, setStatusInfo] = useState<string | null>(null);
+  const [showCloneForm, setShowCloneForm] = useState(false);
+  const [cloneTargetKey, setCloneTargetKey] = useState('');
+  const [cloneName, setCloneName] = useState('');
+  const [cloneSeason, setCloneSeason] = useState('');
+  const [showShareForm, setShowShareForm] = useState(false);
+  const [shareVisibility, setShareVisibility] = useState<PlaybookVisibility>('private');
+  const [shareUsersInput, setShareUsersInput] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const playMdInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -139,7 +177,15 @@ export function PlaybookManager({
     setFormationFilter('ALL');
     setPlayTypeFilter('ALL');
     setTagFilter('ALL');
+    setShowCloneForm(false);
+    setShowShareForm(false);
+    setStatusInfo(null);
   }, [activePlaybookId]);
+
+  const writableWorkspaces = useMemo(
+    () => workspaces.filter((w) => w.canWrite),
+    [workspaces]
+  );
 
   const visiblePlaybooks = useMemo(
     () =>
@@ -321,12 +367,101 @@ export function PlaybookManager({
     }
   };
 
+  const openCloneForm = () => {
+    if (!activePlaybook || writableWorkspaces.length === 0) return;
+    const preferred =
+      writableWorkspaces.find((w) => !w.isCurrent) ?? writableWorkspaces[0];
+    setCloneTargetKey(`${preferred.scopeType}:${preferred.scopeId}`);
+    setCloneName(
+      preferred.isCurrent ? `${activePlaybook.name} (Kopie)` : activePlaybook.name
+    );
+    setCloneSeason(activePlaybook.season);
+    setShowShareForm(false);
+    setShowCloneForm((v) => !v);
+    setStatusError(null);
+    setStatusInfo(null);
+  };
+
+  const handleSubmitClone = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activePlaybook || !onClonePlaybook || !cloneTargetKey) return;
+    const sepIdx = cloneTargetKey.indexOf(':');
+    if (sepIdx <= 0) return;
+    const targetScopeType = cloneTargetKey.slice(0, sepIdx) as PlaybookScopeType;
+    const targetScopeId = cloneTargetKey.slice(sepIdx + 1);
+    setSubmitting(true);
+    setStatusError(null);
+    setStatusInfo(null);
+    try {
+      const res = await onClonePlaybook(activePlaybook.id, {
+        targetScopeType,
+        targetScopeId,
+        name: cloneName.trim() || undefined,
+        season: cloneSeason.trim() || undefined,
+      });
+      setShowCloneForm(false);
+      setStatusInfo(
+        `${t('cloneSuccess')}: „${res.targetLabel}“ (${res.clonedPlays} Plays${
+          res.clonedFormations > 0 ? `, ${res.clonedFormations} Formationen` : ''
+        }).`
+      );
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : 'Klonen fehlgeschlagen.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const openShareForm = () => {
+    if (!activePlaybook) return;
+    setShareVisibility(activePlaybook.visibility ?? 'private');
+    setShareUsersInput((activePlaybook.sharedWith ?? []).join(', '));
+    setShowCloneForm(false);
+    setShowShareForm((v) => !v);
+    setStatusError(null);
+    setStatusInfo(null);
+  };
+
+  const handleSubmitShare = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activePlaybook || !onUpdatePlaybookVisibility) return;
+    setSubmitting(true);
+    setStatusError(null);
+    setStatusInfo(null);
+    try {
+      const sharedWith =
+        shareVisibility === 'shared_users'
+          ? shareUsersInput
+              .split(/[,\n;]+/)
+              .map((s) => s.trim().replace(/^@+/, ''))
+              .filter(Boolean)
+          : [];
+      await onUpdatePlaybookVisibility(activePlaybook.id, {
+        visibility: shareVisibility,
+        sharedWith,
+      });
+      setShowShareForm(false);
+      setStatusInfo(
+        shareVisibility === 'public_profile'
+          ? t('visibilityPublicProfile')
+          : shareVisibility === 'shared_users'
+            ? `${t('visibilitySharedUsers')} (${sharedWith.length})`
+            : t('visibilityPrivate')
+      );
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : 'Freigabe konnte nicht gespeichert werden.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
       {/* Linke Sidebar: Playbook-Liste (256px-Äquivalent auf Desktop) */}
       <aside className="lg:col-span-3 rounded-xl border border-sl-border bg-sl-surface p-4 space-y-4">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold text-sl-heading">{t('tabPlaybooks')}</h2>
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-sl-heading">{t('tabPlaybooks')}</h2>
           {!readOnly && (
             <div className="flex items-center gap-1.5">
               <button
@@ -354,6 +489,18 @@ export function PlaybookManager({
             onChange={handleFileImport}
             className="hidden"
           />
+          </div>
+          <div className="flex items-center gap-1.5 text-[11px] text-sl-muted">
+            {workspaceType === 'user' ? (
+              <User className="h-3 w-3 text-sl-accent shrink-0" />
+            ) : (
+              <Users className="h-3 w-3 text-sl-muted shrink-0" />
+            )}
+            <span className="truncate">
+              {workspaceLabel ||
+                (workspaceType === 'user' ? t('workspacePersonal') : t('workspaceTeam'))}
+            </span>
+          </div>
         </div>
 
         {/* Plugin-eigene Saisonauswahl (SDK v2.0) */}
@@ -514,6 +661,11 @@ export function PlaybookManager({
             {statusError}
           </div>
         )}
+        {statusInfo && (
+          <div className="rounded-lg border border-sl-border bg-sl-elevated px-4 py-2.5 text-xs text-sl-success-text">
+            {statusInfo}
+          </div>
+        )}
 
         {!activePlaybook ? (
           <div className="rounded-xl border border-sl-border bg-sl-surface p-10 text-center space-y-3">
@@ -536,7 +688,29 @@ export function PlaybookManager({
             {/* Playbook-Kopfzeile & Aktionen */}
             <div className="flex flex-wrap items-start justify-between gap-3 border-b border-sl-border pb-3">
               <div>
-                <h2 className="text-lg font-semibold text-sl-heading">{activePlaybook.name}</h2>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-lg font-semibold text-sl-heading">{activePlaybook.name}</h2>
+                  {workspaceType === 'user' && (
+                    <span className="inline-flex items-center gap-1 rounded border border-sl-border bg-sl-canvas px-1.5 py-0.5 text-[10px] font-medium text-sl-muted">
+                      {activePlaybook.visibility === 'public_profile' ? (
+                        <>
+                          <Globe className="h-2.5 w-2.5 text-sl-accent" />
+                          {t('profileTabPublicBadge')}
+                        </>
+                      ) : activePlaybook.visibility === 'shared_users' ? (
+                        <>
+                          <Users className="h-2.5 w-2.5 text-sl-accent" />
+                          {t('profileTabSharedBadge')} ({activePlaybook.sharedWith?.length ?? 0})
+                        </>
+                      ) : (
+                        <>
+                          <Lock className="h-2.5 w-2.5" />
+                          {t('visibilityPrivate')}
+                        </>
+                      )}
+                    </span>
+                  )}
+                </div>
                 <p className="text-xs text-sl-muted mt-0.5 tabular-nums">
                   {FORMATS[activePlaybook.format]?.labelDe} · {UNIT_LABELS[activePlaybook.unit]} ·{' '}
                   Saison {activePlaybook.season} · {plays.length} Plays
@@ -545,6 +719,36 @@ export function PlaybookManager({
               </div>
 
               <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {onClonePlaybook && writableWorkspaces.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={openCloneForm}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                      showCloneForm
+                        ? 'border-sl-accent bg-sl-elevated text-sl-heading'
+                        : 'border-sl-border bg-sl-surface text-sl-primary hover:bg-sl-elevated'
+                    }`}
+                  >
+                    <FolderSync className="h-3.5 w-3.5" />
+                    {t('cloneToWorkspace')}
+                  </button>
+                )}
+
+                {workspaceType === 'user' && !readOnly && onUpdatePlaybookVisibility && (
+                  <button
+                    type="button"
+                    onClick={openShareForm}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                      showShareForm
+                        ? 'border-sl-accent bg-sl-elevated text-sl-heading'
+                        : 'border-sl-border bg-sl-surface text-sl-primary hover:bg-sl-elevated'
+                    }`}
+                  >
+                    <Share2 className="h-3.5 w-3.5" />
+                    {t('visibilityLabel')}
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={() => void onExportPlaybook(activePlaybook.id)}
@@ -594,6 +798,153 @@ export function PlaybookManager({
                 )}
               </div>
             </div>
+
+            {/* Inline-Panel: Playbook in anderen Workspace klonen (#17) */}
+            {showCloneForm && onClonePlaybook && writableWorkspaces.length > 0 && (
+              <form
+                onSubmit={handleSubmitClone}
+                className="rounded-xl border border-sl-border bg-sl-surface p-4 space-y-3"
+              >
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-semibold text-sl-heading">{t('cloneTitle')}</h3>
+                  <button
+                    type="button"
+                    onClick={() => setShowCloneForm(false)}
+                    className="text-xs text-sl-muted hover:text-sl-primary"
+                  >
+                    {t('cancel')}
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs text-sl-muted mb-1">
+                      {t('cloneTargetLabel')}
+                    </label>
+                    <select
+                      value={cloneTargetKey}
+                      onChange={(e) => setCloneTargetKey(e.target.value)}
+                      className="w-full rounded-md border border-sl-border bg-sl-canvas px-2.5 py-1.5 text-xs text-sl-primary focus:border-sl-accent focus:outline-none"
+                    >
+                      {writableWorkspaces.map((w) => (
+                        <option
+                          key={`${w.scopeType}:${w.scopeId}`}
+                          value={`${w.scopeType}:${w.scopeId}`}
+                        >
+                          {w.label}
+                          {w.isCurrent ? ' (aktuell)' : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs text-sl-muted mb-1">
+                      {t('cloneNewNameLabel')}
+                    </label>
+                    <input
+                      type="text"
+                      value={cloneName}
+                      maxLength={100}
+                      onChange={(e) => setCloneName(e.target.value)}
+                      className="w-full rounded-md border border-sl-border bg-sl-canvas px-2.5 py-1.5 text-xs text-sl-primary focus:border-sl-accent focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-sl-muted mb-1">
+                      {t('cloneSeasonLabel')}
+                    </label>
+                    <input
+                      type="text"
+                      value={cloneSeason}
+                      maxLength={20}
+                      onChange={(e) => setCloneSeason(e.target.value)}
+                      className="w-full rounded-md border border-sl-border bg-sl-canvas px-2.5 py-1.5 text-xs text-sl-primary focus:border-sl-accent focus:outline-none"
+                    />
+                  </div>
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowCloneForm(false)}
+                    className="rounded-lg border border-sl-border px-3 py-1.5 text-xs text-sl-muted hover:text-sl-primary"
+                  >
+                    {t('cancel')}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={submitting}
+                    className="rounded-lg bg-sl-accent px-4 py-1.5 text-xs font-semibold text-sl-accent-contrast hover:bg-sl-accent-hover disabled:opacity-60"
+                  >
+                    {t('cloneAction')}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {/* Inline-Panel: Profil-Freigabe & Privates Teilen (nur User-Workspace, #17) */}
+            {showShareForm && workspaceType === 'user' && !readOnly && onUpdatePlaybookVisibility && (
+              <form
+                onSubmit={handleSubmitShare}
+                className="rounded-xl border border-sl-border bg-sl-surface p-4 space-y-3"
+              >
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-semibold text-sl-heading">{t('visibilityLabel')}</h3>
+                  <button
+                    type="button"
+                    onClick={() => setShowShareForm(false)}
+                    className="text-xs text-sl-muted hover:text-sl-primary"
+                  >
+                    {t('cancel')}
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {(
+                    [
+                      { value: 'private', label: t('visibilityPrivate') },
+                      { value: 'public_profile', label: t('visibilityPublicProfile') },
+                      { value: 'shared_users', label: t('visibilitySharedUsers') },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => setShareVisibility(opt.value)}
+                      className={`rounded-lg border px-3 py-2 text-left text-xs font-medium transition-colors ${
+                        shareVisibility === opt.value
+                          ? 'border-sl-accent bg-sl-elevated text-sl-heading'
+                          : 'border-sl-border bg-sl-canvas text-sl-muted hover:text-sl-primary'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                {shareVisibility === 'shared_users' && (
+                  <input
+                    type="text"
+                    value={shareUsersInput}
+                    onChange={(e) => setShareUsersInput(e.target.value)}
+                    placeholder={t('sharedWithPlaceholder')}
+                    className="w-full rounded-md border border-sl-border bg-sl-canvas px-3 py-1.5 text-xs text-sl-primary focus:border-sl-accent focus:outline-none"
+                  />
+                )}
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowShareForm(false)}
+                    className="rounded-lg border border-sl-border px-3 py-1.5 text-xs text-sl-muted hover:text-sl-primary"
+                  >
+                    {t('cancel')}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={submitting}
+                    className="rounded-lg bg-sl-accent px-4 py-1.5 text-xs font-semibold text-sl-accent-contrast hover:bg-sl-accent-hover disabled:opacity-60"
+                  >
+                    {t('saveVisibility')}
+                  </button>
+                </div>
+              </form>
+            )}
 
             {/* Formular: Neues Play */}
             {showNewPlayForm && !readOnly && (

@@ -280,7 +280,8 @@ test('Special Teams Playbook: Standard-Formationen, automatische Perspektive und
   assert.equal(playRes.status, 201);
   assert.equal(playRes.body.play.side, 'special_teams');
   assert.equal(playRes.body.play.diagram.primarySide, 'special_teams');
-  assert.equal(playRes.body.play.diagram.fieldSpanYards, 65);
+  assert.equal(playRes.body.play.diagram.fieldSpanYards, 120);
+  assert.equal(playRes.body.play.diagram.losYardLine, 35);
   assert.equal(playRes.body.play.diagram.players.length, 22);
 });
 
@@ -379,4 +380,279 @@ test('Formationen anlegen, visuell aktualisieren (PUT), Konfliktprüfung (409) u
   const listRes = await backendPlugin.handleRequest(req('GET', '/formations'), staffCtx);
   assert.ok(!listRes.body.formations.some((f) => f.id === formId));
 });
+
+test('Multi-Scope: Persönlicher user-Workspace ohne Team, Isolation und Klonen zwischen Workspaces (Issue #17)', async () => {
+  const db = createInMemoryPlaybookDb();
+
+  const userCoachCtx = {
+    ...makeCtx(db),
+    activeScope: { type: 'user', id: 'user-coach' },
+    accessibleTeams: [
+      { id: 'team-seniors', name: 'Seniors', rolle: 'STAFF', status: 'ACTIVE' },
+      { id: 'team-readonly', name: 'ReadOnly Team', rolle: 'MEMBER', status: 'ACTIVE' },
+    ],
+    user: {
+      uuid: 'user-coach',
+      benutzername: 'coach.anna',
+      vollerName: 'Anna Coach',
+      email: 'anna@test.local',
+      istSysadmin: false,
+      preferredLocale: 'de',
+      metadata: {},
+      erstelltAm: '2026-01-01T00:00:00.000Z',
+    },
+    club: null,
+    team: null,
+    clubRolle: null,
+    effektiveTeamRolle: null,
+  };
+
+  const userReq = (method, path, body = undefined, query = {}) => ({
+    method,
+    path,
+    scope: 'user',
+    params: { userId: 'user-coach' },
+    query,
+    body,
+  });
+
+  // 1. User darf ohne Team-Kontext Playbook, Custom-Formation & Play anlegen
+  const wsRes = await backendPlugin.handleRequest(userReq('GET', '/workspaces'), userCoachCtx);
+  assert.equal(wsRes.status, 200);
+  assert.equal(wsRes.body.currentScope.scopeType, 'user');
+  assert.ok(wsRes.body.workspaces.some((w) => w.scopeType === 'user' && w.canWrite));
+  assert.ok(wsRes.body.workspaces.some((w) => w.scopeId === 'team-seniors' && w.canWrite));
+  assert.ok(wsRes.body.workspaces.some((w) => w.scopeId === 'team-readonly' && !w.canWrite));
+
+  const customFormRes = await backendPlugin.handleRequest(
+    userReq('POST', '/formations', {
+      name: 'Anna Stack Right',
+      format: '5v5 flag',
+      side: 'offense',
+      players: [
+        ['C', 0, 1],
+        ['QB', 0, 4.5],
+        ['X', -9, 1.5],
+        ['Y', 7, 1.5],
+        ['Z', 7, 3.5],
+      ],
+    }),
+    userCoachCtx
+  );
+  assert.equal(customFormRes.status, 201);
+
+  const pbRes = await backendPlugin.handleRequest(
+    userReq('POST', '/playbooks', {
+      name: 'Annas Flag Lab',
+      format: '5v5 flag',
+      unit: 'OFFENSE',
+      season: '2026',
+    }),
+    userCoachCtx
+  );
+  assert.equal(pbRes.status, 201);
+  assert.equal(pbRes.body.playbook.scopeType, 'user');
+  assert.equal(pbRes.body.playbook.scopeId, 'user-coach');
+
+  const playRes = await backendPlugin.handleRequest(
+    userReq('POST', `/playbooks/${pbRes.body.playbook.id}/plays`, {
+      name: 'Stack Mesh',
+      side: 'offense',
+      formationName: 'Anna Stack Right',
+      ballHash: 'middle',
+    }),
+    userCoachCtx
+  );
+  assert.equal(playRes.status, 201);
+
+  // 2. Strikt isoliert von anderem Benutzer und vom Team-Scope
+  const teamSeniorsCtx = makeCtx(db, {
+    teamId: 'team-seniors',
+    effektiveTeamRolle: 'STAFF',
+  });
+  const emptyTeamPbs = await backendPlugin.handleRequest(req('GET', '/playbooks'), teamSeniorsCtx);
+  assert.equal(emptyTeamPbs.body.playbooks.length, 0);
+
+  // 3. Klonen user -> team (inkl. Play & referenzierter Custom-Formation)
+  const cloneToTeam = await backendPlugin.handleRequest(
+    userReq('POST', `/playbooks/${pbRes.body.playbook.id}/clone`, {
+      targetScopeType: 'team',
+      targetScopeId: 'team-seniors',
+      name: 'Seniors Flag Install',
+    }),
+    userCoachCtx
+  );
+  assert.equal(cloneToTeam.status, 201);
+  assert.equal(cloneToTeam.body.clonedPlays, 1);
+  assert.equal(cloneToTeam.body.clonedFormations, 1);
+  assert.equal(cloneToTeam.body.playbook.scopeType, 'team');
+  assert.equal(cloneToTeam.body.playbook.clonedFromId, pbRes.body.playbook.id);
+
+  // Im Ziel-Team sichtbar inkl. geklonter Custom-Formation
+  const teamPbs = await backendPlugin.handleRequest(req('GET', '/playbooks'), teamSeniorsCtx);
+  assert.equal(teamPbs.body.playbooks.length, 1);
+  assert.equal(teamPbs.body.playbooks[0].name, 'Seniors Flag Install');
+  const teamForms = await backendPlugin.handleRequest(req('GET', '/formations'), teamSeniorsCtx);
+  assert.ok(teamForms.body.formations.some((f) => f.name === 'Anna Stack Right' && !f.isBuiltIn));
+
+  // 4. Unberechtigtes Klonen in MEMBER-Team oder fremden User-Scope -> 403
+  const forbiddenTeamClone = await backendPlugin.handleRequest(
+    userReq('POST', `/playbooks/${pbRes.body.playbook.id}/clone`, {
+      targetScopeType: 'team',
+      targetScopeId: 'team-readonly',
+    }),
+    userCoachCtx
+  );
+  assert.equal(forbiddenTeamClone.status, 403);
+
+  const forbiddenUserClone = await backendPlugin.handleRequest(
+    userReq('POST', `/playbooks/${pbRes.body.playbook.id}/clone`, {
+      targetScopeType: 'user',
+      targetScopeId: 'other-user-uuid',
+    }),
+    userCoachCtx
+  );
+  assert.equal(forbiddenUserClone.status, 403);
+});
+
+test('Profil-Tab (/u/<username>): private, public_profile und shared_users werden strikt durchgesetzt (Issue #17)', async () => {
+  const db = createInMemoryPlaybookDb();
+
+  const ownerUser = {
+    uuid: 'user-owner',
+    benutzername: 'coach.max',
+    vollerName: 'Max Headcoach',
+    email: 'max@test.local',
+    istSysadmin: false,
+    preferredLocale: 'de',
+    metadata: {},
+    erstelltAm: '2026-01-01T00:00:00.000Z',
+  };
+  const invitedUser = {
+    ...ownerUser,
+    uuid: 'user-friend',
+    benutzername: 'qb.lukas',
+    vollerName: 'Lukas QB',
+  };
+  const strangerUser = {
+    ...ownerUser,
+    uuid: 'user-stranger',
+    benutzername: 'guest.bob',
+    vollerName: 'Bob Guest',
+  };
+
+  const ownerCtx = {
+    ...makeCtx(db),
+    activeScope: { type: 'user', id: ownerUser.uuid },
+    user: ownerUser,
+    club: null,
+    team: null,
+    clubRolle: null,
+    effektiveTeamRolle: null,
+  };
+  const uReq = (method, path, body = undefined) => ({
+    method,
+    path,
+    scope: 'user',
+    params: { userId: ownerUser.uuid },
+    query: {},
+    body,
+  });
+
+  // 3 Playbooks anlegen: private, public_profile, shared_users
+  const pbPriv = await backendPlugin.handleRequest(
+    uReq('POST', '/playbooks', { name: 'Geheim', format: '5v5 flag', unit: 'OFFENSE' }),
+    ownerCtx
+  );
+  const pbPub = await backendPlugin.handleRequest(
+    uReq('POST', '/playbooks', {
+      name: 'Öffentliches Flag Buch',
+      format: '5v5 flag',
+      unit: 'OFFENSE',
+      visibility: 'public_profile',
+    }),
+    ownerCtx
+  );
+  const pbShared = await backendPlugin.handleRequest(
+    uReq('POST', '/playbooks', { name: 'QB Install', format: '5v5 flag', unit: 'OFFENSE' }),
+    ownerCtx
+  );
+  const patchShared = await backendPlugin.handleRequest(
+    uReq('PATCH', `/playbooks/${pbShared.body.playbook.id}`, {
+      visibility: 'shared_users',
+      sharedWith: ['@qb.lukas'],
+    }),
+    ownerCtx
+  );
+  assert.equal(patchShared.status, 200);
+  assert.deepEqual(patchShared.body.playbook.sharedWith, ['qb.lukas']);
+
+  const pubCtx = (viewer) => ({
+    pluginId: 'playbook',
+    manifest: backendPlugin.manifest,
+    viewer,
+    findUserByUsername: async (name) => (name === 'coach.max' ? ownerUser : null),
+  });
+
+  // Anonymer Besucher sieht nur public_profile (und niemals sharedWith-Liste)
+  const anonList = await backendPlugin.handlePublicRequest(
+    { method: 'GET', path: '/profile/coach.max/playbooks', query: {}, body: undefined },
+    db,
+    pubCtx(null)
+  );
+  assert.equal(anonList.status, 200);
+  assert.deepEqual(
+    anonList.body.playbooks.map((p) => p.name),
+    ['Öffentliches Flag Buch']
+  );
+  assert.equal(anonList.body.playbooks[0].sharedWith, undefined);
+
+  // Fremder eingeloggter Nutzer sieht ebenfalls nur public_profile
+  const strangerList = await backendPlugin.handlePublicRequest(
+    { method: 'GET', path: '/profile/coach.max/playbooks', query: {}, body: undefined },
+    db,
+    pubCtx(strangerUser)
+  );
+  assert.equal(strangerList.body.playbooks.length, 1);
+
+  // Eingeladener Nutzer (qb.lukas) sieht public_profile + shared_users, aber nicht private
+  const invitedList = await backendPlugin.handlePublicRequest(
+    { method: 'GET', path: '/profile/coach.max/playbooks', query: {}, body: undefined },
+    db,
+    pubCtx(invitedUser)
+  );
+  assert.equal(invitedList.body.playbooks.length, 2);
+  assert.ok(invitedList.body.playbooks.some((p) => p.name === 'QB Install'));
+  assert.ok(!invitedList.body.playbooks.some((p) => p.name === 'Geheim'));
+  // Empfängerliste wird Nicht-Eigentümern nicht offengelegt
+  assert.equal(invitedList.body.playbooks.find((p) => p.name === 'QB Install')?.sharedWith, undefined);
+
+  // Direkter Zugriff auf privates Playbook liefert 404 (kein Existenz-Leak)
+  const privateDirect = await backendPlugin.handlePublicRequest(
+    {
+      method: 'GET',
+      path: `/profile/coach.max/playbooks/${pbPriv.body.playbook.id}/plays`,
+      query: {},
+      body: undefined,
+    },
+    db,
+    pubCtx(invitedUser)
+  );
+  assert.equal(privateDirect.status, 404);
+
+  // Direkter Zugriff auf öffentliches Playbook klappt
+  const publicDirect = await backendPlugin.handlePublicRequest(
+    {
+      method: 'GET',
+      path: `/profile/coach.max/playbooks/${pbPub.body.playbook.id}/plays`,
+      query: {},
+      body: undefined,
+    },
+    db,
+    pubCtx(null)
+  );
+  assert.equal(publicDirect.status, 200);
+  assert.equal(publicDirect.body.playbook.id, pbPub.body.playbook.id);
+});
+
 

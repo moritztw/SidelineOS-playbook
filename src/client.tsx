@@ -12,7 +12,10 @@ import type {
   PlaySide,
   PlayUnit,
   PlaybookRecord,
+  PlaybookScopeType,
+  PlaybookVisibility,
   PlayerTuple,
+  WorkspaceTarget,
 } from './domain/types.ts';
 import { playbookApi } from './services/playbookApi.ts';
 import { FieldEditor } from './ui/FieldEditor.tsx';
@@ -20,6 +23,7 @@ import { FormationLibraryView } from './ui/FormationLibraryView.tsx';
 import { translatePlaybook } from './ui/i18n.ts';
 import { PlaybookManager } from './ui/PlaybookManager.tsx';
 import { PrintPlaybookView } from './ui/PrintPlaybookView.tsx';
+import { ProfilePlaybooksTab } from './ui/ProfilePlaybooksTab.tsx';
 
 function PlaybookMainView({ ctx }: PluginAnsichtProps) {
   const t = useCallback(
@@ -27,17 +31,39 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
     [ctx.locale]
   );
 
+  const scopeType: PlaybookScopeType =
+    ctx.activeScope?.type ??
+    (ctx.team ? 'team' : ctx.club ? 'club' : 'user');
+  const scopeId =
+    scopeType === 'user'
+      ? ctx.user?.uuid ?? ''
+      : scopeType === 'team'
+        ? ctx.team?.id ?? ''
+        : ctx.club?.id ?? '';
+  const scopeKey = `${scopeType}:${scopeId}`;
+
+  const workspaceLabel =
+    scopeType === 'user'
+      ? `${t('workspacePersonal')} · ${ctx.user.vollerName}`
+      : scopeType === 'team'
+        ? ctx.team?.name ?? t('workspaceTeam')
+        : ctx.club?.name ?? 'Club';
+
   const canWrite =
     !ctx.isReadOnly &&
-    (ctx.effektiveTeamRolle === 'TEAM_ADMIN' || ctx.effektiveTeamRolle === 'STAFF');
+    (scopeType === 'user'
+      ? Boolean(ctx.user?.uuid && scopeId === ctx.user.uuid)
+      : scopeType === 'club'
+        ? ctx.clubRolle === 'CLUB_ADMIN'
+        : ctx.effektiveTeamRolle === 'TEAM_ADMIN' || ctx.effektiveTeamRolle === 'STAFF');
   const readOnly = !canWrite;
-  const teamId = ctx.team?.id ?? '';
   const activeView = ctx.activeView || 'playbooks';
 
   const currentYear = String(new Date().getFullYear());
   const [seasons, setSeasons] = useState<string[]>([currentYear]);
   const [selectedSeason, setSelectedSeason] = useState<string>('ALL');
 
+  const [workspaces, setWorkspaces] = useState<WorkspaceTarget[]>([]);
   const [playbooks, setPlaybooks] = useState<PlaybookRecord[]>([]);
   const [activePlaybookId, setActivePlaybookId] = useState<string | null>(null);
   const [plays, setPlays] = useState<PlayRecord[]>([]);
@@ -51,15 +77,20 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
   }>({ playbook: null, plays: [] });
 
   const loadPlaybooksAndFormations = useCallback(async () => {
-    if (!teamId) return;
+    if (!scopeId) return;
     setLoading(true);
     setErrorMsg(null);
     try {
-      const [seasonInfo, pbList, formList] = await Promise.all([
+      const [wsInfo, seasonInfo, pbList, formList] = await Promise.all([
+        playbookApi.listWorkspaces(ctx.apiFetch).catch(() => ({
+          currentScope: { scopeType, scopeId },
+          workspaces: [] as WorkspaceTarget[],
+        })),
         playbookApi.listSeasons(ctx.apiFetch),
         playbookApi.listPlaybooks(ctx.apiFetch, selectedSeason),
         playbookApi.listFormations(ctx.apiFetch),
       ]);
+      setWorkspaces(wsInfo.workspaces);
       setSeasons(seasonInfo.seasons);
       setPlaybooks(pbList);
       setFormations(formList);
@@ -72,11 +103,12 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
     } finally {
       setLoading(false);
     }
-  }, [ctx.apiFetch, teamId, selectedSeason]);
+  }, [ctx.apiFetch, scopeType, scopeId, selectedSeason]);
 
   useEffect(() => {
+    setActivePlayId(null);
     void loadPlaybooksAndFormations();
-  }, [loadPlaybooksAndFormations, ctx.effektiveTeamRolle, ctx.userGroups.join(',')]);
+  }, [loadPlaybooksAndFormations, scopeKey, ctx.effektiveTeamRolle, ctx.userGroups.join(',')]);
 
   const loadPlaysForPlaybook = useCallback(
     async (playbookId: string | null) => {
@@ -99,7 +131,7 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
 
   useEffect(() => {
     void loadPlaysForPlaybook(activePlaybookId);
-  }, [activePlaybookId, loadPlaysForPlaybook]);
+  }, [activePlaybookId, scopeKey, loadPlaysForPlaybook]);
 
   const activePlay = plays.find((p) => p.id === activePlayId) ?? null;
   const activePlaybook = playbooks.find((pb) => pb.id === activePlaybookId) ?? null;
@@ -121,7 +153,9 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
     const created = await playbookApi.createPlaybook(ctx.apiFetch, data);
     setPlaybooks((prev) => [created, ...prev]);
     setSeasons((prev) =>
-      prev.includes(created.season) ? prev : [created.season, ...prev].sort((a, b) => b.localeCompare(a))
+      prev.includes(created.season)
+        ? prev
+        : [created.season, ...prev].sort((a, b) => b.localeCompare(a))
     );
     setActivePlaybookId(created.id);
   };
@@ -134,6 +168,40 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
       setActivePlaybookId(nextList[0]?.id ?? null);
       setActivePlayId(null);
     }
+  };
+
+  const handleClonePlaybook = async (
+    playbookId: string,
+    payload: {
+      targetScopeType: PlaybookScopeType;
+      targetScopeId: string;
+      name?: string;
+      season?: string;
+    }
+  ) => {
+    const res = await playbookApi.clonePlaybook(ctx.apiFetch, playbookId, payload);
+    const targetMeta = workspaces.find(
+      (w) => w.scopeType === payload.targetScopeType && w.scopeId === payload.targetScopeId
+    );
+    if (payload.targetScopeType === scopeType && payload.targetScopeId === scopeId) {
+      setPlaybooks((prev) => [res.playbook, ...prev]);
+      setActivePlaybookId(res.playbook.id);
+    }
+    return {
+      clonedPlays: res.clonedPlays,
+      clonedFormations: res.clonedFormations,
+      targetLabel: targetMeta?.label ?? `${payload.targetScopeType}:${payload.targetScopeId}`,
+    };
+  };
+
+  const handleUpdatePlaybookVisibility = async (
+    playbookId: string,
+    payload: { visibility: PlaybookVisibility; sharedWith: string[] }
+  ) => {
+    const updated = await playbookApi.updatePlaybook(ctx.apiFetch, playbookId, payload);
+    setPlaybooks((prev) =>
+      prev.map((pb) => (pb.id === playbookId ? { ...pb, ...updated } : pb))
+    );
   };
 
   const handleCreatePlay = async (data: {
@@ -320,11 +388,11 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
     setActivePlaybookId(res.playbookId);
   };
 
-  if (!ctx.team) {
+  if (!scopeId) {
     return (
       <div className="playbook-plugin-root">
         <section className="rounded-xl border border-sl-border bg-sl-surface p-8 text-center text-sm text-sl-muted">
-          Kein Team ausgewählt.
+          Kein Workspace ausgewählt.
         </section>
       </div>
     );
@@ -398,6 +466,9 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
             readOnly={readOnly}
             locale={ctx.locale}
             t={t}
+            workspaceType={scopeType}
+            workspaceLabel={workspaceLabel}
+            workspaces={workspaces}
             onChangeSeason={setSelectedSeason}
             onSelectPlaybook={(id) => {
               setActivePlaybookId(id);
@@ -409,6 +480,8 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
             }}
             onCreatePlaybook={handleCreatePlaybook}
             onDeletePlaybook={handleDeletePlaybook}
+            onClonePlaybook={handleClonePlaybook}
+            onUpdatePlaybookVisibility={handleUpdatePlaybookVisibility}
             onCreatePlay={handleCreatePlay}
             onMirrorPlay={handleMirrorPlay}
             onDeletePlay={handleDeletePlay}
@@ -422,7 +495,7 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
 
       {/* Dedizierte Druck-/PDF-Ausgabe */}
       <PrintPlaybookView
-        teamName={ctx.team.name}
+        teamName={ctx.team?.name ?? ctx.user.vollerName}
         season={activePlaybook?.season ?? selectedSeason}
         playbook={printTargets.playbook}
         plays={printTargets.plays}
@@ -434,6 +507,7 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
 const plugin: SidelinePlugin = {
   manifest: manifest as PluginManifest,
   HauptAnsicht: PlaybookMainView,
+  ProfileTab: ProfilePlaybooksTab,
 };
 
 export default plugin;

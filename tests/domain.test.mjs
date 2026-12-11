@@ -5,14 +5,20 @@ import {
   clampFieldSpanYards,
   computeFieldViewport,
   FORMATS,
+  formatYardLineLabel,
   getDefaultFieldSpanForFormation,
+  getDefaultLosYardLineForFormation,
+  getFieldSpanPresets,
   getDefaultYardLineForZone,
   getOpposingFormationSide,
   getOpposingPlayerSide,
+  getTotalFieldLengthYards,
   hashShiftYards,
   onHash,
   playerNames,
+  resolveFieldGeometry,
   resolveFieldZoneBounds,
+  resolveLosYardLine,
 } from '../src/domain/formations.ts';
 import {
   mirrorAssignments,
@@ -404,24 +410,22 @@ test('parsePlaybookBundle validiert Exporte und lehnt unsichere Payloads ab', ()
 
 test('computeFieldViewport zentriert Defense-Plays korrekt und spiegelt an der LOS (Issues #1 & #2)', () => {
   const offVp = computeFieldViewport({ primarySide: 'offense' });
-  assert.deepEqual(offVp, {
-    dirX: 1,
-    dirY: 1,
-    topYards: -18,
-    bottomYards: 10,
-    viewOffsetY: 0,
-    fieldSpanYards: 28,
-  });
+  assert.equal(offVp.dirX, 1);
+  assert.equal(offVp.dirY, 1);
+  assert.equal(offVp.topYards, -18);
+  assert.equal(offVp.bottomYards, 10);
+  assert.equal(offVp.viewOffsetY, 0);
+  assert.equal(offVp.fieldSpanYards, 28);
+  assert.equal(offVp.losYardLine, 25);
+  assert.equal(offVp.isFullField, false);
 
   const defVp = computeFieldViewport({ primarySide: 'defense' });
-  assert.deepEqual(defVp, {
-    dirX: -1,
-    dirY: -1,
-    topYards: -10,
-    bottomYards: 18,
-    viewOffsetY: 0,
-    fieldSpanYards: 28,
-  });
+  assert.equal(defVp.dirX, -1);
+  assert.equal(defVp.dirY, -1);
+  assert.equal(defVp.topYards, -10);
+  assert.equal(defVp.bottomYards, 18);
+  assert.equal(defVp.viewOffsetY, 0);
+  assert.equal(defVp.fieldSpanYards, 28);
 
   const offFlipped = computeFieldViewport({ primarySide: 'offense', flipVertical: true });
   assert.equal(offFlipped.dirX, 1);
@@ -429,10 +433,11 @@ test('computeFieldViewport zentriert Defense-Plays korrekt und spiegelt an der L
   assert.equal(offFlipped.topYards, -10);
   assert.equal(offFlipped.bottomYards, 18);
 
+  // Panning wird exakt auf die reale gegnerische Endzonen-Rücklinie (Own 25 -> Opp Endzone Back bei +86 yd) geclampt
   const panned = computeFieldViewport({ primarySide: 'defense', viewOffsetY: 99 });
-  assert.equal(panned.viewOffsetY, 30);
-  assert.equal(panned.topYards, 20);
-  assert.equal(panned.bottomYards, 48);
+  assert.equal(panned.viewOffsetY, panned.maxViewOffsetY);
+  assert.equal(panned.bottomYards, 86);
+  assert.equal(panned.topYards, 58);
 
   const { diagram } = buildInitialDiagram({
     format: '11-man tackle',
@@ -695,10 +700,15 @@ test('Special Teams Formationen & vergrößerte Spielfeld-Tiefe funktionieren du
 
   assert.equal(getOpposingFormationSide('special_teams'), 'special_teams');
   assert.equal(getOpposingPlayerSide('special_teams'), 'defense');
-  assert.equal(getDefaultFieldSpanForFormation('special_teams', 'Kickoff Return'), 65);
-  assert.equal(getDefaultFieldSpanForFormation('special_teams', 'Fieldgoal'), undefined);
+  assert.equal(getDefaultFieldSpanForFormation('special_teams', 'Kickoff Return', '11-man tackle'), 120);
+  assert.equal(getDefaultFieldSpanForFormation('special_teams', 'Kickoff Return', '5v5 flag'), 70);
+  assert.equal(getDefaultFieldSpanForFormation('special_teams', 'Punt', '11-man tackle'), 65);
+  assert.equal(getDefaultFieldSpanForFormation('special_teams', 'Fieldgoal', '11-man tackle'), undefined);
+  assert.equal(getDefaultLosYardLineForFormation('11-man tackle', 'special_teams', 'Kickoff'), 35);
+  assert.equal(getDefaultLosYardLineForFormation('11-man tackle', 'special_teams', 'Fieldgoal'), 83);
   assert.equal(clampFieldSpanYards(10), 24);
-  assert.equal(clampFieldSpanYards(120), 80);
+  assert.equal(clampFieldSpanYards(150, '11-man tackle'), 120);
+  assert.equal(clampFieldSpanYards(150, '5v5 flag'), 70);
 
   const { diagram } = buildInitialDiagram({
     format: '11-man tackle',
@@ -708,10 +718,12 @@ test('Special Teams Formationen & vergrößerte Spielfeld-Tiefe funktionieren du
     opposingPlayers: FORMATS['11-man tackle'].special_teams['Kickoff'],
     ballHash: 'middle',
     fieldSpanYards: 65,
+    losYardLine: 35,
   });
 
   assert.equal(diagram.primarySide, 'special_teams');
   assert.equal(diagram.fieldSpanYards, 65);
+  assert.equal(diagram.losYardLine, 35);
   assert.equal(diagram.players.length, 22);
   assert.equal(diagram.players.filter((p) => p.side === 'special_teams').length, 11);
   assert.equal(diagram.players.filter((p) => p.side === 'defense').length, 11);
@@ -719,10 +731,12 @@ test('Special Teams Formationen & vergrößerte Spielfeld-Tiefe funktionieren du
   const vp65 = computeFieldViewport(diagram);
   assert.equal(vp65.fieldSpanYards, 65);
   assert.equal(vp65.bottomYards - vp65.topYards, 65);
+  assert.equal(vp65.losYardLine, 35);
 
   const stSanitized = sanitizeDiagram(diagram, '11-man tackle');
   assert.equal(stSanitized?.primarySide, 'special_teams');
   assert.equal(stSanitized?.fieldSpanYards, 65);
+  assert.equal(stSanitized?.losYardLine, 35);
 
   const md = serializePlayMarkdown({
     id: 'pl-st-1',
@@ -741,6 +755,57 @@ test('Special Teams Formationen & vergrößerte Spielfeld-Tiefe funktionieren du
   assert.equal(parsed.side, 'special_teams');
   assert.equal(parsed.diagram.primarySide, 'special_teams');
   assert.equal(parsed.diagram.fieldSpanYards, 65);
+  assert.equal(parsed.diagram.losYardLine, 35);
 });
+
+test('Reales 120-yd Tackle- & 70-yd Flag-Footballfeld mit LOS-Yardline, beiden Endzonen & Gesamtfeld-Ansicht (Issue #23)', () => {
+  assert.equal(getTotalFieldLengthYards('11-man tackle'), 120);
+  assert.equal(getTotalFieldLengthYards('9-man tackle'), 120);
+  assert.equal(getTotalFieldLengthYards('5v5 flag'), 70);
+  assert.deepEqual(getFieldSpanPresets('11-man tackle'), [28, 45, 65, 90, 120]);
+  assert.deepEqual(getFieldSpanPresets('5v5 flag'), [28, 45, 65, 70]);
+
+  assert.equal(formatYardLineLabel(25, 100, 'de'), 'Eig. 25');
+  assert.equal(formatYardLineLabel(50, 100, 'de'), '50');
+  assert.equal(formatYardLineLabel(85, 100, 'de'), 'Geg. 15');
+  assert.equal(formatYardLineLabel(85, 100, 'en'), 'Opp 15');
+  assert.equal(formatYardLineLabel(40, 50, 'de'), 'Geg. 10');
+
+  // Legacy Redzone/Goalline-Plays werden sauber auf reale LOS-Yardline abgebildet
+  assert.equal(resolveLosYardLine({ format: '11-man tackle', fieldZone: 'redzone', yardLine: 15 }), 85);
+  assert.equal(resolveLosYardLine({ format: '11-man tackle', fieldZone: 'goalline', yardLine: 3 }), 97);
+  assert.equal(resolveLosYardLine({ format: '5v5 flag' }), 15);
+
+  // Geometrie an eigener 35 (Kickoff): Eigene GL = +35, Eigene EZ Back = +45, Geg. GL = -65, Geg. EZ Back = -75
+  const kickoffGeom = resolveFieldGeometry({ format: '11-man tackle', losYardLine: 35 });
+  assert.equal(kickoffGeom.ownGoalLineY, 35);
+  assert.equal(kickoffGeom.ownEndzoneBackY, 45);
+  assert.equal(kickoffGeom.oppGoalLineY, -65);
+  assert.equal(kickoffGeom.oppEndzoneBackY, -75);
+
+  // Gesamtfeld-Ansicht zeigt beide Endzonen vollständig (inkl. 1 yd Rand)
+  const fullVp = computeFieldViewport({
+    format: '11-man tackle',
+    primarySide: 'special_teams',
+    losYardLine: 35,
+    fieldSpanYards: 120,
+  });
+  assert.equal(fullVp.isFullField, true);
+  assert.equal(fullVp.fieldSpanYards, 120);
+  assert.equal(fullVp.topYards, -76);
+  assert.equal(fullVp.bottomYards, 46);
+  assert.equal(fullVp.minViewOffsetY, 0);
+  assert.equal(fullVp.maxViewOffsetY, 0);
+
+  // Backed-up an eigener 2-yd-Linie: Viewport bleibt innerhalb der eigenen Endzonen-Rücklinie (+13 yd)
+  const backedUpVp = computeFieldViewport({
+    format: '11-man tackle',
+    primarySide: 'offense',
+    losYardLine: 2,
+    viewOffsetY: 50,
+  });
+  assert.equal(backedUpVp.bottomYards, 13);
+});
+
 
 

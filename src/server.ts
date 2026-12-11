@@ -1,16 +1,20 @@
 import type {
+  PluginBackendAnfrage,
   PluginBackendAntwort,
   PluginBackendKontext,
   PluginManifest,
+  PluginPublicKontext,
   SidelineBackendPlugin,
 } from '@sidelineos/plugin-sdk';
 import manifest from '../plugin.json' with { type: 'json' };
 import sql001PlaybookInit from '../migrations/001_playbook_init.sql';
 import sql002PlaybookV2Metadata from '../migrations/002_playbook_v2_metadata.sql';
+import sql003PlaybookMultiscope from '../migrations/003_playbook_multiscope.sql';
 import {
   buildInitialDiagram,
   FORMATS,
   getDefaultFieldSpanForFormation,
+  getDefaultLosYardLineForFormation,
   getOpposingFormationSide,
   isValidFormat,
 } from './domain/formations.ts';
@@ -46,17 +50,26 @@ import type {
   PlaySide,
   PlayUnit,
   PlaybookRecord,
+  PlaybookScopeType,
+  PlaybookVisibility,
   PlayerTuple,
+  WorkspaceTarget,
 } from './domain/types.ts';
 
 interface PlaybookRow {
   id: string;
   team_id: string;
+  scope_type?: string | null;
+  scope_id?: string | null;
   season: string;
   name: string;
   format: string;
   unit: string;
   description: string;
+  visibility?: string | null;
+  shared_with_json?: string | null;
+  cloned_from_id?: string | null;
+  owner_username?: string | null;
   storage_key?: string | null;
   content_sha256?: string | null;
   created_by: string;
@@ -67,6 +80,8 @@ interface PlaybookRow {
 interface FormationRow {
   id: string;
   team_id: string;
+  scope_type?: string | null;
+  scope_id?: string | null;
   format: string;
   side: string;
   name: string;
@@ -81,6 +96,8 @@ interface PlayRow {
   id: string;
   playbook_id: string;
   team_id: string;
+  scope_type?: string | null;
+  scope_id?: string | null;
   season: string;
   name: string;
   side: string;
@@ -99,9 +116,21 @@ interface PlayRow {
   updated_at: string;
 }
 
+interface ResolvedScope {
+  scopeType: PlaybookScopeType;
+  scopeId: string;
+  legacyTeamKey: string;
+}
+
 const VALID_UNITS = new Set<PlayUnit>(['OFFENSE', 'DEFENSE', 'SPECIAL_TEAMS']);
 const VALID_SIDES = new Set<PlaySide>(['offense', 'defense', 'special_teams']);
 const VALID_HASHES = new Set<BallHash>(['left', 'middle', 'right']);
+const VALID_SCOPES = new Set<PlaybookScopeType>(['user', 'club', 'team']);
+const VALID_VISIBILITIES = new Set<PlaybookVisibility>([
+  'private',
+  'public_profile',
+  'shared_users',
+]);
 
 function defaultSeason(): string {
   return String(new Date().getFullYear());
@@ -114,21 +143,97 @@ function neueId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
-function hatSchreibRolle(ctx: PluginBackendKontext): boolean {
+function toLegacyTeamKey(scopeType: PlaybookScopeType, scopeId: string): string {
+  if (scopeType === 'team') return scopeId;
+  return `${scopeType}:${scopeId}`;
+}
+
+/**
+ * Löst den aktiven Workspace-Scope deterministisch aus dem vertrauenswürdigen
+ * Backend-Kontext auf (SDK v2.0 + SidelineOS-Core dev Multi-Scope).
+ */
+function resolveScope(req: PluginBackendAnfrage, ctx: PluginBackendKontext): ResolvedScope | null {
+  if (ctx.activeScope?.type === 'user') {
+    if (!ctx.user?.uuid) return null;
+    return {
+      scopeType: 'user',
+      scopeId: ctx.user.uuid,
+      legacyTeamKey: toLegacyTeamKey('user', ctx.user.uuid),
+    };
+  }
+  if (ctx.activeScope?.type === 'team' && ctx.team?.id) {
+    return {
+      scopeType: 'team',
+      scopeId: ctx.team.id,
+      legacyTeamKey: toLegacyTeamKey('team', ctx.team.id),
+    };
+  }
+  if (ctx.activeScope?.type === 'club' && ctx.club?.id) {
+    return {
+      scopeType: 'club',
+      scopeId: ctx.club.id,
+      legacyTeamKey: toLegacyTeamKey('club', ctx.club.id),
+    };
+  }
+
+  if (req.scope === 'user' && ctx.user?.uuid) {
+    return {
+      scopeType: 'user',
+      scopeId: ctx.user.uuid,
+      legacyTeamKey: toLegacyTeamKey('user', ctx.user.uuid),
+    };
+  }
+  if (ctx.team?.id) {
+    return {
+      scopeType: 'team',
+      scopeId: ctx.team.id,
+      legacyTeamKey: toLegacyTeamKey('team', ctx.team.id),
+    };
+  }
+  if (req.scope === 'club' && ctx.club?.id) {
+    return {
+      scopeType: 'club',
+      scopeId: ctx.club.id,
+      legacyTeamKey: toLegacyTeamKey('club', ctx.club.id),
+    };
+  }
+  if (ctx.user?.uuid) {
+    return {
+      scopeType: 'user',
+      scopeId: ctx.user.uuid,
+      legacyTeamKey: toLegacyTeamKey('user', ctx.user.uuid),
+    };
+  }
+  return null;
+}
+
+function hatSchreibRolle(ctx: PluginBackendKontext, scope: ResolvedScope): boolean {
+  if (scope.scopeType === 'user') {
+    return Boolean(ctx.user?.uuid && scope.scopeId === ctx.user.uuid);
+  }
+  if (scope.scopeType === 'club') {
+    return ctx.clubRolle === 'CLUB_ADMIN';
+  }
   return ctx.effektiveTeamRolle === 'TEAM_ADMIN' || ctx.effektiveTeamRolle === 'STAFF';
 }
 
-function pruefeSchreibzugriff(ctx: PluginBackendKontext): PluginBackendAntwort | null {
+function pruefeSchreibzugriff(
+  ctx: PluginBackendKontext,
+  scope: ResolvedScope
+): PluginBackendAntwort | null {
   if (ctx.isReadOnly) {
     return {
       status: 409,
       body: {
-        fehler: 'Dieses Team ist archiviert (Schreibschutz aktiv).',
+        fehler:
+          scope.scopeType === 'user'
+            ? 'Dieser Bereich ist aktuell schreibgeschützt.'
+            : 'Dieses Team ist archiviert (Schreibschutz aktiv).',
         code: 'TEAM_ARCHIVED_READ_ONLY',
       },
     };
   }
-  if (!hatSchreibRolle(ctx)) {
+  if (!hatSchreibRolle(ctx, scope)) {
     return {
       status: 403,
       body: { fehler: 'Nur Staff und Team-Admins dürfen Änderungen vornehmen.' },
@@ -137,13 +242,174 @@ function pruefeSchreibzugriff(ctx: PluginBackendKontext): PluginBackendAntwort |
   return null;
 }
 
+function hasStoragePermission(ctx: PluginBackendKontext, scope: ResolvedScope): boolean {
+  if (scope.scopeType === 'user') return ctx.hasPermission('storage:user-rw');
+  if (scope.scopeType === 'club') return ctx.hasPermission('storage:club-rw');
+  return ctx.hasPermission('storage:team-rw');
+}
+
+function getWorkspaceTargets(
+  ctx: PluginBackendKontext,
+  currentScope: ResolvedScope
+): WorkspaceTarget[] {
+  const targets: WorkspaceTarget[] = [];
+  const seen = new Set<string>();
+
+  if (ctx.user?.uuid) {
+    const key = `user:${ctx.user.uuid}`;
+    seen.add(key);
+    targets.push({
+      scopeType: 'user',
+      scopeId: ctx.user.uuid,
+      label: ctx.locale === 'en' ? 'Personal Workspace' : 'Mein Bereich (Persönlich)',
+      isCurrent: currentScope.scopeType === 'user' && currentScope.scopeId === ctx.user.uuid,
+      canWrite: !ctx.isReadOnly,
+    });
+  }
+
+  if (ctx.team?.id) {
+    const key = `team:${ctx.team.id}`;
+    seen.add(key);
+    const canWriteTeam =
+      !ctx.isReadOnly &&
+      ctx.team.status !== 'ARCHIVED' &&
+      (ctx.effektiveTeamRolle === 'TEAM_ADMIN' || ctx.effektiveTeamRolle === 'STAFF');
+    targets.push({
+      scopeType: 'team',
+      scopeId: ctx.team.id,
+      label: ctx.team.name,
+      isCurrent: currentScope.scopeType === 'team' && currentScope.scopeId === ctx.team.id,
+      canWrite: canWriteTeam,
+    });
+  }
+
+  if (Array.isArray(ctx.accessibleTeams)) {
+    for (const t of ctx.accessibleTeams) {
+      if (!t?.id) continue;
+      const key = `team:${t.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const canWriteTeam =
+        t.status !== 'ARCHIVED' && (t.rolle === 'TEAM_ADMIN' || t.rolle === 'STAFF');
+      targets.push({
+        scopeType: 'team',
+        scopeId: t.id,
+        label: t.name || t.id,
+        isCurrent: currentScope.scopeType === 'team' && currentScope.scopeId === t.id,
+        canWrite: canWriteTeam,
+      });
+    }
+  }
+
+  if (ctx.club?.id && ctx.clubRolle === 'CLUB_ADMIN') {
+    const key = `club:${ctx.club.id}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      targets.push({
+        scopeType: 'club',
+        scopeId: ctx.club.id,
+        label: ctx.club.name,
+        isCurrent: currentScope.scopeType === 'club' && currentScope.scopeId === ctx.club.id,
+        canWrite: !ctx.isReadOnly,
+      });
+    }
+  }
+
+  return targets;
+}
+
+function pruefeZielWorkspaceSchreibzugriff(
+  ctx: PluginBackendKontext,
+  currentScope: ResolvedScope,
+  targetScopeType: PlaybookScopeType,
+  targetScopeId: string
+): PluginBackendAntwort | null {
+  if (!VALID_SCOPES.has(targetScopeType) || !targetScopeId) {
+    return { status: 400, body: { fehler: 'Ungültiger Ziel-Workspace.' } };
+  }
+
+  if (targetScopeType === 'user') {
+    if (targetScopeId !== ctx.user?.uuid) {
+      return {
+        status: 403,
+        body: { fehler: 'Du darfst nur in deinen eigenen persönlichen Bereich klonen.' },
+      };
+    }
+    return null;
+  }
+
+  if (targetScopeType === 'team') {
+    if (ctx.team && ctx.team.id === targetScopeId) {
+      if (ctx.isReadOnly || ctx.team.status === 'ARCHIVED') {
+        return {
+          status: 409,
+          body: {
+            fehler: 'Das Ziel-Team ist archiviert (Schreibschutz aktiv).',
+            code: 'TEAM_ARCHIVED_READ_ONLY',
+          },
+        };
+      }
+      if (ctx.effektiveTeamRolle === 'TEAM_ADMIN' || ctx.effektiveTeamRolle === 'STAFF') {
+        return null;
+      }
+      return {
+        status: 403,
+        body: { fehler: 'Keine Schreibberechtigung im Ziel-Team.' },
+      };
+    }
+
+    const accessible = Array.isArray(ctx.accessibleTeams)
+      ? ctx.accessibleTeams.find((t) => t.id === targetScopeId)
+      : undefined;
+    if (!accessible) {
+      return {
+        status: 403,
+        body: { fehler: 'Kein Zugriff auf das angegebene Ziel-Team.' },
+      };
+    }
+    if (accessible.status === 'ARCHIVED') {
+      return {
+        status: 409,
+        body: {
+          fehler: 'Das Ziel-Team ist archiviert (Schreibschutz aktiv).',
+          code: 'TEAM_ARCHIVED_READ_ONLY',
+        },
+      };
+    }
+    if (accessible.rolle !== 'TEAM_ADMIN' && accessible.rolle !== 'STAFF') {
+      return {
+        status: 403,
+        body: { fehler: 'Keine Schreibberechtigung im Ziel-Team.' },
+      };
+    }
+    return null;
+  }
+
+  if (targetScopeType === 'club') {
+    if (ctx.club?.id === targetScopeId && ctx.clubRolle === 'CLUB_ADMIN' && !ctx.isReadOnly) {
+      return null;
+    }
+    return {
+      status: 403,
+      body: { fehler: 'Keine Schreibberechtigung im Ziel-Verein.' },
+    };
+  }
+
+  // Fallback (unerreichbar bei VALID_SCOPES)
+  return pruefeSchreibzugriff(ctx, currentScope);
+}
+
 /**
  * Filtert Playbooks anhand sportartagnostischer `ctx.userGroups` (SDK v2.0).
- * Erkennen die Team-Gruppen Football-Units (Offense / Defense / Special Teams),
- * sehen Mitglieder nur ihre zugewiesenen Units; sonst bleiben alle Playbooks sichtbar.
+ * Im persönlichen User-Workspace sieht der Eigentümer immer alle eigenen Playbooks.
  */
-function darfUnitSehen(ctx: PluginBackendKontext, unit: PlayUnit): boolean {
-  if (hatSchreibRolle(ctx)) return true;
+function darfUnitSehen(
+  ctx: PluginBackendKontext,
+  scope: ResolvedScope,
+  unit: PlayUnit
+): boolean {
+  if (scope.scopeType === 'user') return true;
+  if (hatSchreibRolle(ctx, scope)) return true;
   if (!Array.isArray(ctx.userGroups) || ctx.userGroups.length === 0) return true;
 
   const normalized = ctx.userGroups.map((g) =>
@@ -159,7 +425,8 @@ function darfUnitSehen(ctx: PluginBackendKontext, unit: PlayUnit): boolean {
   return erkannteUnits.has(unit);
 }
 
-function parseJsonSafe<T>(raw: string, fallback: T): T {
+function parseJsonSafe<T>(raw: string | null | undefined, fallback: T): T {
+  if (!raw) return fallback;
   try {
     return JSON.parse(raw) as T;
   } catch {
@@ -167,15 +434,57 @@ function parseJsonSafe<T>(raw: string, fallback: T): T {
   }
 }
 
-function mapPlaybook(row: PlaybookRow, playCount?: number): PlaybookRecord {
+function sanitizeSharedWith(raw: unknown): string[] {
+  const list = Array.isArray(raw)
+    ? raw
+    : typeof raw === 'string'
+      ? raw.split(/[,\n;]+/)
+      : [];
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const item of list) {
+    if (typeof item !== 'string') continue;
+    const val = item.trim().replace(/^@+/, '').toLowerCase().slice(0, 64);
+    if (!val || seen.has(val)) continue;
+    seen.add(val);
+    cleaned.push(val);
+    if (cleaned.length >= 50) break;
+  }
+  return cleaned;
+}
+
+function mapPlaybook(
+  row: PlaybookRow,
+  playCount?: number,
+  options?: { hideSharedWith?: boolean }
+): PlaybookRecord {
+  const scopeType: PlaybookScopeType = VALID_SCOPES.has(row.scope_type as PlaybookScopeType)
+    ? (row.scope_type as PlaybookScopeType)
+    : 'team';
+  const scopeId = row.scope_id || row.team_id;
+  const visibility: PlaybookVisibility = VALID_VISIBILITIES.has(
+    row.visibility as PlaybookVisibility
+  )
+    ? (row.visibility as PlaybookVisibility)
+    : 'private';
+  const sharedWith = options?.hideSharedWith
+    ? undefined
+    : parseJsonSafe<string[]>(row.shared_with_json, []);
+
   return {
     id: row.id,
     teamId: row.team_id,
+    scopeType,
+    scopeId,
     season: row.season,
     name: row.name,
     format: (isValidFormat(row.format) ? row.format : '11-man tackle') as PlayFormatKey,
     unit: (VALID_UNITS.has(row.unit as PlayUnit) ? row.unit : 'OFFENSE') as PlayUnit,
     description: row.description ?? '',
+    visibility,
+    ...(sharedWith !== undefined ? { sharedWith } : {}),
+    clonedFromId: row.cloned_from_id ?? null,
+    ownerUsername: row.owner_username ?? '',
     ...(playCount !== undefined ? { playCount } : {}),
     storageKey: row.storage_key ?? null,
     contentSha256: row.content_sha256 ?? null,
@@ -193,10 +502,16 @@ function mapPlay(row: PlayRow): PlayRecord {
     ballHash: 'middle',
     players: [],
   });
+  const scopeType: PlaybookScopeType = VALID_SCOPES.has(row.scope_type as PlaybookScopeType)
+    ? (row.scope_type as PlaybookScopeType)
+    : 'team';
+  const scopeId = row.scope_id || row.team_id;
   return {
     id: row.id,
     playbookId: row.playbook_id,
     teamId: row.team_id,
+    scopeType,
+    scopeId,
     season: row.season,
     name: row.name,
     side: (VALID_SIDES.has(row.side as PlaySide) ? row.side : 'offense') as PlaySide,
@@ -217,9 +532,15 @@ function mapPlay(row: PlayRow): PlayRecord {
 }
 
 function mapCustomFormation(row: FormationRow): FormationRecord {
+  const scopeType: PlaybookScopeType = VALID_SCOPES.has(row.scope_type as PlaybookScopeType)
+    ? (row.scope_type as PlaybookScopeType)
+    : 'team';
+  const scopeId = row.scope_id || row.team_id;
   return {
     id: row.id,
     teamId: row.team_id,
+    scopeType,
+    scopeId,
     format: (isValidFormat(row.format) ? row.format : '11-man tackle') as PlayFormatKey,
     side: (VALID_SIDES.has(row.side as PlaySide) ? row.side : 'offense') as PlaySide,
     name: row.name,
@@ -282,9 +603,10 @@ function validierePlayerTuples(raw: unknown): PlayerTuple[] | null {
 
 async function deleteStorageObjectSafe(
   ctx: PluginBackendKontext,
+  scope: ResolvedScope,
   storageKey?: string | null
 ): Promise<void> {
-  if (!storageKey || !ctx.storage || !ctx.hasPermission('storage:team-rw')) return;
+  if (!storageKey || !ctx.storage || !hasStoragePermission(ctx, scope)) return;
   try {
     await ctx.storage.deleteObject(storageKey);
   } catch {
@@ -292,19 +614,48 @@ async function deleteStorageObjectSafe(
   }
 }
 
+function viewerCanAccessProfilePlaybook(
+  pb: PlaybookRecord,
+  viewer: PluginPublicKontext['viewer']
+): { allowed: boolean; isOwner: boolean } {
+  const ownerId = pb.scopeId || pb.createdBy;
+  const ownerUsername = (pb.ownerUsername || '').toLowerCase();
+  const viewerUuid = viewer?.uuid ?? '';
+  const viewerUsername = (viewer?.benutzername ?? '').toLowerCase();
+  const isOwner = Boolean(
+    viewerUuid && (viewerUuid === ownerId || (ownerUsername && viewerUsername === ownerUsername))
+  );
+
+  if (pb.visibility === 'public_profile') {
+    return { allowed: true, isOwner };
+  }
+  if (pb.visibility === 'shared_users') {
+    if (isOwner) return { allowed: true, isOwner: true };
+    if (!viewerUuid) return { allowed: false, isOwner: false };
+    const shared = pb.sharedWith ?? [];
+    const allowed =
+      shared.includes(viewerUuid.toLowerCase()) ||
+      (Boolean(viewerUsername) && shared.includes(viewerUsername));
+    return { allowed, isOwner: false };
+  }
+  return { allowed: false, isOwner };
+}
+
 const backendPlugin: SidelineBackendPlugin = {
   manifest: manifest as PluginManifest,
   migrations: [
     { name: '001_playbook_init.sql', sql: sql001PlaybookInit },
     { name: '002_playbook_v2_metadata.sql', sql: sql002PlaybookV2Metadata },
+    { name: '003_playbook_multiscope.sql', sql: sql003PlaybookMultiscope },
   ],
 
   async handleRequest(req, ctx) {
-    if (!ctx.team) {
-      return { status: 400, body: { fehler: 'Team-Kontext fehlt für Playbook-Anfrage.' } };
+    const scope = resolveScope(req, ctx);
+    if (!scope) {
+      return { status: 400, body: { fehler: 'Workspace-Kontext fehlt für Playbook-Anfrage.' } };
     }
 
-    const teamId = ctx.team.id;
+    const { scopeType, scopeId, legacyTeamKey } = scope;
     const method = req.method.toUpperCase();
     const path = normalisierePfad(req.path || '/');
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
@@ -314,12 +665,26 @@ const backendPlugin: SidelineBackendPlugin = {
         : 'ALL';
 
     // ------------------------------------------------------------------
-    // GET /seasons — Eigenverwaltete Saisons im Plugin-Schema (SDK v2.0)
+    // GET /workspaces — Verfügbare Ziel-Workspaces für Klonen & Kontextinfo
+    // ------------------------------------------------------------------
+    if (method === 'GET' && path === '/workspaces') {
+      const workspaces = getWorkspaceTargets(ctx, scope);
+      return {
+        status: 200,
+        body: {
+          currentScope: { scopeType, scopeId },
+          workspaces,
+        },
+      };
+    }
+
+    // ------------------------------------------------------------------
+    // GET /seasons — Eigenverwaltete Saisons im aktiven Scope
     // ------------------------------------------------------------------
     if (method === 'GET' && path === '/seasons') {
       const res = await ctx.db.query<{ season: string }>(
-        `SELECT DISTINCT season FROM mod_playbook_playbooks WHERE team_id = $1 ORDER BY season DESC`,
-        [teamId]
+        `SELECT DISTINCT season FROM mod_playbook_playbooks WHERE scope_type = $1 AND scope_id = $2 ORDER BY season DESC`,
+        [scopeType, scopeId]
       );
       const current = defaultSeason();
       const set = new Set<string>([current, ...res.rows.map((r) => r.season).filter(Boolean)]);
@@ -328,23 +693,23 @@ const backendPlugin: SidelineBackendPlugin = {
     }
 
     // ------------------------------------------------------------------
-    // GET /playbooks — Liste aller Playbooks des Teams (gefiltert nach Saison & Gruppen)
+    // GET /playbooks — Liste aller Playbooks im aktiven Scope
     // ------------------------------------------------------------------
     if (method === 'GET' && path === '/playbooks') {
       const seasonAlle = querySeason === 'ALL';
       const pbRes = seasonAlle
         ? await ctx.db.query<PlaybookRow>(
-            `SELECT * FROM mod_playbook_playbooks WHERE team_id = $1 ORDER BY updated_at DESC`,
-            [teamId]
+            `SELECT * FROM mod_playbook_playbooks WHERE scope_type = $1 AND scope_id = $2 ORDER BY updated_at DESC`,
+            [scopeType, scopeId]
           )
         : await ctx.db.query<PlaybookRow>(
-            `SELECT * FROM mod_playbook_playbooks WHERE team_id = $1 AND season = $2 ORDER BY updated_at DESC`,
-            [teamId, querySeason]
+            `SELECT * FROM mod_playbook_playbooks WHERE scope_type = $1 AND scope_id = $2 AND season = $3 ORDER BY updated_at DESC`,
+            [scopeType, scopeId, querySeason]
           );
 
       const playsRes = await ctx.db.query<{ playbook_id: string }>(
-        `SELECT playbook_id FROM mod_playbook_plays WHERE team_id = $1`,
-        [teamId]
+        `SELECT playbook_id FROM mod_playbook_plays WHERE scope_type = $1 AND scope_id = $2`,
+        [scopeType, scopeId]
       );
       const countMap = new Map<string, number>();
       for (const row of playsRes.rows) {
@@ -353,16 +718,16 @@ const backendPlugin: SidelineBackendPlugin = {
 
       const playbooks = pbRes.rows
         .map((r) => mapPlaybook(r, countMap.get(r.id) ?? 0))
-        .filter((pb) => darfUnitSehen(ctx, pb.unit));
+        .filter((pb) => darfUnitSehen(ctx, scope, pb.unit));
 
       return { status: 200, body: { playbooks } };
     }
 
     // ------------------------------------------------------------------
-    // POST /playbooks — Neues Playbook anlegen (Staff / Team-Admin)
+    // POST /playbooks — Neues Playbook im aktiven Scope anlegen
     // ------------------------------------------------------------------
     if (method === 'POST' && path === '/playbooks') {
-      const denied = pruefeSchreibzugriff(ctx);
+      const denied = pruefeSchreibzugriff(ctx, scope);
       if (denied) return denied;
 
       const name = leseStringFeld(body, 'name', 100);
@@ -370,6 +735,16 @@ const backendPlugin: SidelineBackendPlugin = {
       const unit = VALID_UNITS.has(body.unit as PlayUnit) ? (body.unit as PlayUnit) : 'OFFENSE';
       const description = leseStringFeld(body, 'description', 600);
       const season = leseStringFeld(body, 'season', 20) || defaultSeason();
+      const visibility: PlaybookVisibility =
+        scopeType === 'user' && VALID_VISIBILITIES.has(body.visibility as PlaybookVisibility)
+          ? (body.visibility as PlaybookVisibility)
+          : 'private';
+      const sharedWith =
+        scopeType === 'user' && visibility === 'shared_users'
+          ? sanitizeSharedWith(body.sharedWith)
+          : [];
+      const ownerUsername =
+        scopeType === 'user' ? (ctx.user.benutzername || '').trim().toLowerCase() : '';
 
       if (!name) {
         return { status: 400, body: { fehler: 'Playbook-Name ist erforderlich.' } };
@@ -383,12 +758,18 @@ const backendPlugin: SidelineBackendPlugin = {
       const storageKey = buildPlaybookStoragePath({ id, season, name });
       const playbookDraft: PlaybookRecord = {
         id,
-        teamId,
+        teamId: legacyTeamKey,
+        scopeType,
+        scopeId,
         season,
         name,
         format,
         unit,
         description,
+        visibility,
+        sharedWith,
+        clonedFromId: null,
+        ownerUsername,
         playCount: 0,
         storageKey,
         contentSha256: null,
@@ -401,16 +782,22 @@ const backendPlugin: SidelineBackendPlugin = {
 
       await ctx.db.query(
         `INSERT INTO mod_playbook_playbooks
-          (id, team_id, season, name, format, unit, description, storage_key, content_sha256, created_by, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+          (id, team_id, scope_type, scope_id, season, name, format, unit, description, visibility, shared_with_json, cloned_from_id, owner_username, storage_key, content_sha256, created_by, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
         [
           id,
-          teamId,
+          legacyTeamKey,
+          scopeType,
+          scopeId,
           season,
           name,
           format,
           unit,
           description,
+          visibility,
+          JSON.stringify(sharedWith),
+          null,
+          ownerUsername,
           storageKey,
           contentSha256,
           ctx.user.uuid,
@@ -426,7 +813,7 @@ const backendPlugin: SidelineBackendPlugin = {
     // POST /playbooks/import — Validierten JSON-Export importieren
     // ------------------------------------------------------------------
     if (method === 'POST' && path === '/playbooks/import') {
-      const denied = pruefeSchreibzugriff(ctx);
+      const denied = pruefeSchreibzugriff(ctx, scope);
       if (denied) return denied;
 
       const rawJson = typeof body.rawJson === 'string' ? body.rawJson : JSON.stringify(body.bundle ?? '');
@@ -445,14 +832,22 @@ const backendPlugin: SidelineBackendPlugin = {
       const season = leseStringFeld(body, 'season', 20) || defaultSeason();
       const pbId = neueId('pb');
       const pbStorageKey = buildPlaybookStoragePath({ id: pbId, season, name: bundle.playbook.name });
+      const ownerUsername =
+        scopeType === 'user' ? (ctx.user.benutzername || '').trim().toLowerCase() : '';
       const pbRecord: PlaybookRecord = {
         id: pbId,
-        teamId,
+        teamId: legacyTeamKey,
+        scopeType,
+        scopeId,
         season,
         name: bundle.playbook.name,
         format: bundle.playbook.format,
         unit: bundle.playbook.unit,
         description: bundle.playbook.description,
+        visibility: 'private',
+        sharedWith: [],
+        clonedFromId: null,
+        ownerUsername,
         storageKey: pbStorageKey,
         createdBy: ctx.user.uuid,
         createdAt: now,
@@ -462,16 +857,22 @@ const backendPlugin: SidelineBackendPlugin = {
 
       await ctx.db.query(
         `INSERT INTO mod_playbook_playbooks
-          (id, team_id, season, name, format, unit, description, storage_key, content_sha256, created_by, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+          (id, team_id, scope_type, scope_id, season, name, format, unit, description, visibility, shared_with_json, cloned_from_id, owner_username, storage_key, content_sha256, created_by, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
         [
           pbId,
-          teamId,
+          legacyTeamKey,
+          scopeType,
+          scopeId,
           season,
           bundle.playbook.name,
           bundle.playbook.format,
           bundle.playbook.unit,
           bundle.playbook.description,
+          'private',
+          '[]',
+          null,
+          ownerUsername,
           pbStorageKey,
           pbSha,
           ctx.user.uuid,
@@ -491,7 +892,9 @@ const backendPlugin: SidelineBackendPlugin = {
         const fSha = await computeSha256Hex(
           serializeFormationJson({
             id: fId,
-            teamId,
+            teamId: legacyTeamKey,
+            scopeType,
+            scopeId,
             format: bundle.playbook.format,
             side: form.side,
             name: form.name,
@@ -502,13 +905,15 @@ const backendPlugin: SidelineBackendPlugin = {
         );
         await ctx.db.query(
           `INSERT INTO mod_playbook_formations
-            (id, team_id, format, side, name, players_json, storage_key, content_sha256, created_by, created_at, updated_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+            (id, team_id, scope_type, scope_id, format, side, name, players_json, storage_key, content_sha256, created_by, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
            ON CONFLICT (team_id, format, side, name)
            DO UPDATE SET players_json = EXCLUDED.players_json, storage_key = EXCLUDED.storage_key, content_sha256 = EXCLUDED.content_sha256, updated_at = EXCLUDED.updated_at`,
           [
             fId,
-            teamId,
+            legacyTeamKey,
+            scopeType,
+            scopeId,
             bundle.playbook.format,
             form.side,
             form.name,
@@ -543,12 +948,14 @@ const backendPlugin: SidelineBackendPlugin = {
 
         await ctx.db.query(
           `INSERT INTO mod_playbook_plays
-            (id, playbook_id, team_id, season, name, side, formation_name, play_type, ball_hash, tags_json, diagram_json, notes, assignments_json, storage_key, content_sha256, created_by, created_at, updated_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
+            (id, playbook_id, team_id, scope_type, scope_id, season, name, side, formation_name, play_type, ball_hash, tags_json, diagram_json, notes, assignments_json, storage_key, content_sha256, created_by, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)`,
           [
             playId,
             pbId,
-            teamId,
+            legacyTeamKey,
+            scopeType,
+            scopeId,
             season,
             play.name,
             play.side,
@@ -582,29 +989,245 @@ const backendPlugin: SidelineBackendPlugin = {
     }
 
     // ------------------------------------------------------------------
+    // Match /playbooks/:id/clone — Playbook inkl. Plays & Custom-Formationen in Ziel-Workspace klonen
+    // ------------------------------------------------------------------
+    const clonePbMatch = path.match(/^\/playbooks\/([^/]+)\/clone$/);
+    if (method === 'POST' && clonePbMatch) {
+      const pbId = clonePbMatch[1];
+      const targetScopeType = body.targetScopeType as PlaybookScopeType;
+      const targetScopeId = leseStringFeld(body, 'targetScopeId', 120);
+
+      const targetDenied = pruefeZielWorkspaceSchreibzugriff(
+        ctx,
+        scope,
+        targetScopeType,
+        targetScopeId
+      );
+      if (targetDenied) return targetDenied;
+
+      const pbRes = await ctx.db.query<PlaybookRow>(
+        `SELECT * FROM mod_playbook_playbooks WHERE id = $1 AND scope_type = $2 AND scope_id = $3`,
+        [pbId, scopeType, scopeId]
+      );
+      if (pbRes.rows.length === 0) {
+        return { status: 404, body: { fehler: 'Playbook nicht gefunden.' } };
+      }
+      const srcPb = mapPlaybook(pbRes.rows[0]);
+      if (!darfUnitSehen(ctx, scope, srcPb.unit)) {
+        return { status: 403, body: { fehler: 'Kein Zugriff auf diese Unit.' } };
+      }
+
+      const playsRes = await ctx.db.query<PlayRow>(
+        `SELECT * FROM mod_playbook_plays WHERE playbook_id = $1 AND scope_type = $2 AND scope_id = $3 ORDER BY updated_at DESC`,
+        [pbId, scopeType, scopeId]
+      );
+      const srcPlays = playsRes.rows.map(mapPlay);
+
+      const customFormsRes = await ctx.db.query<FormationRow>(
+        `SELECT * FROM mod_playbook_formations WHERE scope_type = $1 AND scope_id = $2 AND format = $3 ORDER BY name ASC`,
+        [scopeType, scopeId, srcPb.format]
+      );
+      const referencedFormNames = new Set<string>();
+      for (const p of srcPlays) {
+        if (p.formationName) referencedFormNames.add(p.formationName);
+        if (p.diagram.opposingFormation) referencedFormNames.add(p.diagram.opposingFormation);
+      }
+      const formsToClone = customFormsRes.rows
+        .map(mapCustomFormation)
+        .filter((f) => referencedFormNames.has(f.name));
+
+      const targetLegacyKey = toLegacyTeamKey(targetScopeType, targetScopeId);
+      const newName =
+        leseStringFeld(body, 'name', 100) ||
+        (targetScopeType === scopeType && targetScopeId === scopeId
+          ? `${srcPb.name} (Kopie)`
+          : srcPb.name);
+      const newSeason = leseStringFeld(body, 'season', 20) || srcPb.season || defaultSeason();
+      const newPbId = neueId('pb');
+      const now = new Date().toISOString();
+      const targetOwnerUsername =
+        targetScopeType === 'user' ? (ctx.user.benutzername || '').trim().toLowerCase() : '';
+      const newPbStorageKey = buildPlaybookStoragePath({
+        id: newPbId,
+        season: newSeason,
+        name: newName,
+      });
+
+      const clonedPlaybook: PlaybookRecord = {
+        id: newPbId,
+        teamId: targetLegacyKey,
+        scopeType: targetScopeType,
+        scopeId: targetScopeId,
+        season: newSeason,
+        name: newName,
+        format: srcPb.format,
+        unit: srcPb.unit,
+        description: srcPb.description,
+        visibility: 'private',
+        sharedWith: [],
+        clonedFromId: srcPb.id,
+        ownerUsername: targetOwnerUsername,
+        playCount: srcPlays.length,
+        storageKey: newPbStorageKey,
+        contentSha256: null,
+        createdBy: ctx.user.uuid,
+        createdAt: now,
+        updatedAt: now,
+      };
+      const pbSha = await computeSha256Hex(serializePlaybookMetaJson(clonedPlaybook));
+      clonedPlaybook.contentSha256 = pbSha;
+
+      await ctx.db.query(
+        `INSERT INTO mod_playbook_playbooks
+          (id, team_id, scope_type, scope_id, season, name, format, unit, description, visibility, shared_with_json, cloned_from_id, owner_username, storage_key, content_sha256, created_by, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
+        [
+          newPbId,
+          targetLegacyKey,
+          targetScopeType,
+          targetScopeId,
+          newSeason,
+          newName,
+          srcPb.format,
+          srcPb.unit,
+          srcPb.description,
+          'private',
+          '[]',
+          srcPb.id,
+          targetOwnerUsername,
+          newPbStorageKey,
+          pbSha,
+          ctx.user.uuid,
+          now,
+          now,
+        ]
+      );
+
+      let clonedFormations = 0;
+      for (const form of formsToClone) {
+        const fId = neueId('fm');
+        const fKey = buildFormationStoragePath({
+          id: fId,
+          format: form.format,
+          side: form.side,
+          name: form.name,
+        });
+        const fSha = await computeSha256Hex(
+          serializeFormationJson({
+            ...form,
+            id: fId,
+            teamId: targetLegacyKey,
+            scopeType: targetScopeType,
+            scopeId: targetScopeId,
+            updatedAt: now,
+          })
+        );
+        await ctx.db.query(
+          `INSERT INTO mod_playbook_formations
+            (id, team_id, scope_type, scope_id, format, side, name, players_json, storage_key, content_sha256, created_by, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+           ON CONFLICT (team_id, format, side, name)
+           DO UPDATE SET players_json = EXCLUDED.players_json, storage_key = EXCLUDED.storage_key, content_sha256 = EXCLUDED.content_sha256, updated_at = EXCLUDED.updated_at`,
+          [
+            fId,
+            targetLegacyKey,
+            targetScopeType,
+            targetScopeId,
+            form.format,
+            form.side,
+            form.name,
+            JSON.stringify(form.players),
+            fKey,
+            fSha,
+            ctx.user.uuid,
+            now,
+            now,
+          ]
+        );
+        clonedFormations += 1;
+      }
+
+      for (const p of srcPlays) {
+        const newPlayId = neueId('pl');
+        const storageKey = buildPlayStoragePath(clonedPlaybook, { id: newPlayId, name: p.name });
+        const md = serializePlayMarkdown({
+          id: newPlayId,
+          name: p.name,
+          season: newSeason,
+          side: p.side,
+          formationName: p.formationName,
+          playType: p.playType ?? '',
+          ballHash: p.ballHash,
+          tags: p.tags,
+          diagram: p.diagram,
+          notes: p.notes,
+          assignments: p.assignments,
+        });
+        const sha = await computeSha256Hex(md);
+
+        await ctx.db.query(
+          `INSERT INTO mod_playbook_plays
+            (id, playbook_id, team_id, scope_type, scope_id, season, name, side, formation_name, play_type, ball_hash, tags_json, diagram_json, notes, assignments_json, storage_key, content_sha256, created_by, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)`,
+          [
+            newPlayId,
+            newPbId,
+            targetLegacyKey,
+            targetScopeType,
+            targetScopeId,
+            newSeason,
+            p.name,
+            p.side,
+            p.formationName,
+            p.playType ?? '',
+            p.ballHash,
+            JSON.stringify(p.tags),
+            JSON.stringify(p.diagram),
+            p.notes,
+            JSON.stringify(p.assignments),
+            storageKey,
+            sha,
+            ctx.user.uuid,
+            now,
+            now,
+          ]
+        );
+      }
+
+      return {
+        status: 201,
+        body: {
+          playbook: clonedPlaybook,
+          clonedPlays: srcPlays.length,
+          clonedFormations,
+        },
+      };
+    }
+
+    // ------------------------------------------------------------------
     // Match /playbooks/:id/export
     // ------------------------------------------------------------------
     const exportMatch = path.match(/^\/playbooks\/([^/]+)\/export$/);
     if (method === 'GET' && exportMatch) {
       const pbId = exportMatch[1];
       const pbRes = await ctx.db.query<PlaybookRow>(
-        `SELECT * FROM mod_playbook_playbooks WHERE id = $1 AND team_id = $2`,
-        [pbId, teamId]
+        `SELECT * FROM mod_playbook_playbooks WHERE id = $1 AND scope_type = $2 AND scope_id = $3`,
+        [pbId, scopeType, scopeId]
       );
       if (pbRes.rows.length === 0) {
         return { status: 404, body: { fehler: 'Playbook nicht gefunden.' } };
       }
       const playbook = mapPlaybook(pbRes.rows[0]);
-      if (!darfUnitSehen(ctx, playbook.unit)) {
+      if (!darfUnitSehen(ctx, scope, playbook.unit)) {
         return { status: 403, body: { fehler: 'Kein Zugriff auf diese Unit.' } };
       }
       const playsRes = await ctx.db.query<PlayRow>(
-        `SELECT * FROM mod_playbook_plays WHERE playbook_id = $1 AND team_id = $2 ORDER BY name ASC`,
-        [pbId, teamId]
+        `SELECT * FROM mod_playbook_plays WHERE playbook_id = $1 AND scope_type = $2 AND scope_id = $3 ORDER BY name ASC`,
+        [pbId, scopeType, scopeId]
       );
       const formRes = await ctx.db.query<FormationRow>(
-        `SELECT * FROM mod_playbook_formations WHERE team_id = $1 AND format = $2`,
-        [teamId, playbook.format]
+        `SELECT * FROM mod_playbook_formations WHERE scope_type = $1 AND scope_id = $2 AND format = $3`,
+        [scopeType, scopeId, playbook.format]
       );
       const bundle = createPlaybookBundle({
         playbook,
@@ -619,13 +1242,13 @@ const backendPlugin: SidelineBackendPlugin = {
     // ------------------------------------------------------------------
     const pbPresignMatch = path.match(/^\/playbooks\/([^/]+)\/storage\/presign-upload$/);
     if (method === 'POST' && pbPresignMatch) {
-      const denied = pruefeSchreibzugriff(ctx);
+      const denied = pruefeSchreibzugriff(ctx, scope);
       if (denied) return denied;
 
       const pbId = pbPresignMatch[1];
       const pbRes = await ctx.db.query<PlaybookRow>(
-        `SELECT * FROM mod_playbook_playbooks WHERE id = $1 AND team_id = $2`,
-        [pbId, teamId]
+        `SELECT * FROM mod_playbook_playbooks WHERE id = $1 AND scope_type = $2 AND scope_id = $3`,
+        [pbId, scopeType, scopeId]
       );
       if (pbRes.rows.length === 0) {
         return { status: 404, body: { fehler: 'Playbook nicht gefunden.' } };
@@ -636,7 +1259,7 @@ const backendPlugin: SidelineBackendPlugin = {
       const contentSha256 = await computeSha256Hex(jsonContent);
       const byteLength = new TextEncoder().encode(jsonContent).byteLength;
 
-      if (!ctx.storage || !ctx.hasPermission('storage:team-rw')) {
+      if (!ctx.storage || !hasStoragePermission(ctx, scope)) {
         return {
           status: 200,
           body: { available: false, storageKey, contentSha256, content: jsonContent, byteLength },
@@ -667,13 +1290,13 @@ const backendPlugin: SidelineBackendPlugin = {
     // ------------------------------------------------------------------
     const importPlayFileMatch = path.match(/^\/playbooks\/([^/]+)\/plays\/import-file$/);
     if (method === 'POST' && importPlayFileMatch) {
-      const denied = pruefeSchreibzugriff(ctx);
+      const denied = pruefeSchreibzugriff(ctx, scope);
       if (denied) return denied;
 
       const pbId = importPlayFileMatch[1];
       const pbRes = await ctx.db.query<PlaybookRow>(
-        `SELECT * FROM mod_playbook_playbooks WHERE id = $1 AND team_id = $2`,
-        [pbId, teamId]
+        `SELECT * FROM mod_playbook_playbooks WHERE id = $1 AND scope_type = $2 AND scope_id = $3`,
+        [pbId, scopeType, scopeId]
       );
       if (pbRes.rows.length === 0) {
         return { status: 404, body: { fehler: 'Playbook nicht gefunden.' } };
@@ -711,12 +1334,14 @@ const backendPlugin: SidelineBackendPlugin = {
 
       await ctx.db.query(
         `INSERT INTO mod_playbook_plays
-          (id, playbook_id, team_id, season, name, side, formation_name, play_type, ball_hash, tags_json, diagram_json, notes, assignments_json, storage_key, content_sha256, created_by, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
+          (id, playbook_id, team_id, scope_type, scope_id, season, name, side, formation_name, play_type, ball_hash, tags_json, diagram_json, notes, assignments_json, storage_key, content_sha256, created_by, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)`,
         [
           playId,
           pbId,
-          teamId,
+          legacyTeamKey,
+          scopeType,
+          scopeId,
           playbook.season,
           parsedPlay.name,
           parsedPlay.side,
@@ -736,14 +1361,16 @@ const backendPlugin: SidelineBackendPlugin = {
       );
 
       await ctx.db.query(
-        `UPDATE mod_playbook_playbooks SET updated_at = $1 WHERE id = $2 AND team_id = $3`,
-        [now, pbId, teamId]
+        `UPDATE mod_playbook_playbooks SET updated_at = $1 WHERE id = $2 AND scope_type = $3 AND scope_id = $4`,
+        [now, pbId, scopeType, scopeId]
       );
 
       const play: PlayRecord = {
         id: playId,
         playbookId: pbId,
-        teamId,
+        teamId: legacyTeamKey,
+        scopeType,
+        scopeId,
         season: playbook.season,
         name: parsedPlay.name,
         side: parsedPlay.side,
@@ -771,27 +1398,27 @@ const backendPlugin: SidelineBackendPlugin = {
     if (pbPlaysMatch) {
       const pbId = pbPlaysMatch[1];
       const pbRes = await ctx.db.query<PlaybookRow>(
-        `SELECT * FROM mod_playbook_playbooks WHERE id = $1 AND team_id = $2`,
-        [pbId, teamId]
+        `SELECT * FROM mod_playbook_playbooks WHERE id = $1 AND scope_type = $2 AND scope_id = $3`,
+        [pbId, scopeType, scopeId]
       );
       if (pbRes.rows.length === 0) {
         return { status: 404, body: { fehler: 'Playbook nicht gefunden.' } };
       }
       const playbook = mapPlaybook(pbRes.rows[0]);
-      if (!darfUnitSehen(ctx, playbook.unit)) {
+      if (!darfUnitSehen(ctx, scope, playbook.unit)) {
         return { status: 403, body: { fehler: 'Kein Zugriff auf diese Unit.' } };
       }
 
       if (method === 'GET') {
         const playsRes = await ctx.db.query<PlayRow>(
-          `SELECT * FROM mod_playbook_plays WHERE playbook_id = $1 AND team_id = $2 ORDER BY updated_at DESC`,
-          [pbId, teamId]
+          `SELECT * FROM mod_playbook_plays WHERE playbook_id = $1 AND scope_type = $2 AND scope_id = $3 ORDER BY updated_at DESC`,
+          [pbId, scopeType, scopeId]
         );
         return { status: 200, body: { playbook, plays: playsRes.rows.map(mapPlay) } };
       }
 
       if (method === 'POST') {
-        const denied = pruefeSchreibzugriff(ctx);
+        const denied = pruefeSchreibzugriff(ctx, scope);
         if (denied) return denied;
 
         const name = leseStringFeld(body, 'name', 100);
@@ -827,8 +1454,8 @@ const backendPlugin: SidelineBackendPlugin = {
 
         if (!diagram) {
           const customRes = await ctx.db.query<FormationRow>(
-            `SELECT * FROM mod_playbook_formations WHERE team_id = $1 AND format = $2 AND side = $3 AND name = $4`,
-            [teamId, playbook.format, side, formationName]
+            `SELECT * FROM mod_playbook_formations WHERE scope_type = $1 AND scope_id = $2 AND format = $3 AND side = $4 AND name = $5`,
+            [scopeType, scopeId, playbook.format, side, formationName]
           );
           const primaryPlayers: PlayerTuple[] =
             customRes.rows.length > 0
@@ -839,8 +1466,8 @@ const backendPlugin: SidelineBackendPlugin = {
           let opposingPlayers: PlayerTuple[] | undefined;
           if (opposingFormation) {
             const customOpp = await ctx.db.query<FormationRow>(
-              `SELECT * FROM mod_playbook_formations WHERE team_id = $1 AND format = $2 AND side = $3 AND name = $4`,
-              [teamId, playbook.format, oppSide, opposingFormation]
+              `SELECT * FROM mod_playbook_formations WHERE scope_type = $1 AND scope_id = $2 AND format = $3 AND side = $4 AND name = $5`,
+              [scopeType, scopeId, playbook.format, oppSide, opposingFormation]
             );
             opposingPlayers =
               customOpp.rows.length > 0
@@ -855,7 +1482,8 @@ const backendPlugin: SidelineBackendPlugin = {
             ballHash,
             opposingFormation,
             opposingPlayers,
-            fieldSpanYards: getDefaultFieldSpanForFormation(side, formationName),
+            fieldSpanYards: getDefaultFieldSpanForFormation(side, formationName, playbook.format),
+            losYardLine: getDefaultLosYardLineForFormation(playbook.format, side, formationName),
           });
           diagram = init.diagram;
           assignments = init.assignments;
@@ -881,12 +1509,14 @@ const backendPlugin: SidelineBackendPlugin = {
 
         await ctx.db.query(
           `INSERT INTO mod_playbook_plays
-            (id, playbook_id, team_id, season, name, side, formation_name, play_type, ball_hash, tags_json, diagram_json, notes, assignments_json, storage_key, content_sha256, created_by, created_at, updated_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
+            (id, playbook_id, team_id, scope_type, scope_id, season, name, side, formation_name, play_type, ball_hash, tags_json, diagram_json, notes, assignments_json, storage_key, content_sha256, created_by, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)`,
           [
             playId,
             pbId,
-            teamId,
+            legacyTeamKey,
+            scopeType,
+            scopeId,
             playbook.season,
             name,
             side,
@@ -906,14 +1536,16 @@ const backendPlugin: SidelineBackendPlugin = {
         );
 
         await ctx.db.query(
-          `UPDATE mod_playbook_playbooks SET updated_at = $1 WHERE id = $2 AND team_id = $3`,
-          [now, pbId, teamId]
+          `UPDATE mod_playbook_playbooks SET updated_at = $1 WHERE id = $2 AND scope_type = $3 AND scope_id = $4`,
+          [now, pbId, scopeType, scopeId]
         );
 
         const play: PlayRecord = {
           id: playId,
           playbookId: pbId,
-          teamId,
+          teamId: legacyTeamKey,
+          scopeType,
+          scopeId,
           season: playbook.season,
           name,
           side,
@@ -941,58 +1573,248 @@ const backendPlugin: SidelineBackendPlugin = {
     const pbMatch = path.match(/^\/playbooks\/([^/]+)$/);
     if (pbMatch) {
       const pbId = pbMatch[1];
-      const denied = pruefeSchreibzugriff(ctx);
+      const denied = pruefeSchreibzugriff(ctx, scope);
       if (denied) return denied;
 
       if (method === 'DELETE') {
         const pbExisting = await ctx.db.query<PlaybookRow>(
-          `SELECT * FROM mod_playbook_playbooks WHERE id = $1 AND team_id = $2`,
-          [pbId, teamId]
+          `SELECT * FROM mod_playbook_playbooks WHERE id = $1 AND scope_type = $2 AND scope_id = $3`,
+          [pbId, scopeType, scopeId]
         );
         if (pbExisting.rows.length === 0) {
           return { status: 404, body: { fehler: 'Playbook nicht gefunden.' } };
         }
         const playsExisting = await ctx.db.query<PlayRow>(
-          `SELECT * FROM mod_playbook_plays WHERE playbook_id = $1 AND team_id = $2`,
-          [pbId, teamId]
+          `SELECT * FROM mod_playbook_plays WHERE playbook_id = $1 AND scope_type = $2 AND scope_id = $3`,
+          [pbId, scopeType, scopeId]
         );
         for (const row of playsExisting.rows) {
-          await deleteStorageObjectSafe(ctx, row.storage_key);
+          await deleteStorageObjectSafe(ctx, scope, row.storage_key);
         }
-        await deleteStorageObjectSafe(ctx, pbExisting.rows[0].storage_key);
+        await deleteStorageObjectSafe(ctx, scope, pbExisting.rows[0].storage_key);
 
         await ctx.db.query(
-          `DELETE FROM mod_playbook_playbooks WHERE id = $1 AND team_id = $2`,
-          [pbId, teamId]
+          `DELETE FROM mod_playbook_playbooks WHERE id = $1 AND scope_type = $2 AND scope_id = $3`,
+          [pbId, scopeType, scopeId]
         );
         return { status: 200, body: { geloescht: true } };
       }
 
       if (method === 'PATCH') {
         const existingRes = await ctx.db.query<PlaybookRow>(
-          `SELECT * FROM mod_playbook_playbooks WHERE id = $1 AND team_id = $2`,
-          [pbId, teamId]
+          `SELECT * FROM mod_playbook_playbooks WHERE id = $1 AND scope_type = $2 AND scope_id = $3`,
+          [pbId, scopeType, scopeId]
         );
         if (existingRes.rows.length === 0) {
           return { status: 404, body: { fehler: 'Playbook nicht gefunden.' } };
         }
         const prev = mapPlaybook(existingRes.rows[0]);
-        const name = leseStringFeld(body, 'name', 100);
-        const description = leseStringFeld(body, 'description', 600);
+        const name =
+          body.name !== undefined ? leseStringFeld(body, 'name', 100) : prev.name;
+        const description =
+          body.description !== undefined
+            ? leseStringFeld(body, 'description', 600)
+            : prev.description;
         if (!name) {
           return { status: 400, body: { fehler: 'Playbook-Name darf nicht leer sein.' } };
         }
+
+        let visibility: PlaybookVisibility = prev.visibility ?? 'private';
+        if (body.visibility !== undefined) {
+          if (!VALID_VISIBILITIES.has(body.visibility as PlaybookVisibility)) {
+            return { status: 400, body: { fehler: 'Ungültige Sichtbarkeit.' } };
+          }
+          if (scopeType !== 'user' && body.visibility !== 'private') {
+            return {
+              status: 400,
+              body: {
+                fehler:
+                  'Profil-Freigaben sind nur für Playbooks im persönlichen Benutzer-Workspace verfügbar.',
+              },
+            };
+          }
+          visibility = body.visibility as PlaybookVisibility;
+        }
+
+        const sharedWith =
+          visibility === 'shared_users'
+            ? body.sharedWith !== undefined
+              ? sanitizeSharedWith(body.sharedWith)
+              : prev.sharedWith ?? []
+            : [];
+
+        const ownerUsername =
+          scopeType === 'user'
+            ? (ctx.user.benutzername || prev.ownerUsername || '').trim().toLowerCase()
+            : prev.ownerUsername ?? '';
+
         const now = new Date().toISOString();
-        const storageKey = prev.storageKey || buildPlaybookStoragePath({ id: pbId, season: prev.season, name });
-        const contentSha256 = await computeSha256Hex(
-          serializePlaybookMetaJson({ ...prev, name, description, updatedAt: now })
-        );
+        const storageKey =
+          prev.storageKey || buildPlaybookStoragePath({ id: pbId, season: prev.season, name });
+        const updatedPlaybook: PlaybookRecord = {
+          ...prev,
+          name,
+          description,
+          visibility,
+          sharedWith,
+          ownerUsername,
+          storageKey,
+          updatedAt: now,
+        };
+        const contentSha256 = await computeSha256Hex(serializePlaybookMetaJson(updatedPlaybook));
+        updatedPlaybook.contentSha256 = contentSha256;
+
         await ctx.db.query(
-          `UPDATE mod_playbook_playbooks SET name = $1, description = $2, storage_key = $3, content_sha256 = $4, updated_at = $5 WHERE id = $6 AND team_id = $7`,
-          [name, description, storageKey, contentSha256, now, pbId, teamId]
+          `UPDATE mod_playbook_playbooks
+              SET name = $1, description = $2, visibility = $3, shared_with_json = $4, owner_username = $5,
+                  storage_key = $6, content_sha256 = $7, updated_at = $8
+            WHERE id = $9 AND scope_type = $10 AND scope_id = $11`,
+          [
+            name,
+            description,
+            visibility,
+            JSON.stringify(sharedWith),
+            ownerUsername,
+            storageKey,
+            contentSha256,
+            now,
+            pbId,
+            scopeType,
+            scopeId,
+          ]
         );
-        return { status: 200, body: { ok: true } };
+        return { status: 200, body: { ok: true, playbook: updatedPlaybook } };
       }
+    }
+
+    // ------------------------------------------------------------------
+    // Match /plays/:id/clone — Einzelnes Play in Ziel-Playbook (gleicher/anderer Workspace) klonen
+    // ------------------------------------------------------------------
+    const clonePlayMatch = path.match(/^\/plays\/([^/]+)\/clone$/);
+    if (method === 'POST' && clonePlayMatch) {
+      const playId = clonePlayMatch[1];
+      const targetPlaybookId = leseStringFeld(body, 'targetPlaybookId', 120);
+      if (!targetPlaybookId) {
+        return { status: 400, body: { fehler: 'Ziel-Playbook ist erforderlich.' } };
+      }
+      const targetScopeType: PlaybookScopeType = VALID_SCOPES.has(
+        body.targetScopeType as PlaybookScopeType
+      )
+        ? (body.targetScopeType as PlaybookScopeType)
+        : scopeType;
+      const targetScopeId = leseStringFeld(body, 'targetScopeId', 120) || scopeId;
+
+      const targetDenied = pruefeZielWorkspaceSchreibzugriff(
+        ctx,
+        scope,
+        targetScopeType,
+        targetScopeId
+      );
+      if (targetDenied) return targetDenied;
+
+      const srcRes = await ctx.db.query<PlayRow>(
+        `SELECT * FROM mod_playbook_plays WHERE id = $1 AND scope_type = $2 AND scope_id = $3`,
+        [playId, scopeType, scopeId]
+      );
+      if (srcRes.rows.length === 0) {
+        return { status: 404, body: { fehler: 'Play nicht gefunden.' } };
+      }
+      const srcPlay = mapPlay(srcRes.rows[0]);
+      const srcPbRes = await ctx.db.query<PlaybookRow>(
+        `SELECT * FROM mod_playbook_playbooks WHERE id = $1 AND scope_type = $2 AND scope_id = $3`,
+        [srcPlay.playbookId, scopeType, scopeId]
+      );
+      if (srcPbRes.rows.length > 0 && !darfUnitSehen(ctx, scope, mapPlaybook(srcPbRes.rows[0]).unit)) {
+        return { status: 403, body: { fehler: 'Kein Zugriff auf diese Unit.' } };
+      }
+
+      const targetPbRes = await ctx.db.query<PlaybookRow>(
+        `SELECT * FROM mod_playbook_playbooks WHERE id = $1 AND scope_type = $2 AND scope_id = $3`,
+        [targetPlaybookId, targetScopeType, targetScopeId]
+      );
+      if (targetPbRes.rows.length === 0) {
+        return { status: 404, body: { fehler: 'Ziel-Playbook nicht gefunden.' } };
+      }
+      const targetPb = mapPlaybook(targetPbRes.rows[0]);
+      if (targetPb.format !== srcPlay.diagram.format) {
+        return {
+          status: 400,
+          body: {
+            fehler: `Format-Konflikt: Play (${srcPlay.diagram.format}) passt nicht zum Ziel-Playbook (${targetPb.format}).`,
+          },
+        };
+      }
+
+      const targetLegacyKey = toLegacyTeamKey(targetScopeType, targetScopeId);
+      const newPlayId = neueId('pl');
+      const newName = leseStringFeld(body, 'name', 100) || srcPlay.name;
+      const now = new Date().toISOString();
+      const storageKey = buildPlayStoragePath(targetPb, { id: newPlayId, name: newName });
+      const md = serializePlayMarkdown({
+        id: newPlayId,
+        name: newName,
+        season: targetPb.season,
+        side: srcPlay.side,
+        formationName: srcPlay.formationName,
+        playType: srcPlay.playType ?? '',
+        ballHash: srcPlay.ballHash,
+        tags: srcPlay.tags,
+        diagram: srcPlay.diagram,
+        notes: srcPlay.notes,
+        assignments: srcPlay.assignments,
+      });
+      const contentSha256 = await computeSha256Hex(md);
+
+      await ctx.db.query(
+        `INSERT INTO mod_playbook_plays
+          (id, playbook_id, team_id, scope_type, scope_id, season, name, side, formation_name, play_type, ball_hash, tags_json, diagram_json, notes, assignments_json, storage_key, content_sha256, created_by, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)`,
+        [
+          newPlayId,
+          targetPb.id,
+          targetLegacyKey,
+          targetScopeType,
+          targetScopeId,
+          targetPb.season,
+          newName,
+          srcPlay.side,
+          srcPlay.formationName,
+          srcPlay.playType ?? '',
+          srcPlay.ballHash,
+          JSON.stringify(srcPlay.tags),
+          JSON.stringify(srcPlay.diagram),
+          srcPlay.notes,
+          JSON.stringify(srcPlay.assignments),
+          storageKey,
+          contentSha256,
+          ctx.user.uuid,
+          now,
+          now,
+        ]
+      );
+
+      await ctx.db.query(
+        `UPDATE mod_playbook_playbooks SET updated_at = $1 WHERE id = $2 AND scope_type = $3 AND scope_id = $4`,
+        [now, targetPb.id, targetScopeType, targetScopeId]
+      );
+
+      const clonedPlay: PlayRecord = {
+        ...srcPlay,
+        id: newPlayId,
+        playbookId: targetPb.id,
+        teamId: targetLegacyKey,
+        scopeType: targetScopeType,
+        scopeId: targetScopeId,
+        season: targetPb.season,
+        name: newName,
+        storageKey,
+        contentSha256,
+        storageSyncedAt: null,
+        createdBy: ctx.user.uuid,
+        createdAt: now,
+        updatedAt: now,
+      };
+      return { status: 201, body: { play: clonedPlay } };
     }
 
     // ------------------------------------------------------------------
@@ -1000,21 +1822,21 @@ const backendPlugin: SidelineBackendPlugin = {
     // ------------------------------------------------------------------
     const playPresignMatch = path.match(/^\/plays\/([^/]+)\/storage\/presign-upload$/);
     if (method === 'POST' && playPresignMatch) {
-      const denied = pruefeSchreibzugriff(ctx);
+      const denied = pruefeSchreibzugriff(ctx, scope);
       if (denied) return denied;
 
       const playId = playPresignMatch[1];
       const existing = await ctx.db.query<PlayRow>(
-        `SELECT * FROM mod_playbook_plays WHERE id = $1 AND team_id = $2`,
-        [playId, teamId]
+        `SELECT * FROM mod_playbook_plays WHERE id = $1 AND scope_type = $2 AND scope_id = $3`,
+        [playId, scopeType, scopeId]
       );
       if (existing.rows.length === 0) {
         return { status: 404, body: { fehler: 'Play nicht gefunden.' } };
       }
       const play = mapPlay(existing.rows[0]);
       const pbRes = await ctx.db.query<PlaybookRow>(
-        `SELECT * FROM mod_playbook_playbooks WHERE id = $1 AND team_id = $2`,
-        [play.playbookId, teamId]
+        `SELECT * FROM mod_playbook_playbooks WHERE id = $1 AND scope_type = $2 AND scope_id = $3`,
+        [play.playbookId, scopeType, scopeId]
       );
       const playbook = pbRes.rows[0]
         ? mapPlaybook(pbRes.rows[0])
@@ -1025,7 +1847,7 @@ const backendPlugin: SidelineBackendPlugin = {
       const contentSha256 = await computeSha256Hex(markdown);
       const byteLength = new TextEncoder().encode(markdown).byteLength;
 
-      if (!ctx.storage || !ctx.hasPermission('storage:team-rw')) {
+      if (!ctx.storage || !hasStoragePermission(ctx, scope)) {
         return {
           status: 200,
           body: {
@@ -1064,13 +1886,13 @@ const backendPlugin: SidelineBackendPlugin = {
     // ------------------------------------------------------------------
     const playConfirmMatch = path.match(/^\/plays\/([^/]+)\/storage\/confirm$/);
     if (method === 'POST' && playConfirmMatch) {
-      const denied = pruefeSchreibzugriff(ctx);
+      const denied = pruefeSchreibzugriff(ctx, scope);
       if (denied) return denied;
 
       const playId = playConfirmMatch[1];
       const existing = await ctx.db.query<PlayRow>(
-        `SELECT * FROM mod_playbook_plays WHERE id = $1 AND team_id = $2`,
-        [playId, teamId]
+        `SELECT * FROM mod_playbook_plays WHERE id = $1 AND scope_type = $2 AND scope_id = $3`,
+        [playId, scopeType, scopeId]
       );
       if (existing.rows.length === 0) {
         return { status: 404, body: { fehler: 'Play nicht gefunden.' } };
@@ -1081,8 +1903,8 @@ const backendPlugin: SidelineBackendPlugin = {
       const syncedAt = new Date().toISOString();
 
       await ctx.db.query(
-        `UPDATE mod_playbook_plays SET storage_key = $1, content_sha256 = $2, storage_synced_at = $3 WHERE id = $4 AND team_id = $5`,
-        [storageKey, contentSha256, syncedAt, playId, teamId]
+        `UPDATE mod_playbook_plays SET storage_key = $1, content_sha256 = $2, storage_synced_at = $3 WHERE id = $4 AND scope_type = $5 AND scope_id = $6`,
+        [storageKey, contentSha256, syncedAt, playId, scopeType, scopeId]
       );
 
       return {
@@ -1105,18 +1927,18 @@ const backendPlugin: SidelineBackendPlugin = {
     if (method === 'GET' && playFileMatch) {
       const playId = playFileMatch[1];
       const existing = await ctx.db.query<PlayRow>(
-        `SELECT * FROM mod_playbook_plays WHERE id = $1 AND team_id = $2`,
-        [playId, teamId]
+        `SELECT * FROM mod_playbook_plays WHERE id = $1 AND scope_type = $2 AND scope_id = $3`,
+        [playId, scopeType, scopeId]
       );
       if (existing.rows.length === 0) {
         return { status: 404, body: { fehler: 'Play nicht gefunden.' } };
       }
       const play = mapPlay(existing.rows[0]);
       const pbRes = await ctx.db.query<PlaybookRow>(
-        `SELECT * FROM mod_playbook_playbooks WHERE id = $1 AND team_id = $2`,
-        [play.playbookId, teamId]
+        `SELECT * FROM mod_playbook_playbooks WHERE id = $1 AND scope_type = $2 AND scope_id = $3`,
+        [play.playbookId, scopeType, scopeId]
       );
-      if (pbRes.rows.length > 0 && !darfUnitSehen(ctx, mapPlaybook(pbRes.rows[0]).unit)) {
+      if (pbRes.rows.length > 0 && !darfUnitSehen(ctx, scope, mapPlaybook(pbRes.rows[0]).unit)) {
         return { status: 403, body: { fehler: 'Kein Zugriff auf diese Unit.' } };
       }
       const playbook = pbRes.rows[0]
@@ -1129,7 +1951,7 @@ const backendPlugin: SidelineBackendPlugin = {
       const contentSha256 = await computeSha256Hex(markdown);
 
       let downloadUrl: string | undefined;
-      if (ctx.storage && ctx.hasPermission('storage:team-rw') && play.storageSyncedAt) {
+      if (ctx.storage && hasStoragePermission(ctx, scope) && play.storageSyncedAt) {
         try {
           const signed = await ctx.storage.getSignedDownloadUrl({ objectPath: storageKey });
           downloadUrl = signed.url;
@@ -1156,21 +1978,21 @@ const backendPlugin: SidelineBackendPlugin = {
     // ------------------------------------------------------------------
     const mirrorMatch = path.match(/^\/plays\/([^/]+)\/mirror$/);
     if (method === 'POST' && mirrorMatch) {
-      const denied = pruefeSchreibzugriff(ctx);
+      const denied = pruefeSchreibzugriff(ctx, scope);
       if (denied) return denied;
 
       const playId = mirrorMatch[1];
       const existing = await ctx.db.query<PlayRow>(
-        `SELECT * FROM mod_playbook_plays WHERE id = $1 AND team_id = $2`,
-        [playId, teamId]
+        `SELECT * FROM mod_playbook_plays WHERE id = $1 AND scope_type = $2 AND scope_id = $3`,
+        [playId, scopeType, scopeId]
       );
       if (existing.rows.length === 0) {
         return { status: 404, body: { fehler: 'Play nicht gefunden.' } };
       }
       const src = mapPlay(existing.rows[0]);
       const pbRes = await ctx.db.query<PlaybookRow>(
-        `SELECT * FROM mod_playbook_playbooks WHERE id = $1 AND team_id = $2`,
-        [src.playbookId, teamId]
+        `SELECT * FROM mod_playbook_playbooks WHERE id = $1 AND scope_type = $2 AND scope_id = $3`,
+        [src.playbookId, scopeType, scopeId]
       );
       const playbook = pbRes.rows[0]
         ? mapPlaybook(pbRes.rows[0])
@@ -1201,12 +2023,14 @@ const backendPlugin: SidelineBackendPlugin = {
 
       await ctx.db.query(
         `INSERT INTO mod_playbook_plays
-          (id, playbook_id, team_id, season, name, side, formation_name, play_type, ball_hash, tags_json, diagram_json, notes, assignments_json, storage_key, content_sha256, created_by, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
+          (id, playbook_id, team_id, scope_type, scope_id, season, name, side, formation_name, play_type, ball_hash, tags_json, diagram_json, notes, assignments_json, storage_key, content_sha256, created_by, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)`,
         [
           newId,
           src.playbookId,
-          teamId,
+          legacyTeamKey,
+          scopeType,
+          scopeId,
           src.season,
           newName,
           src.side,
@@ -1250,37 +2074,37 @@ const backendPlugin: SidelineBackendPlugin = {
     const playMatch = path.match(/^\/plays\/([^/]+)$/);
     if (playMatch) {
       const playId = playMatch[1];
-      const denied = pruefeSchreibzugriff(ctx);
+      const denied = pruefeSchreibzugriff(ctx, scope);
       if (denied) return denied;
 
       if (method === 'DELETE') {
         const existingRes = await ctx.db.query<PlayRow>(
-          `SELECT * FROM mod_playbook_plays WHERE id = $1 AND team_id = $2`,
-          [playId, teamId]
+          `SELECT * FROM mod_playbook_plays WHERE id = $1 AND scope_type = $2 AND scope_id = $3`,
+          [playId, scopeType, scopeId]
         );
         if (existingRes.rows.length === 0) {
           return { status: 404, body: { fehler: 'Play nicht gefunden.' } };
         }
-        await deleteStorageObjectSafe(ctx, existingRes.rows[0].storage_key);
+        await deleteStorageObjectSafe(ctx, scope, existingRes.rows[0].storage_key);
         await ctx.db.query(
-          `DELETE FROM mod_playbook_plays WHERE id = $1 AND team_id = $2`,
-          [playId, teamId]
+          `DELETE FROM mod_playbook_plays WHERE id = $1 AND scope_type = $2 AND scope_id = $3`,
+          [playId, scopeType, scopeId]
         );
         return { status: 200, body: { geloescht: true } };
       }
 
       if (method === 'PUT') {
         const existingRes = await ctx.db.query<PlayRow>(
-          `SELECT * FROM mod_playbook_plays WHERE id = $1 AND team_id = $2`,
-          [playId, teamId]
+          `SELECT * FROM mod_playbook_plays WHERE id = $1 AND scope_type = $2 AND scope_id = $3`,
+          [playId, scopeType, scopeId]
         );
         if (existingRes.rows.length === 0) {
           return { status: 404, body: { fehler: 'Play nicht gefunden.' } };
         }
         const prev = mapPlay(existingRes.rows[0]);
         const pbRes = await ctx.db.query<PlaybookRow>(
-          `SELECT * FROM mod_playbook_playbooks WHERE id = $1 AND team_id = $2`,
-          [prev.playbookId, teamId]
+          `SELECT * FROM mod_playbook_playbooks WHERE id = $1 AND scope_type = $2 AND scope_id = $3`,
+          [prev.playbookId, scopeType, scopeId]
         );
         const playbook = pbRes.rows[0]
           ? mapPlaybook(pbRes.rows[0])
@@ -1342,7 +2166,7 @@ const backendPlugin: SidelineBackendPlugin = {
              SET name = $1, formation_name = $2, play_type = $3, ball_hash = $4, tags_json = $5,
                  diagram_json = $6, notes = $7, assignments_json = $8,
                  storage_key = $9, content_sha256 = $10, storage_synced_at = NULL, updated_at = $11
-           WHERE id = $12 AND team_id = $13`,
+           WHERE id = $12 AND scope_type = $13 AND scope_id = $14`,
           [
             name,
             formationName,
@@ -1356,7 +2180,8 @@ const backendPlugin: SidelineBackendPlugin = {
             contentSha256,
             now,
             playId,
-            teamId,
+            scopeType,
+            scopeId,
           ]
         );
 
@@ -1380,18 +2205,18 @@ const backendPlugin: SidelineBackendPlugin = {
     }
 
     // ------------------------------------------------------------------
-    // GET & POST /formations — Built-in + benutzerdefinierte Team-Formationen
+    // GET & POST /formations — Built-in + benutzerdefinierte Formationen im Scope
     // ------------------------------------------------------------------
     if (method === 'GET' && path === '/formations') {
       const formatFilter = isValidFormat(req.query?.format) ? req.query.format : undefined;
       const customRes = formatFilter
         ? await ctx.db.query<FormationRow>(
-            `SELECT * FROM mod_playbook_formations WHERE team_id = $1 AND format = $2 ORDER BY name ASC`,
-            [teamId, formatFilter]
+            `SELECT * FROM mod_playbook_formations WHERE scope_type = $1 AND scope_id = $2 AND format = $3 ORDER BY name ASC`,
+            [scopeType, scopeId, formatFilter]
           )
         : await ctx.db.query<FormationRow>(
-            `SELECT * FROM mod_playbook_formations WHERE team_id = $1 ORDER BY name ASC`,
-            [teamId]
+            `SELECT * FROM mod_playbook_formations WHERE scope_type = $1 AND scope_id = $2 ORDER BY name ASC`,
+            [scopeType, scopeId]
           );
 
       const formations = [
@@ -1402,7 +2227,7 @@ const backendPlugin: SidelineBackendPlugin = {
     }
 
     if (method === 'POST' && path === '/formations') {
-      const denied = pruefeSchreibzugriff(ctx);
+      const denied = pruefeSchreibzugriff(ctx, scope);
       if (denied) return denied;
 
       const name = leseStringFeld(body, 'name', 80);
@@ -1414,15 +2239,17 @@ const backendPlugin: SidelineBackendPlugin = {
       }
 
       const existingSame = await ctx.db.query<FormationRow>(
-        `SELECT * FROM mod_playbook_formations WHERE team_id = $1 AND format = $2 AND side = $3 AND name = $4`,
-        [teamId, format, side, name]
+        `SELECT * FROM mod_playbook_formations WHERE scope_type = $1 AND scope_id = $2 AND format = $3 AND side = $4 AND name = $5`,
+        [scopeType, scopeId, format, side, name]
       );
       const id = existingSame.rows[0]?.id ?? neueId('fm');
       const now = new Date().toISOString();
       const storageKey = buildFormationStoragePath({ id, format, side: side as PlaySide, name });
       const formation: FormationRecord = {
         id,
-        teamId,
+        teamId: legacyTeamKey,
+        scopeType,
+        scopeId,
         format,
         side: side as PlaySide,
         name,
@@ -1438,13 +2265,15 @@ const backendPlugin: SidelineBackendPlugin = {
 
       await ctx.db.query(
         `INSERT INTO mod_playbook_formations
-          (id, team_id, format, side, name, players_json, storage_key, content_sha256, created_by, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+          (id, team_id, scope_type, scope_id, format, side, name, players_json, storage_key, content_sha256, created_by, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
          ON CONFLICT (team_id, format, side, name)
          DO UPDATE SET players_json = EXCLUDED.players_json, storage_key = EXCLUDED.storage_key, content_sha256 = EXCLUDED.content_sha256, updated_at = EXCLUDED.updated_at`,
         [
           id,
-          teamId,
+          legacyTeamKey,
+          scopeType,
+          scopeId,
           format,
           side,
           name,
@@ -1464,12 +2293,12 @@ const backendPlugin: SidelineBackendPlugin = {
       const fId = formItemMatch[1];
 
       if (method === 'PUT') {
-        const denied = pruefeSchreibzugriff(ctx);
+        const denied = pruefeSchreibzugriff(ctx, scope);
         if (denied) return denied;
 
         const existing = await ctx.db.query<FormationRow>(
-          `SELECT * FROM mod_playbook_formations WHERE id = $1 AND team_id = $2`,
-          [fId, teamId]
+          `SELECT * FROM mod_playbook_formations WHERE id = $1 AND scope_type = $2 AND scope_id = $3`,
+          [fId, scopeType, scopeId]
         );
         if (existing.rows.length === 0) {
           return { status: 404, body: { fehler: 'Eigene Formation nicht gefunden.' } };
@@ -1486,13 +2315,13 @@ const backendPlugin: SidelineBackendPlugin = {
         }
 
         const conflict = await ctx.db.query<FormationRow>(
-          `SELECT * FROM mod_playbook_formations WHERE team_id = $1 AND format = $2 AND side = $3 AND name = $4`,
-          [teamId, format, side, name]
+          `SELECT * FROM mod_playbook_formations WHERE scope_type = $1 AND scope_id = $2 AND format = $3 AND side = $4 AND name = $5`,
+          [scopeType, scopeId, format, side, name]
         );
         if (conflict.rows.some((r) => r.id !== fId)) {
           return {
             status: 409,
-            body: { fehler: `Eine Team-Formation mit dem Namen „${name}“ existiert bereits.` },
+            body: { fehler: `Eine Formation mit dem Namen „${name}“ existiert bereits.` },
           };
         }
 
@@ -1500,7 +2329,9 @@ const backendPlugin: SidelineBackendPlugin = {
         const storageKey = buildFormationStoragePath({ id: fId, format, side: side as PlaySide, name });
         const formation: FormationRecord = {
           id: fId,
-          teamId,
+          teamId: legacyTeamKey,
+          scopeType,
+          scopeId,
           format,
           side: side as PlaySide,
           name,
@@ -1517,7 +2348,7 @@ const backendPlugin: SidelineBackendPlugin = {
         await ctx.db.query(
           `UPDATE mod_playbook_formations
              SET name = $1, format = $2, side = $3, players_json = $4, storage_key = $5, content_sha256 = $6, updated_at = $7
-           WHERE id = $8 AND team_id = $9`,
+           WHERE id = $8 AND scope_type = $9 AND scope_id = $10`,
           [
             name,
             format,
@@ -1527,33 +2358,139 @@ const backendPlugin: SidelineBackendPlugin = {
             contentSha256,
             now,
             fId,
-            teamId,
+            scopeType,
+            scopeId,
           ]
         );
         return { status: 200, body: { formation } };
       }
 
       if (method === 'DELETE') {
-        const denied = pruefeSchreibzugriff(ctx);
+        const denied = pruefeSchreibzugriff(ctx, scope);
         if (denied) return denied;
 
         const existing = await ctx.db.query<FormationRow>(
-          `SELECT * FROM mod_playbook_formations WHERE id = $1 AND team_id = $2`,
-          [fId, teamId]
+          `SELECT * FROM mod_playbook_formations WHERE id = $1 AND scope_type = $2 AND scope_id = $3`,
+          [fId, scopeType, scopeId]
         );
         if (existing.rows.length === 0) {
           return { status: 404, body: { fehler: 'Eigene Formation nicht gefunden.' } };
         }
-        await deleteStorageObjectSafe(ctx, existing.rows[0].storage_key);
+        await deleteStorageObjectSafe(ctx, scope, existing.rows[0].storage_key);
         await ctx.db.query(
-          `DELETE FROM mod_playbook_formations WHERE id = $1 AND team_id = $2`,
-          [fId, teamId]
+          `DELETE FROM mod_playbook_formations WHERE id = $1 AND scope_type = $2 AND scope_id = $3`,
+          [fId, scopeType, scopeId]
         );
         return { status: 200, body: { geloescht: true } };
       }
     }
 
     return { status: 404, body: { fehler: `Unbekannter Endpunkt: ${method} ${path}` } };
+  },
+
+  async handlePublicRequest(req, db, publicCtx) {
+    const method = req.method.toUpperCase();
+    const path = normalisierePfad(req.path || '/');
+
+    if (method !== 'GET') {
+      return { status: 405, body: { fehler: 'Nur Lesezugriffe auf öffentliche Profil-Routen erlaubt.' } };
+    }
+
+    // GET /profile/:username/playbooks/:id/plays
+    const profilePlaysMatch = path.match(/^\/profile\/([^/]+)\/playbooks\/([^/]+)\/plays$/);
+    if (profilePlaysMatch) {
+      const username = decodeURIComponent(profilePlaysMatch[1]).trim().toLowerCase();
+      const pbId = decodeURIComponent(profilePlaysMatch[2]).trim();
+      if (!username || !pbId) {
+        return { status: 400, body: { fehler: 'Ungültige Profil-Anfrage.' } };
+      }
+
+      const owner = publicCtx.findUserByUsername
+        ? await publicCtx.findUserByUsername(username)
+        : null;
+
+      const pbRes = owner?.uuid
+        ? await db.query<PlaybookRow>(
+            `SELECT * FROM mod_playbook_playbooks WHERE id = $1 AND scope_type = 'user' AND scope_id = $2`,
+            [pbId, owner.uuid]
+          )
+        : await db.query<PlaybookRow>(
+            `SELECT * FROM mod_playbook_playbooks WHERE id = $1 AND scope_type = 'user' AND LOWER(owner_username) = $2`,
+            [pbId, username]
+          );
+
+      if (pbRes.rows.length === 0) {
+        return { status: 404, body: { fehler: 'Playbook nicht gefunden.' } };
+      }
+      const rawPb = mapPlaybook(pbRes.rows[0]);
+      const access = viewerCanAccessProfilePlaybook(rawPb, publicCtx.viewer);
+      if (!access.allowed) {
+        return { status: 404, body: { fehler: 'Playbook nicht gefunden.' } };
+      }
+
+      const playsRes = await db.query<PlayRow>(
+        `SELECT * FROM mod_playbook_plays WHERE playbook_id = $1 AND scope_type = 'user' AND scope_id = $2 ORDER BY updated_at DESC`,
+        [rawPb.id, rawPb.scopeId || rawPb.teamId]
+      );
+      const safePb = mapPlaybook(pbRes.rows[0], playsRes.rows.length, {
+        hideSharedWith: !access.isOwner,
+      });
+      return {
+        status: 200,
+        body: {
+          playbook: safePb,
+          plays: playsRes.rows.map(mapPlay),
+        },
+      };
+    }
+
+    // GET /profile/:username/playbooks
+    const profileListMatch = path.match(/^\/profile\/([^/]+)\/playbooks$/);
+    if (profileListMatch) {
+      const username = decodeURIComponent(profileListMatch[1]).trim().toLowerCase();
+      if (!username) {
+        return { status: 400, body: { fehler: 'Benutzername fehlt.' } };
+      }
+
+      const owner = publicCtx.findUserByUsername
+        ? await publicCtx.findUserByUsername(username)
+        : null;
+
+      const pbRes = owner?.uuid
+        ? await db.query<PlaybookRow>(
+            `SELECT * FROM mod_playbook_playbooks WHERE scope_type = 'user' AND scope_id = $1 ORDER BY updated_at DESC`,
+            [owner.uuid]
+          )
+        : await db.query<PlaybookRow>(
+            `SELECT * FROM mod_playbook_playbooks WHERE scope_type = 'user' AND LOWER(owner_username) = $1 ORDER BY updated_at DESC`,
+            [username]
+          );
+
+      const accessibleRows: Array<{ row: PlaybookRow; isOwner: boolean }> = [];
+      for (const row of pbRes.rows) {
+        const mapped = mapPlaybook(row);
+        const access = viewerCanAccessProfilePlaybook(mapped, publicCtx.viewer);
+        if (access.allowed) {
+          accessibleRows.push({ row, isOwner: access.isOwner });
+        }
+      }
+
+      const playbooks: PlaybookRecord[] = [];
+      for (const item of accessibleRows) {
+        const scopeIdVal = item.row.scope_id || item.row.team_id;
+        const playsRes = await db.query<PlayRow>(
+          `SELECT * FROM mod_playbook_plays WHERE playbook_id = $1 AND scope_type = 'user' AND scope_id = $2 ORDER BY updated_at DESC`,
+          [item.row.id, scopeIdVal]
+        );
+        playbooks.push(
+          mapPlaybook(item.row, playsRes.rows.length, { hideSharedWith: !item.isOwner })
+        );
+      }
+
+      return { status: 200, body: { username, playbooks } };
+    }
+
+    return { status: 404, body: { fehler: `Unbekannter öffentlicher Endpunkt: ${method} ${path}` } };
   },
 };
 

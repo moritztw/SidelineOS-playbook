@@ -9,7 +9,10 @@ import type {
   PlayUnit,
   PlaybookExportBundle,
   PlaybookRecord,
+  PlaybookScopeType,
+  PlaybookVisibility,
   PlayerTuple,
+  WorkspaceTarget,
 } from '../domain/types.ts';
 
 export type PluginApiFetch = (subPfad: string, init?: RequestInit) => Promise<Response>;
@@ -110,6 +113,13 @@ async function syncPlaybookMetaToStorage(
 }
 
 export const playbookApi = {
+  async listWorkspaces(apiFetch: PluginApiFetch): Promise<{
+    currentScope: { scopeType: PlaybookScopeType; scopeId: string };
+    workspaces: WorkspaceTarget[];
+  }> {
+    return requestJson(apiFetch, '/workspaces');
+  },
+
   async listSeasons(apiFetch: PluginApiFetch): Promise<{ seasons: string[]; defaultSeason: string }> {
     return requestJson(apiFetch, '/seasons');
   },
@@ -128,6 +138,8 @@ export const playbookApi = {
       unit: PlayUnit;
       season: string;
       description?: string;
+      visibility?: PlaybookVisibility;
+      sharedWith?: string[];
     }
   ): Promise<PlaybookRecord> {
     const res = await requestJson<{ playbook: PlaybookRecord }>(apiFetch, '/playbooks', {
@@ -136,6 +148,87 @@ export const playbookApi = {
     });
     void syncPlaybookMetaToStorage(apiFetch, res.playbook.id);
     return res.playbook;
+  },
+
+  async updatePlaybook(
+    apiFetch: PluginApiFetch,
+    playbookId: string,
+    data: {
+      name?: string;
+      description?: string;
+      visibility?: PlaybookVisibility;
+      sharedWith?: string[];
+    }
+  ): Promise<PlaybookRecord> {
+    const res = await requestJson<{ playbook: PlaybookRecord }>(
+      apiFetch,
+      `/playbooks/${encodeURIComponent(playbookId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(data),
+      }
+    );
+    void syncPlaybookMetaToStorage(apiFetch, playbookId);
+    return res.playbook;
+  },
+
+  async clonePlaybook(
+    apiFetch: PluginApiFetch,
+    playbookId: string,
+    data: {
+      targetScopeType: PlaybookScopeType;
+      targetScopeId: string;
+      name?: string;
+      season?: string;
+    }
+  ): Promise<{
+    playbook: PlaybookRecord;
+    clonedPlays: number;
+    clonedFormations: number;
+  }> {
+    return requestJson(apiFetch, `/playbooks/${encodeURIComponent(playbookId)}/clone`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  },
+
+  async clonePlay(
+    apiFetch: PluginApiFetch,
+    playId: string,
+    data: {
+      targetPlaybookId: string;
+      targetScopeType?: PlaybookScopeType;
+      targetScopeId?: string;
+      name?: string;
+    }
+  ): Promise<PlayRecord> {
+    const res = await requestJson<{ play: PlayRecord }>(
+      apiFetch,
+      `/plays/${encodeURIComponent(playId)}/clone`,
+      {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }
+    );
+    return res.play;
+  },
+
+  async listProfilePlaybooks(
+    apiFetch: PluginApiFetch,
+    username: string
+  ): Promise<{ username: string; playbooks: PlaybookRecord[] }> {
+    return requestJson(apiFetch, `/profile/${encodeURIComponent(username)}/playbooks`);
+  },
+
+  async listProfilePlaybookPlays(
+    apiFetch: PluginApiFetch,
+    username: string,
+    playbookId: string
+  ): Promise<{ playbook: PlaybookRecord; plays: PlayRecord[] }> {
+    return requestJson(
+      apiFetch,
+      `/profile/${encodeURIComponent(username)}/playbooks/${encodeURIComponent(playbookId)}/plays`
+    );
   },
 
   async deletePlaybook(apiFetch: PluginApiFetch, playbookId: string): Promise<void> {

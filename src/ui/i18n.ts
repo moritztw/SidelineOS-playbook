@@ -86,6 +86,9 @@ export type PlaybookTextKey =
   | 'fieldZoneRedzone'
   | 'fieldZoneGoalline'
   | 'yardLineLabel'
+  | 'fullFieldOption'
+  | 'drawActionButton'
+  | 'viewShiftLabel'
   | 'assignments'
   | 'coachingNotes'
   | 'tagsLabel'
@@ -126,7 +129,26 @@ export type PlaybookTextKey =
   | 'editFormation'
   | 'duplicateFormation'
   | 'loadTemplateLabel'
-  | 'addPlayer';
+  | 'addPlayer'
+  | 'workspacePersonal'
+  | 'workspaceTeam'
+  | 'cloneToWorkspace'
+  | 'cloneTitle'
+  | 'cloneTargetLabel'
+  | 'cloneNewNameLabel'
+  | 'cloneSeasonLabel'
+  | 'cloneAction'
+  | 'cloneSuccess'
+  | 'visibilityLabel'
+  | 'visibilityPrivate'
+  | 'visibilityPublicProfile'
+  | 'visibilitySharedUsers'
+  | 'sharedWithPlaceholder'
+  | 'saveVisibility'
+  | 'profileTabTitle'
+  | 'profileTabEmpty'
+  | 'profileTabPublicBadge'
+  | 'profileTabSharedBadge';
 
 export const PLAYBOOK_WOERTERBUCH: Record<UnterstuetzteSprache, Record<PlaybookTextKey, string>> = {
   de: {
@@ -215,6 +237,9 @@ export const PLAYBOOK_WOERTERBUCH: Record<UnterstuetzteSprache, Record<PlaybookT
     fieldZoneRedzone: 'Redzone',
     fieldZoneGoalline: 'Goalline',
     yardLineLabel: 'LOS-Linie',
+    fullFieldOption: 'Gesamtfeld',
+    drawActionButton: 'Zeichnen',
+    viewShiftLabel: 'Ansicht',
     assignments: 'Spieler-Assignments',
     coachingNotes: 'Coaching-Notizen & Reads',
     tagsLabel: 'Tags (kommagetrennt)',
@@ -256,6 +281,25 @@ export const PLAYBOOK_WOERTERBUCH: Record<UnterstuetzteSprache, Record<PlaybookT
     duplicateFormation: 'Kopieren & anpassen',
     loadTemplateLabel: 'Vorlage übernehmen',
     addPlayer: 'Spieler',
+    workspacePersonal: 'Persönlicher Workspace',
+    workspaceTeam: 'Team-Workspace',
+    cloneToWorkspace: 'Klonen',
+    cloneTitle: 'Playbook in Workspace klonen',
+    cloneTargetLabel: 'Ziel-Workspace',
+    cloneNewNameLabel: 'Name im Ziel-Workspace',
+    cloneSeasonLabel: 'Saison',
+    cloneAction: 'Jetzt klonen',
+    cloneSuccess: 'Playbook erfolgreich geklont',
+    visibilityLabel: 'Profil-Freigabe',
+    visibilityPrivate: 'Privat (nur ich)',
+    visibilityPublicProfile: 'Öffentlich im Profil',
+    visibilitySharedUsers: 'Für bestimmte Nutzer',
+    sharedWithPlaceholder: 'Benutzernamen (kommagetrennt, z. B. coach.anna, qb.lukas)',
+    saveVisibility: 'Freigabe speichern',
+    profileTabTitle: 'Geteilte Playbooks',
+    profileTabEmpty: 'Dieser Nutzer hat aktuell keine freigegebenen Playbooks.',
+    profileTabPublicBadge: 'Öffentlich',
+    profileTabSharedBadge: 'Geteilt',
   },
   en: {
     tabPlaybooks: 'Playbooks',
@@ -343,6 +387,9 @@ export const PLAYBOOK_WOERTERBUCH: Record<UnterstuetzteSprache, Record<PlaybookT
     fieldZoneRedzone: 'Redzone',
     fieldZoneGoalline: 'Goalline',
     yardLineLabel: 'LOS Yard Line',
+    fullFieldOption: 'Full Field',
+    drawActionButton: 'Draw',
+    viewShiftLabel: 'View',
     assignments: 'Player Assignments',
     coachingNotes: 'Coaching Notes & Reads',
     tagsLabel: 'Tags (comma-separated)',
@@ -384,6 +431,25 @@ export const PLAYBOOK_WOERTERBUCH: Record<UnterstuetzteSprache, Record<PlaybookT
     duplicateFormation: 'Copy & customize',
     loadTemplateLabel: 'Load template',
     addPlayer: 'Player',
+    workspacePersonal: 'Personal Workspace',
+    workspaceTeam: 'Team Workspace',
+    cloneToWorkspace: 'Clone',
+    cloneTitle: 'Clone Playbook to Workspace',
+    cloneTargetLabel: 'Target Workspace',
+    cloneNewNameLabel: 'Name in Target Workspace',
+    cloneSeasonLabel: 'Season',
+    cloneAction: 'Clone Now',
+    cloneSuccess: 'Playbook cloned successfully',
+    visibilityLabel: 'Profile Sharing',
+    visibilityPrivate: 'Private (only me)',
+    visibilityPublicProfile: 'Public on Profile',
+    visibilitySharedUsers: 'Shared with specific users',
+    sharedWithPlaceholder: 'Usernames (comma-separated, e.g. coach.anna, qb.lukas)',
+    saveVisibility: 'Save Sharing',
+    profileTabTitle: 'Shared Playbooks',
+    profileTabEmpty: 'This user has not shared any playbooks yet.',
+    profileTabPublicBadge: 'Public',
+    profileTabSharedBadge: 'Shared',
   },
 };
 

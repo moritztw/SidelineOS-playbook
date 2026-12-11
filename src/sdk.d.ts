@@ -7,7 +7,7 @@ declare module '@sidelineos/plugin-sdk' {
   export type TeamRolle = 'TEAM_ADMIN' | 'STAFF' | 'MEMBER';
   export type MitgliedschaftStatus = 'ACTIVE' | 'PENDING' | 'SUSPENDED';
   export type TeamStatus = 'ACTIVE' | 'ARCHIVED';
-  export type ScopeTyp = 'club' | 'team';
+  export type ScopeTyp = 'user' | 'club' | 'team';
   export type NotificationPrioritaet = 'info' | 'warning' | 'urgent';
 
   export const SIDELINE_SDK_VERSION: '2.0';
@@ -135,13 +135,15 @@ declare module '@sidelineos/plugin-sdk' {
     | 'db:plugin-schema'
     | 'storage:team-rw'
     | 'storage:club-rw'
+    | 'storage:user-rw'
     | 'notifications:send'
     | 'notifications:channel'
     | 'share:public-links'
     | 'theme:presets'
     | 'ui:account-panel'
     | 'ui:club-panel'
-    | 'ui:system-panel';
+    | 'ui:system-panel'
+    | 'ui:profile-tab';
 
   export type PrivilegiertePluginPermission =
     | 'storage:provider'
@@ -160,8 +162,21 @@ declare module '@sidelineos/plugin-sdk' {
   ): permission is PrivilegiertePluginPermission;
 
   export type PluginSurfaceTyp = 'app' | 'headless' | 'system';
-  export type PluginScopeEbene = 'club' | 'team' | 'global';
+  export type PluginScopeEbene = 'user' | 'club' | 'team' | 'global';
   export type SettingsPanelZiel = 'account' | 'club' | 'system';
+
+  export interface ActiveScope {
+    type: 'user' | 'club' | 'team';
+    id: string;
+  }
+
+  export interface AccessibleTeamSummary {
+    id: string;
+    name: string;
+    clubId?: string;
+    rolle?: TeamRolle;
+    status?: TeamStatus;
+  }
 
   export interface PluginSidebarItem {
     id: string;
@@ -188,6 +203,12 @@ declare module '@sidelineos/plugin-sdk' {
     requiredTeamRoles?: TeamRolle[];
   }
 
+  export interface PluginProfileTabDef {
+    id: string;
+    label: string;
+    routeSegment: string;
+  }
+
   export type PluginNavigationLayout = 'standard' | 'wide';
 
   export interface PluginNavigationManifest {
@@ -195,6 +216,7 @@ declare module '@sidelineos/plugin-sdk' {
     scopes: PluginScopeEbene[];
     sidebarGroups?: PluginSidebarGroup[];
     settingsPanels?: PluginSettingsPanelDef[];
+    profileTab?: PluginProfileTabDef;
     defaultSidebarCollapsed?: boolean;
     layout?: PluginNavigationLayout;
   }
@@ -494,6 +516,8 @@ declare module '@sidelineos/plugin-sdk' {
 
   export interface PluginLaufzeitKontext {
     pluginId: PluginId;
+    activeScope?: ActiveScope;
+    accessibleTeams?: AccessibleTeamSummary[];
     club: ClubKontext | null;
     team: TeamKontext | null;
     isReadOnly: boolean;
@@ -512,6 +536,14 @@ declare module '@sidelineos/plugin-sdk' {
     ctx: PluginLaufzeitKontext;
   }
 
+  export interface PluginProfileTabProps {
+    profileUser: Pick<BenutzerKonto, 'uuid' | 'benutzername' | 'vollerName'>;
+    viewer?: BenutzerKonto | null;
+    isOwner?: boolean;
+    locale: UnterstuetzteSprache;
+    apiFetch: (subPfad: string, init?: RequestInit) => Promise<Response>;
+  }
+
   export interface PluginSettingsPanelProps {
     panelId: string;
     target: SettingsPanelZiel;
@@ -527,6 +559,7 @@ declare module '@sidelineos/plugin-sdk' {
     manifest: PluginManifest;
     HauptAnsicht?: ComponentType<PluginAnsichtProps>;
     OeffentlicheAnsicht?: ComponentType<{ token: string; locale: UnterstuetzteSprache }>;
+    ProfileTab?: ComponentType<PluginProfileTabProps>;
     SettingsPanel?: ComponentType<PluginSettingsPanelProps>;
   }
 
@@ -546,7 +579,7 @@ declare module '@sidelineos/plugin-sdk' {
   export interface PluginBackendAnfrage {
     method: string;
     path: string;
-    scope: 'team' | 'club' | 'system';
+    scope: 'user' | 'team' | 'club' | 'system';
     params: Record<string, string>;
     query: Record<string, unknown>;
     body: unknown;
@@ -560,6 +593,8 @@ declare module '@sidelineos/plugin-sdk' {
   export interface PluginBackendKontext {
     pluginId: PluginId;
     manifest: PluginManifest;
+    activeScope?: ActiveScope;
+    accessibleTeams?: AccessibleTeamSummary[];
     db: PluginDbScope;
     storage?: PluginStorageScope;
     notifications?: PluginNotificationScope;
@@ -579,6 +614,8 @@ declare module '@sidelineos/plugin-sdk' {
   export interface PluginPublicKontext {
     pluginId: PluginId;
     manifest: PluginManifest;
+    viewer?: BenutzerKonto | null;
+    findUserByUsername?: (username: string) => Promise<BenutzerKonto | null>;
     getSignedDownloadUrlForTeam?: (params: {
       teamId: string;
       objectPath: string;

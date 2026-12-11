@@ -12,9 +12,10 @@ import {
   buildInitialDiagram,
   clampFieldSpanYards,
   DEFAULT_FIELD_SPAN_YARDS,
-  FIELD_SPAN_PRESETS,
   FORMATS,
   getDefaultFieldSpanForFormation,
+  getFieldSpanPresets,
+  getTotalFieldLengthYards,
   PLAY_FORMAT_KEYS,
 } from '../domain/formations.ts';
 import { swapSides } from '../domain/mirror.ts';
@@ -367,15 +368,17 @@ export function FormationEditor({
                   value={fieldSpanYards}
                   onChange={(e) =>
                     setFieldSpanYards(
-                      clampFieldSpanYards(Number.parseInt(e.target.value, 10)) ??
+                      clampFieldSpanYards(Number.parseInt(e.target.value, 10), format) ??
                         DEFAULT_FIELD_SPAN_YARDS
                     )
                   }
                   className="rounded-md border border-sl-border bg-sl-canvas px-1.5 py-0.5 font-mono text-xs tabular-nums text-sl-primary focus:border-sl-accent focus:outline-none"
                 >
-                  {FIELD_SPAN_PRESETS.map((yd) => (
+                  {getFieldSpanPresets(format).map((yd) => (
                     <option key={yd} value={yd}>
-                      {yd} yd
+                      {yd === getTotalFieldLengthYards(format)
+                        ? `${yd} yd (${t('fullFieldOption')})`
+                        : `${yd} yd`}
                     </option>
                   ))}
                 </select>

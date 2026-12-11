@@ -3,7 +3,12 @@
  * Schützt vor fehlerhaften/manipulierten Dateien, übergroßen Payloads und unsicheren Strings.
  */
 
-import { clampFieldSpanYards, isValidFormat, MAX_VIEW_OFFSET_Y } from './formations.ts';
+import {
+  clampFieldSpanYards,
+  clampLosYardLine,
+  isValidFormat,
+  MAX_VIEW_OFFSET_Y,
+} from './formations.ts';
 import { clampRouteDepth, clampStrokeWidth } from './routes.ts';
 import { parseTags } from './tags.ts';
 import {
@@ -65,7 +70,7 @@ function sanitizeRoute(raw: unknown): DiagramRoute | undefined {
   for (const pt of r.points) {
     if (!Array.isArray(pt) || pt.length !== 2) return undefined;
     const dx = finiteNumber(pt[0], -60, 60);
-    const dy = finiteNumber(pt[1], -85, 85);
+    const dy = finiteNumber(pt[1], -120, 120);
     if (dx === null || dy === null) return undefined;
     points.push([dx, dy]);
   }
@@ -120,7 +125,7 @@ export function sanitizeDiagram(raw: unknown, fallbackFormat: PlayFormatKey): Pl
       ? (item.side as PlaySide)
       : primarySide;
     const x = finiteNumber(item.x, -35, 35);
-    const y = finiteNumber(item.y, -70, 70);
+    const y = finiteNumber(item.y, -110, 110);
     if (x === null || y === null) continue;
     const label = cleanText(item.label, 8) || `P${i + 1}`;
     const id = cleanText(item.id, 32) || `${side[0]}-${i + 1}`;
@@ -151,8 +156,10 @@ export function sanitizeDiagram(raw: unknown, fallbackFormat: PlayFormatKey): Pl
   const fieldZone = rawFieldZone && rawFieldZone !== 'open' ? rawFieldZone : undefined;
   const rawYardLine = finiteNumber(d.yardLine, 1, 25);
   const yardLine = fieldZone && rawYardLine !== null ? Math.round(rawYardLine) : undefined;
+  const losYardLine =
+    typeof d.losYardLine === 'number' ? clampLosYardLine(d.losYardLine, format) : undefined;
   const fieldSpanYards =
-    typeof d.fieldSpanYards === 'number' ? clampFieldSpanYards(d.fieldSpanYards) : undefined;
+    typeof d.fieldSpanYards === 'number' ? clampFieldSpanYards(d.fieldSpanYards, format) : undefined;
   const flipVertical = d.flipVertical === true ? true : undefined;
   const rawOffset = finiteNumber(d.viewOffsetY, -MAX_VIEW_OFFSET_Y, MAX_VIEW_OFFSET_Y);
   const viewOffsetY = rawOffset !== null && rawOffset !== 0 ? rawOffset : undefined;
@@ -163,6 +170,7 @@ export function sanitizeDiagram(raw: unknown, fallbackFormat: PlayFormatKey): Pl
     ...(opposingFormation ? { opposingFormation } : {}),
     ...(fieldZone ? { fieldZone } : {}),
     ...(yardLine !== undefined ? { yardLine } : {}),
+    ...(losYardLine !== undefined ? { losYardLine } : {}),
     ...(fieldSpanYards !== undefined ? { fieldSpanYards } : {}),
     ...(flipVertical ? { flipVertical } : {}),
     ...(viewOffsetY !== undefined ? { viewOffsetY } : {}),

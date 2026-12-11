@@ -10,12 +10,19 @@
   "icon": "book-open",
   "permissions": [
     "db:plugin-schema",
-    "storage:team-rw"
+    "storage:team-rw",
+    "storage:user-rw",
+    "ui:profile-tab"
   ],
   "storagePrefix": "playbook",
   "navigation": {
     "surface": "app",
-    "scopes": ["team"],
+    "scopes": ["user", "team"],
+    "profileTab": {
+      "id": "playbooks",
+      "label": "Playbooks",
+      "routeSegment": "playbooks"
+    },
     "sidebarGroups": [
       {
         "id": "playbook",

@@ -38,6 +38,10 @@ export interface FormatDefinition {
   players: number;
   /** Feldbreite in Yards */
   width: number;
+  /** Spielfeldlänge zwischen den beiden Goallines in Yards (100 Tackle, 50 Flag) */
+  fieldLengthYards: number;
+  /** Tiefe jeder Endzone in Yards (10 yd je Ende) */
+  endzoneYards: number;
   /** Abstand der Hashmarks von der Feldmitte in Yards (optional bei Flag) */
   hash?: number;
   offense: FormationMap;
@@ -92,15 +96,17 @@ export interface PlayDiagram {
   ballHash: BallHash;
   /** Optional eingeblendete Gegner-Formation (abgeblendet dargestellt) */
   opposingFormation?: string;
-  /** Spielfeld-Ausschnitt: Offenes Feld, Redzone oder Goalline inkl. Endzone (Issue #11) */
+  /** Spielfeld-Ausschnitt: Offenes Feld, Redzone oder Goalline (Legacy/Schnellpreset, Issue #11) */
   fieldZone?: FieldZoneMode;
-  /** Abstand der Line of Scrimmage zur Goalline in Yards bei Redzone/Goalline (1–25 yd) (Issue #11) */
+  /** Abstand der Line of Scrimmage zur gegnerischen Goalline in Yards bei Redzone/Goalline (1–25 yd, Legacy) */
   yardLine?: number;
-  /** Sichtbare vertikale Spielfeld-Tiefe in Yards (Default 28 yd, vergrößerbar bis 80 yd für Special Teams, Issue #21) */
+  /** Reale LOS-Position auf dem Spielfeld in Yards ab eigener Goalline (1–99 bei 100-yd-Feld, 1–49 bei 50-yd Flag, Issue #23) */
+  losYardLine?: number;
+  /** Sichtbare vertikale Spielfeld-Tiefe in Yards (Default 28 yd, vergrößerbar bis Gesamtfeld 120 yd / 70 yd, Issue #21 & #23) */
   fieldSpanYards?: number;
   /** Spiegelt die Darstellung vertikal an der Line of Scrimmage (y = 0) */
   flipVertical?: boolean;
-  /** Vertikaler Ausschnitts-Versatz der LOS in Yards (-30 bis +30) */
+  /** Vertikaler Ausschnitts-Versatz der Sicht in Yards (geclampt auf reale Feldgrenzen) */
   viewOffsetY?: number;
   players: DiagramPlayer[];
 }
@@ -111,14 +117,31 @@ export interface PlayAssignment {
   text: string;
 }
 
+export type PlaybookScopeType = 'user' | 'club' | 'team';
+export type PlaybookVisibility = 'private' | 'public_profile' | 'shared_users';
+
+export interface WorkspaceTarget {
+  scopeType: PlaybookScopeType;
+  scopeId: string;
+  label: string;
+  isCurrent: boolean;
+  canWrite: boolean;
+}
+
 export interface PlaybookRecord {
   id: string;
   teamId: string;
+  scopeType?: PlaybookScopeType;
+  scopeId?: string;
   season: string;
   name: string;
   format: PlayFormatKey;
   unit: PlayUnit;
   description: string;
+  visibility?: PlaybookVisibility;
+  sharedWith?: string[];
+  clonedFromId?: string | null;
+  ownerUsername?: string;
   playCount?: number;
   storageKey?: string | null;
   contentSha256?: string | null;
@@ -130,6 +153,8 @@ export interface PlaybookRecord {
 export interface FormationRecord {
   id: string;
   teamId?: string;
+  scopeType?: PlaybookScopeType;
+  scopeId?: string;
   format: PlayFormatKey;
   side: PlaySide;
   name: string;
@@ -145,6 +170,8 @@ export interface PlayRecord {
   id: string;
   playbookId: string;
   teamId: string;
+  scopeType?: PlaybookScopeType;
+  scopeId?: string;
   season: string;
   name: string;
   side: PlaySide;

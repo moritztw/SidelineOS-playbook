@@ -8,6 +8,7 @@ import {
   CloudCheck,
   Copy,
   Database,
+  Eraser,
   FileDown,
   FlipHorizontal2,
   FlipVertical2,
@@ -16,25 +17,29 @@ import {
   MoreHorizontal,
   Plus,
   Printer,
+  Redo2,
   RotateCcw,
   Save,
   Trash2,
+  Undo2,
 } from 'lucide-react';
 import {
   clampFieldSpanYards,
+  clampLosYardLine,
   computeFieldViewport,
   DEFAULT_FIELD_SPAN_YARDS,
   extractFormationTuples,
-  FIELD_SPAN_PRESETS,
   FORMATS,
-  getDefaultYardLineForZone,
+  formatYardLineLabel,
+  getDefaultLosYardLine,
+  getFieldSpanPresets,
   getOpposingFormationSide,
   getOpposingPlayerSide,
+  getTotalFieldLengthYards,
   hashShiftYards,
-  MAX_VIEW_OFFSET_Y,
   onHash,
   playerNames,
-  resolveFieldZoneBounds,
+  resolveFieldGeometry,
 } from '../domain/formations.ts';
 import {
   mirrorAssignments,
@@ -76,9 +81,8 @@ import {
   type PlayerTuple,
   type RouteKind,
 } from '../domain/types.ts';
-import { CanvasDrawBar, type DrawModeOption } from './CanvasDrawBar.tsx';
 import { FieldSvg, type ZoneUpdatePatch } from './FieldSvg.tsx';
-import { RouteToolPanel } from './RouteToolPanel.tsx';
+import { RouteToolPanel, type DrawModeOption } from './RouteToolPanel.tsx';
 
 type SidebarTab = 'playerRoute' | 'assignments';
 
@@ -722,20 +726,35 @@ export function FieldEditor({
 
   const handleChangeFieldZone = (nextZone: FieldZoneMode) => {
     if (readOnly) return;
+    const len = formatDef.fieldLengthYards;
+    const nextLos =
+      nextZone === 'goalline'
+        ? len - 3
+        : nextZone === 'redzone'
+          ? len - (len === 50 ? 10 : 15)
+          : getDefaultLosYardLine(diagram.format);
     commitDiagram((prev) => ({
       ...prev,
       fieldZone: nextZone === 'open' ? undefined : nextZone,
-      yardLine: nextZone === 'open' ? undefined : getDefaultYardLineForZone(nextZone),
+      yardLine: nextZone === 'open' ? undefined : len - nextLos,
+      losYardLine: nextLos,
       viewOffsetY: undefined,
     }));
   };
 
-  const handleChangeYardLine = (nextYardLine: number) => {
+  const handleChangeLosYardLine = (nextLosRaw: number) => {
     if (readOnly) return;
-    const clamped = Math.max(1, Math.min(25, Math.round(nextYardLine)));
+    const clamped = clampLosYardLine(nextLosRaw, diagram.format);
+    if (clamped === undefined) return;
+    const len = formatDef.fieldLengthYards;
+    const distToOpp = len - clamped;
+    const inferredZone: FieldZoneMode | undefined =
+      distToOpp <= 5 ? 'goalline' : distToOpp <= 20 ? 'redzone' : undefined;
     commitDiagram((prev) => ({
       ...prev,
-      yardLine: clamped,
+      losYardLine: clamped,
+      fieldZone: inferredZone,
+      yardLine: inferredZone ? distToOpp : undefined,
       viewOffsetY: undefined,
     }));
   };
@@ -827,8 +846,9 @@ export function FieldEditor({
 
   const handlePanView = (nextOffsetY: number) => {
     if (readOnly) return;
+    const vp = computeFieldViewport(diagram);
     const clamped =
-      Math.max(-MAX_VIEW_OFFSET_Y, Math.min(MAX_VIEW_OFFSET_Y, Math.round(nextOffsetY * 2) / 2)) + 0;
+      Math.max(vp.minViewOffsetY, Math.min(vp.maxViewOffsetY, Math.round(nextOffsetY * 2) / 2)) + 0;
     setDiagram((prev) => ({
       ...prev,
       viewOffsetY: clamped === 0 ? undefined : clamped,
@@ -838,10 +858,11 @@ export function FieldEditor({
 
   const handleChangeFieldSpan = (nextSpanYards: number) => {
     if (readOnly) return;
-    const clamped = clampFieldSpanYards(nextSpanYards);
+    const clamped = clampFieldSpanYards(nextSpanYards, diagram.format);
     commitDiagram((prev) => ({
       ...prev,
       fieldSpanYards: clamped === DEFAULT_FIELD_SPAN_YARDS ? undefined : clamped,
+      viewOffsetY: undefined,
     }));
   };
 
@@ -930,16 +951,30 @@ export function FieldEditor({
           { kind: 'man', label: 'Man', ctaLabel: t('startDrawingMan') },
         ];
 
-  const activeFieldZone: FieldZoneMode = diagram.fieldZone ?? 'open';
-  const fieldZoneBounds = resolveFieldZoneBounds(diagram);
+  const fieldGeom = resolveFieldGeometry(diagram);
   const fieldViewport = computeFieldViewport(diagram);
   const activeFieldSpan = fieldViewport.fieldSpanYards;
-  const maxAbsYYards = Math.max(
-    25,
-    Math.ceil(Math.max(Math.abs(fieldViewport.topYards), Math.abs(fieldViewport.bottomYards)))
+  const totalFieldLen = getTotalFieldLengthYards(diagram.format);
+  const spanPresets = getFieldSpanPresets(diagram.format);
+  const activeFieldZone: FieldZoneMode =
+    fieldGeom.distanceToOppGoal <= 5
+      ? 'goalline'
+      : fieldGeom.distanceToOppGoal <= 20
+        ? 'redzone'
+        : 'open';
+  const losSelectOptions = useMemo(() => {
+    const len = formatDef.fieldLengthYards;
+    const list: number[] = [];
+    for (let yd = 1; yd < len; yd += 1) {
+      if (yd <= 5 || yd >= len - 5 || yd % 5 === 0 || yd === fieldGeom.losYardLine) {
+        list.push(yd);
+      }
+    }
+    return list;
+  }, [formatDef.fieldLengthYards, fieldGeom.losYardLine]);
+  const canClearSelectedAction = Boolean(
+    selectedPlayer?.route || selectedPlayer?.preSnapMotion || drawingMode
   );
-  const yardLinePresets =
-    activeFieldZone === 'goalline' ? [1, 2, 3, 5, 7] : [5, 10, 12, 15, 20, 25];
 
   const formatRouteLabel = (player: DiagramPlayer): string | null => {
     const r = player.route;
@@ -1214,197 +1249,261 @@ export function FieldEditor({
       <div className="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_240px] lg:grid-cols-[minmax(0,1fr)_265px] xl:grid-cols-[minmax(0,1fr)_295px] gap-3 items-start">
         {/* Linke Spalte */}
         <div className="space-y-3 min-w-0">
-          {/* 1. Schlanke 1-zeilige Feld-Toolbar */}
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sl-border bg-sl-surface px-3 py-2">
-            {/* Ball-Hash */}
-            <div className="flex items-center gap-1.5">
-              <span className="text-xs text-sl-muted">{t('ballHash')}</span>
-              <div className="inline-flex rounded-lg bg-sl-canvas p-0.5 border border-sl-border">
-                {(['left', 'middle', 'right'] as const).map((h) => {
-                  const label =
-                    h === 'left'
-                      ? t('hashLeft')
-                      : h === 'right'
-                        ? t('hashRight')
-                        : t('hashMiddle');
-                  const disabled = readOnly || (!formatDef.hash && h !== 'middle');
-                  return (
-                    <button
-                      key={h}
-                      type="button"
-                      disabled={disabled}
-                      onClick={() => handleChangeHash(h)}
-                      className={`px-2 py-0.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                        diagram.ballHash === h
-                          ? 'bg-sl-elevated text-sl-heading'
-                          : 'text-sl-muted hover:text-sl-primary'
-                      } disabled:opacity-40`}
-                    >
-                      {label}
-                    </button>
-                  );
-                })}
+          {/* 1. Kompakte 2-zeilige Feld-Toolbar: Zeile 1 Feld/LOS/Zoom, Zeile 2 Undo/Redo/Radierer + Gegner-Formation/+Dummy (#23 & #24) */}
+          <div className="rounded-xl border border-sl-border bg-sl-surface px-3 py-2 space-y-2">
+            {/* Zeile 1: Ball-Hash, Feld-Zone, reale LOS-Yardline, Feld-Tiefe/Zoom & Pan */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              {/* Ball-Hash */}
+              <div className="flex items-center gap-1.5">
+                <span className="text-xs text-sl-muted">{t('ballHash')}</span>
+                <div className="inline-flex rounded-lg bg-sl-canvas p-0.5 border border-sl-border">
+                  {(['left', 'middle', 'right'] as const).map((h) => {
+                    const label =
+                      h === 'left'
+                        ? t('hashLeft')
+                        : h === 'right'
+                          ? t('hashRight')
+                          : t('hashMiddle');
+                    const disabled = readOnly || (!formatDef.hash && h !== 'middle');
+                    return (
+                      <button
+                        key={h}
+                        type="button"
+                        disabled={disabled}
+                        onClick={() => handleChangeHash(h)}
+                        className={`px-2 py-0.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                          diagram.ballHash === h
+                            ? 'bg-sl-elevated text-sl-heading'
+                            : 'text-sl-muted hover:text-sl-primary'
+                        } disabled:opacity-40`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
 
-            {/* Feldzone (Offen / Redzone / Goalline) */}
-            <div className="flex items-center gap-1.5">
-              <span className="text-xs text-sl-muted">{t('fieldZoneLabel')}</span>
-              <div className="inline-flex rounded-lg bg-sl-canvas p-0.5 border border-sl-border">
-                {(['open', 'redzone', 'goalline'] as const).map((fz) => {
-                  const label =
-                    fz === 'open'
-                      ? t('fieldZoneOpen')
-                      : fz === 'redzone'
-                        ? t('fieldZoneRedzone')
-                        : t('fieldZoneGoalline');
-                  return (
-                    <button
-                      key={fz}
-                      type="button"
-                      disabled={readOnly}
-                      onClick={() => handleChangeFieldZone(fz)}
-                      className={`px-2 py-0.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                        activeFieldZone === fz
-                          ? 'bg-sl-elevated text-sl-heading'
-                          : 'text-sl-muted hover:text-sl-primary'
-                      } disabled:opacity-40`}
-                    >
-                      {label}
-                    </button>
-                  );
-                })}
-              </div>
-              {fieldZoneBounds && (
-                <select
-                  aria-label={t('yardLineLabel')}
-                  disabled={readOnly}
-                  value={fieldZoneBounds.yardLine}
-                  onChange={(e) => handleChangeYardLine(Number.parseInt(e.target.value, 10))}
-                  className="rounded-md border border-sl-border bg-sl-canvas px-1.5 py-0.5 font-mono text-xs tabular-nums text-sl-primary focus:border-sl-accent focus:outline-none disabled:opacity-60"
-                >
-                  {Array.from(new Set([...yardLinePresets, fieldZoneBounds.yardLine]))
-                    .sort((a, b) => a - b)
-                    .map((yd) => (
+              {/* Feld-Schnellpresets + freie LOS-Yardline über das gesamte reale Feld (#23) */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-xs text-sl-muted">{t('losPosition')}</span>
+                <div className="inline-flex items-center rounded-lg bg-sl-canvas p-0.5 border border-sl-border">
+                  <button
+                    type="button"
+                    disabled={readOnly || fieldGeom.losYardLine <= 1}
+                    onClick={() => handleChangeLosYardLine(fieldGeom.losYardLine - 5)}
+                    title="LOS 5 Yards Richtung eigene Endzone"
+                    className="px-1.5 py-0.5 font-mono text-[11px] text-sl-muted hover:text-sl-primary disabled:opacity-35"
+                  >
+                    −5
+                  </button>
+                  <select
+                    aria-label={t('yardLineLabel')}
+                    disabled={readOnly}
+                    value={fieldGeom.losYardLine}
+                    onChange={(e) => handleChangeLosYardLine(Number.parseInt(e.target.value, 10))}
+                    className="bg-transparent px-1 py-0.5 font-mono text-xs tabular-nums text-sl-heading focus:outline-none disabled:opacity-60"
+                  >
+                    {losSelectOptions.map((yd) => (
                       <option key={yd} value={yd}>
-                        {yd} yd
+                        {formatYardLineLabel(yd, formatDef.fieldLengthYards, locale)}
                       </option>
                     ))}
-                </select>
+                  </select>
+                  <button
+                    type="button"
+                    disabled={readOnly || fieldGeom.losYardLine >= formatDef.fieldLengthYards - 1}
+                    onClick={() => handleChangeLosYardLine(fieldGeom.losYardLine + 5)}
+                    title="LOS 5 Yards Richtung gegnerische Endzone"
+                    className="px-1.5 py-0.5 font-mono text-[11px] text-sl-muted hover:text-sl-primary disabled:opacity-35"
+                  >
+                    +5
+                  </button>
+                </div>
+
+                <div className="inline-flex rounded-lg bg-sl-canvas p-0.5 border border-sl-border">
+                  {(['open', 'redzone', 'goalline'] as const).map((fz) => {
+                    const label =
+                      fz === 'open'
+                        ? t('fieldZoneOpen')
+                        : fz === 'redzone'
+                          ? t('fieldZoneRedzone')
+                          : t('fieldZoneGoalline');
+                    return (
+                      <button
+                        key={fz}
+                        type="button"
+                        disabled={readOnly}
+                        onClick={() => handleChangeFieldZone(fz)}
+                        className={`px-2 py-0.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                          activeFieldZone === fz
+                            ? 'bg-sl-elevated text-sl-heading'
+                            : 'text-sl-muted hover:text-sl-primary'
+                        } disabled:opacity-40`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Feld-Tiefe / Zoom bis Gesamtfeld (#21 & #23) + Ansicht verschieben / Pan (#19) */}
+              {!readOnly && (
+                <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1" title={t('fieldSpanLabel')}>
+                    <Maximize2 className="h-3.5 w-3.5 text-sl-muted shrink-0" aria-hidden="true" />
+                    <select
+                      aria-label={t('fieldSpanLabel')}
+                      value={activeFieldSpan}
+                      onChange={(e) => handleChangeFieldSpan(Number.parseInt(e.target.value, 10))}
+                      className="rounded-md border border-sl-border bg-sl-canvas px-1.5 py-0.5 font-mono text-xs tabular-nums text-sl-primary focus:border-sl-accent focus:outline-none"
+                    >
+                      {Array.from(new Set([...spanPresets, activeFieldSpan]))
+                        .sort((a, b) => a - b)
+                        .map((yd) => (
+                          <option key={yd} value={yd}>
+                            {yd === totalFieldLen
+                              ? `${yd} yd (${t('fullFieldOption')})`
+                              : `${yd} yd`}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+
+                  {!fieldViewport.isFullField && (
+                    <div className="flex items-center gap-1">
+                      <div className="inline-flex items-center rounded-lg bg-sl-canvas p-0.5 border border-sl-border">
+                        <button
+                          type="button"
+                          disabled={fieldViewport.viewOffsetY <= fieldViewport.minViewOffsetY}
+                          onClick={() => handlePanView(fieldViewport.viewOffsetY - 4)}
+                          title="Ansicht nach oben verschieben"
+                          className="p-1 text-sl-muted hover:text-sl-primary disabled:opacity-35"
+                        >
+                          <ArrowUp className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={fieldViewport.viewOffsetY === 0}
+                          onClick={() => handlePanView(0)}
+                          title={t('resetView')}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-sl-muted hover:text-sl-primary disabled:opacity-35"
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={fieldViewport.viewOffsetY >= fieldViewport.maxViewOffsetY}
+                          onClick={() => handlePanView(fieldViewport.viewOffsetY + 4)}
+                          title="Ansicht nach unten verschieben"
+                          className="p-1 text-sl-muted hover:text-sl-primary disabled:opacity-35"
+                        >
+                          <ArrowDown className="h-3.5 w-3.5" />
+                        </button>
+                        <span className="mx-0.5 h-4 w-px bg-sl-border" aria-hidden="true" />
+                        <button
+                          type="button"
+                          aria-pressed={panMode}
+                          onClick={() => {
+                            setPanMode((prev) => {
+                              const next = !prev;
+                              if (next) {
+                                setDrawingMode(false);
+                                setDraftWaypoints([]);
+                              }
+                              return next;
+                            });
+                          }}
+                          title={t('panFieldMode')}
+                          aria-label={t('panFieldMode')}
+                          className={`p-1 rounded transition-colors ${
+                            panMode
+                              ? 'bg-sl-accent text-sl-accent-contrast'
+                              : 'text-sl-muted hover:text-sl-primary'
+                          }`}
+                        >
+                          <Hand className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
               )}
             </div>
 
-            {/* Feld-Tiefe / Zoom (#21) + LOS-Position & expliziter Pan-Toggle (#19) */}
-            {!readOnly && (
-              <div className="flex items-center gap-2">
-                <div className="flex items-center gap-1" title={t('fieldSpanLabel')}>
-                  <Maximize2 className="h-3.5 w-3.5 text-sl-muted shrink-0" aria-hidden="true" />
-                  <select
-                    aria-label={t('fieldSpanLabel')}
-                    value={activeFieldSpan}
-                    onChange={(e) => handleChangeFieldSpan(Number.parseInt(e.target.value, 10))}
-                    className="rounded-md border border-sl-border bg-sl-canvas px-1.5 py-0.5 font-mono text-xs tabular-nums text-sl-primary focus:border-sl-accent focus:outline-none"
+            {/* Zeile 2: Rückgängig, Wiederholen, Radierer auf Ebene von Gegner-Formation & + Dummy (#24) */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-sl-border pt-2">
+              {!readOnly ? (
+                <div className="inline-flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={historyPast.length === 0}
+                    onClick={handleUndo}
+                    title={`${t('undo')} (Strg+Z)`}
+                    aria-label={t('undo')}
+                    className="inline-flex items-center gap-1 rounded-lg border border-sl-border bg-sl-canvas px-2 py-1 text-xs font-medium text-sl-primary hover:bg-sl-elevated transition-colors disabled:opacity-35 whitespace-nowrap"
                   >
-                    {Array.from(new Set([...FIELD_SPAN_PRESETS, activeFieldSpan]))
-                      .sort((a, b) => a - b)
-                      .map((yd) => (
-                        <option key={yd} value={yd}>
-                          {yd} yd
-                        </option>
-                      ))}
-                  </select>
+                    <Undo2 className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">{t('undo')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={historyFuture.length === 0}
+                    onClick={handleRedo}
+                    title={`${t('redo')} (Strg+Umschalt+Z)`}
+                    aria-label={t('redo')}
+                    className="inline-flex items-center justify-center rounded-lg border border-sl-border bg-sl-canvas p-1.5 text-sl-primary hover:bg-sl-elevated transition-colors disabled:opacity-35"
+                  >
+                    <Redo2 className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!canClearSelectedAction}
+                    onClick={handleClearRoute}
+                    title={t('clearRoute')}
+                    aria-label={t('clearRoute')}
+                    className="inline-flex items-center gap-1 rounded-lg border border-sl-border bg-sl-canvas px-2 py-1 text-xs font-medium text-sl-muted hover:text-sl-danger-text transition-colors disabled:opacity-35 whitespace-nowrap"
+                  >
+                    <Eraser className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">{t('clearRoute')}</span>
+                  </button>
                 </div>
-
-                <div className="flex items-center gap-1.5">
-                  <span className="text-xs text-sl-muted">{t('losPosition')}</span>
-                  <div className="inline-flex items-center rounded-lg bg-sl-canvas p-0.5 border border-sl-border">
-                    <button
-                      type="button"
-                      disabled={(diagram.viewOffsetY ?? 0) >= MAX_VIEW_OFFSET_Y}
-                      onClick={() => handlePanView((diagram.viewOffsetY ?? 0) + 2)}
-                      title="LOS nach oben verschieben"
-                      className="p-1 text-sl-muted hover:text-sl-primary disabled:opacity-40"
-                    >
-                      <ArrowUp className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={!diagram.viewOffsetY}
-                      onClick={() => handlePanView(0)}
-                      title={t('resetView')}
-                      className="inline-flex items-center gap-1 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-sl-muted hover:text-sl-primary disabled:opacity-40"
-                    >
-                      <RotateCcw className="h-3 w-3" />
-                      {diagram.viewOffsetY
-                        ? `${diagram.viewOffsetY > 0 ? '+' : ''}${diagram.viewOffsetY}`
-                        : '0'}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={(diagram.viewOffsetY ?? 0) <= -MAX_VIEW_OFFSET_Y}
-                      onClick={() => handlePanView((diagram.viewOffsetY ?? 0) - 2)}
-                      title="LOS nach unten verschieben"
-                      className="p-1 text-sl-muted hover:text-sl-primary disabled:opacity-40"
-                    >
-                      <ArrowDown className="h-3.5 w-3.5" />
-                    </button>
-                    <span className="mx-0.5 h-4 w-px bg-sl-border" aria-hidden="true" />
-                    <button
-                      type="button"
-                      aria-pressed={panMode}
-                      onClick={() => {
-                        setPanMode((prev) => {
-                          const next = !prev;
-                          if (next) {
-                            setDrawingMode(false);
-                            setDraftWaypoints([]);
-                          }
-                          return next;
-                        });
-                      }}
-                      title={t('panFieldMode')}
-                      aria-label={t('panFieldMode')}
-                      className={`p-1 rounded transition-colors ${
-                        panMode
-                          ? 'bg-sl-accent text-sl-accent-contrast'
-                          : 'text-sl-muted hover:text-sl-primary'
-                      }`}
-                    >
-                      <Hand className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* Gegner-Formation + Dummy */}
-            <div className="flex items-center gap-1.5">
-              <select
-                id="opp-formation-select"
-                aria-label={t('opposingFormation')}
-                disabled={readOnly}
-                value={diagram.opposingFormation ?? ''}
-                onChange={(e) => handleToggleOpposingFormation(e.target.value)}
-                className="rounded-lg border border-sl-border bg-sl-canvas px-2.5 py-1 text-xs text-sl-primary focus:border-sl-accent focus:outline-none disabled:opacity-60"
-              >
-                <option value="">{t('opposingFormation')}: {t('none')}</option>
-                {opposingFormations.map((f) => (
-                  <option key={f.id} value={f.name}>
-                    {f.name}
-                  </option>
-                ))}
-              </select>
-              {!readOnly && (
-                <button
-                  type="button"
-                  onClick={handleAddOpposingDummy}
-                  title="Einzelnen Gegner-Dummy auf das Feld setzen"
-                  className="inline-flex items-center gap-0.5 rounded-lg border border-sl-border bg-sl-canvas px-2 py-1 text-xs font-medium text-sl-primary hover:bg-sl-elevated transition-colors whitespace-nowrap"
-                >
-                  <Plus className="h-3 w-3" />
-                  Dummy
-                </button>
+              ) : (
+                <span className="text-xs text-sl-muted">{t('readOnlyHint')}</span>
               )}
+
+              {/* Gegner-Formation + Dummy */}
+              <div className="flex items-center gap-1.5">
+                <select
+                  id="opp-formation-select"
+                  aria-label={t('opposingFormation')}
+                  disabled={readOnly}
+                  value={diagram.opposingFormation ?? ''}
+                  onChange={(e) => handleToggleOpposingFormation(e.target.value)}
+                  className="rounded-lg border border-sl-border bg-sl-canvas px-2.5 py-1 text-xs text-sl-primary focus:border-sl-accent focus:outline-none disabled:opacity-60"
+                >
+                  <option value="">
+                    {t('opposingFormation')}: {t('none')}
+                  </option>
+                  {opposingFormations.map((f) => (
+                    <option key={f.id} value={f.name}>
+                      {f.name}
+                    </option>
+                  ))}
+                </select>
+                {!readOnly && (
+                  <button
+                    type="button"
+                    onClick={handleAddOpposingDummy}
+                    title="Einzelnen Gegner-Dummy auf das Feld setzen"
+                    className="inline-flex items-center gap-0.5 rounded-lg border border-sl-border bg-sl-canvas px-2 py-1 text-xs font-medium text-sl-primary hover:bg-sl-elevated transition-colors whitespace-nowrap"
+                  >
+                    <Plus className="h-3 w-3" />
+                    Dummy
+                  </button>
+                )}
+              </div>
             </div>
           </div>
 
@@ -1423,8 +1522,8 @@ export function FieldEditor({
               draftWaypoints={draftWaypoints}
               className={
                 activeFieldSpan > 34
-                  ? 'lg:max-h-[calc(100vh-14rem)] mx-auto'
-                  : 'lg:max-h-[calc(100vh-19rem)] mx-auto'
+                  ? 'lg:max-h-[calc(100vh-12rem)] mx-auto'
+                  : 'lg:max-h-[calc(100vh-16rem)] mx-auto'
               }
               onSelectPlayer={(id) => {
                 setSelectedPlayerId(id);
@@ -1439,45 +1538,7 @@ export function FieldEditor({
             />
           </div>
 
-          {/* 3. Einzeilige, nicht schwebende Zeichen-, Undo/Redo- & Koordinaten-Leiste direkt unter dem Spielfeld */}
-          <CanvasDrawBar
-            readOnly={readOnly}
-            selectedPlayer={selectedPlayer}
-            primarySide={diagram.primarySide}
-            maxHalfWidthYards={Math.round((formatDef.width / 2 - 1) * 2) / 2}
-            maxAbsYYards={maxAbsYYards}
-            drawingMode={drawingMode}
-            drawingRouteKind={drawingRouteKind}
-            draftWaypointCount={draftWaypoints.length}
-            drawModeOptions={drawModeOptions}
-            canUndo={historyPast.length > 0}
-            canRedo={historyFuture.length > 0}
-            t={t}
-            onSelectDrawMode={(kind) => {
-              setDrawingRouteKind(kind);
-              setDraftWaypoints([]);
-              if (selectedPlayer && selectedPlayer.side === diagram.primarySide) {
-                setPanMode(false);
-                setDrawingMode(true);
-              }
-            }}
-            onStartDrawing={() => {
-              setPanMode(false);
-              setDrawingMode(true);
-              setDraftWaypoints([]);
-            }}
-            onFinishDrawing={handleFinishCustomRoute}
-            onCancelDrawing={() => {
-              setDrawingMode(false);
-              setDraftWaypoints([]);
-            }}
-            onUndo={handleUndo}
-            onRedo={handleRedo}
-            onClearRoute={handleClearRoute}
-            onMovePlayerCoords={handleMovePlayer}
-          />
-
-          {/* 4. Formation, Play-Type, Tags & Coaching-Notizen direkt unter der Zeichenleiste (wie im Mockup) */}
+          {/* 3. Formation, Play-Type, Tags & Coaching-Notizen direkt unter dem Spielfeld */}
           <section className="rounded-xl border border-sl-border bg-sl-surface p-4 space-y-3">
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
@@ -1664,10 +1725,36 @@ export function FieldEditor({
                 opposingSide={opposingSide}
                 opposingFormation={diagram.opposingFormation}
                 selectedPlayer={selectedPlayer}
+                maxHalfWidthYards={Math.round((formatDef.width / 2 - 1) * 2) / 2}
+                minPlayerYYards={fieldGeom.oppEndzoneBackY + 0.5}
+                maxPlayerYYards={fieldGeom.ownEndzoneBackY - 0.5}
+                drawingMode={drawingMode}
+                drawingRouteKind={drawingRouteKind}
+                draftWaypointCount={draftWaypoints.length}
+                drawModeOptions={drawModeOptions}
                 blockDirection={blockDirection}
                 manCoverageTag={manCoverageTag}
                 formatRouteLabel={formatRouteLabel}
                 t={t}
+                onSelectDrawMode={(kind) => {
+                  setDrawingRouteKind(kind);
+                  setDraftWaypoints([]);
+                  if (selectedPlayer && selectedPlayer.side === diagram.primarySide) {
+                    setPanMode(false);
+                    setDrawingMode(true);
+                  }
+                }}
+                onStartDrawing={() => {
+                  setPanMode(false);
+                  setDrawingMode(true);
+                  setDraftWaypoints([]);
+                }}
+                onFinishDrawing={handleFinishCustomRoute}
+                onCancelDrawing={() => {
+                  setDrawingMode(false);
+                  setDraftWaypoints([]);
+                }}
+                onMovePlayerCoords={handleMovePlayer}
                 onRenamePlayerLabel={handleRenamePlayerLabel}
                 onApplyRouteTemplate={handleApplyRouteTemplate}
                 onChangeRouteDepth={handleChangeRouteDepth}

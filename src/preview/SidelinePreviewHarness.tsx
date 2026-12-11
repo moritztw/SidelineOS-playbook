@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
+  AccessibleTeamSummary,
   ClubKontext,
   PluginBackendKontext,
   PluginLaufzeitKontext,
@@ -28,16 +29,28 @@ const DEMO_CLUB: ClubKontext = {
   erstelltAm: '2026-01-01T10:00:00.000Z',
 };
 
-const DEMO_TEAM: TeamKontext = {
-  id: 'team_nord_falcons',
-  clubId: DEMO_CLUB.id,
-  slug: 'seniors',
-  name: 'Nord Falcons Seniors',
-  status: 'ACTIVE',
-  akzentFarbe: '#f59e0b',
-  metadata: {},
-  erstelltAm: '2026-01-05T10:00:00.000Z',
-};
+const DEMO_TEAMS: TeamKontext[] = [
+  {
+    id: 'team_nord_falcons',
+    clubId: DEMO_CLUB.id,
+    slug: 'seniors',
+    name: 'Nord Falcons Seniors',
+    status: 'ACTIVE',
+    akzentFarbe: '#f59e0b',
+    metadata: {},
+    erstelltAm: '2026-01-05T10:00:00.000Z',
+  },
+  {
+    id: 'team_nord_falcons_u19',
+    clubId: DEMO_CLUB.id,
+    slug: 'u19',
+    name: 'Nord Falcons U19',
+    status: 'ACTIVE',
+    akzentFarbe: '#f59e0b',
+    metadata: {},
+    erstelltAm: '2026-01-06T10:00:00.000Z',
+  },
+];
 
 const DEMO_USER = {
   uuid: 'user_coach_moritz',
@@ -50,16 +63,18 @@ const DEMO_USER = {
   erstelltAm: '2026-01-10T10:00:00.000Z',
 };
 
+type PreviewMode = 'team:team_nord_falcons' | 'team:team_nord_falcons_u19' | 'user' | 'profile';
+
 /**
- * Lokaler SidelineOS-Core-v0.2.0-Preview-Harness (SDK v2.0).
- * Simuliert Sidebar-Navigation, `ctx.apiFetch` (`/api/v2/plugins/playbook/teams/...`),
- * Rollen (`TEAM_ADMIN` | `STAFF` | `MEMBER`), `isReadOnly` (Archivierung), `userGroups`
- * sowie einen In-Memory-Storage-Provider für Presigned `.play.md`-Uploads.
+ * Lokaler SidelineOS-Core-Preview-Harness (SDK v2.0 + Multi-Scope `dev`).
+ * Simuliert Team-Workspace, persönlichen User-Workspace (`user:<uuid>`),
+ * Profil-Tab (`/u/coach.moritz`), Rollen, Gruppen, Archivierung und In-Memory-Storage.
  */
 export function SidelinePreviewHarness() {
   const sidebarItems =
     clientPlugin.manifest.navigation.sidebarGroups?.flatMap((g) => g.items) ?? [];
   const [activeView, setActiveView] = useState(sidebarItems[0]?.routeSegment ?? 'playbooks');
+  const [previewMode, setPreviewMode] = useState<PreviewMode>('team:team_nord_falcons');
   const [rolle, setRolle] = useState<TeamRolle>('STAFF');
   const [userGroup, setUserGroup] = useState<string>('ALL');
   const [isArchived, setIsArchived] = useState<boolean>(false);
@@ -67,15 +82,16 @@ export function SidelinePreviewHarness() {
 
   const dbRef = useRef(
     createInMemoryPlaybookDb({
-      storageKey: 'sidelineos_playbook_preview_v2',
-      seedTeamId: DEMO_TEAM.id,
+      storageKey: 'sidelineos_playbook_preview_v3',
+      seedTeamId: DEMO_TEAMS[0].id,
+      seedUser: { uuid: DEMO_USER.uuid, username: DEMO_USER.benutzername },
     })
   );
 
-  const storageRef = useRef(createInMemoryStorageScope(`teams/${DEMO_TEAM.id}/playbook`));
+  const storageRef = useRef(createInMemoryStorageScope(`teams/${DEMO_TEAMS[0].id}/playbook`));
 
-  const runtimeStateRef = useRef({ rolle, userGroup, isArchived });
-  runtimeStateRef.current = { rolle, userGroup, isArchived };
+  const runtimeStateRef = useRef({ previewMode, rolle, userGroup, isArchived });
+  runtimeStateRef.current = { previewMode, rolle, userGroup, isArchived };
 
   useEffect(() => {
     const root = document.documentElement;
@@ -86,7 +102,6 @@ export function SidelinePreviewHarness() {
     }
   }, [theme]);
 
-  // Lokalen Presigned-Storage-Endpoint (/__preview_storage__/...) für echte PUT/GET-Flows abfangen
   useEffect(() => {
     const originalFetch = window.fetch.bind(window);
     window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -101,9 +116,100 @@ export function SidelinePreviewHarness() {
     };
   }, []);
 
-  const apiFetch = useCallback(async (subPfad: string, init?: RequestInit): Promise<Response> => {
-    if (!backendPlugin.handleRequest) {
-      return new Response(JSON.stringify({ fehler: 'Kein Backend-Handler' }), { status: 500 });
+  const buildAccessibleTeams = useCallback(
+    (aktRolle: TeamRolle, archived: boolean): AccessibleTeamSummary[] =>
+      DEMO_TEAMS.map((t, idx) => ({
+        id: t.id,
+        name: t.name,
+        clubId: t.clubId,
+        rolle: aktRolle,
+        status: idx === 0 && archived ? 'ARCHIVED' : 'ACTIVE',
+      })),
+    []
+  );
+
+  const apiFetch = useCallback(
+    async (subPfad: string, init?: RequestInit): Promise<Response> => {
+      if (!backendPlugin.handleRequest) {
+        return new Response(JSON.stringify({ fehler: 'Kein Backend-Handler' }), { status: 500 });
+      }
+      const normalized = subPfad.startsWith('/') ? subPfad : `/${subPfad}`;
+      const parsedUrl = new URL(normalized, 'http://local.sideline');
+      const query: Record<string, string> = {};
+      parsedUrl.searchParams.forEach((v, k) => {
+        query[k] = v;
+      });
+
+      let parsedBody: unknown = undefined;
+      if (typeof init?.body === 'string' && init.body.length > 0) {
+        try {
+          parsedBody = JSON.parse(init.body);
+        } catch {
+          parsedBody = init.body;
+        }
+      }
+
+      const {
+        previewMode: aktMode,
+        rolle: aktRolle,
+        userGroup: aktGrp,
+        isArchived: archived,
+      } = runtimeStateRef.current;
+
+      const isUserScope = aktMode === 'user';
+      const selectedTeamBase =
+        DEMO_TEAMS.find((t) => aktMode === `team:${t.id}`) ?? DEMO_TEAMS[0];
+      const activeTeam: TeamKontext | null = isUserScope
+        ? null
+        : {
+            ...selectedTeamBase,
+            status: archived ? 'ARCHIVED' : 'ACTIVE',
+          };
+
+      const backendCtx: PluginBackendKontext = {
+        pluginId: 'playbook',
+        manifest: backendPlugin.manifest,
+        activeScope: isUserScope
+          ? { type: 'user', id: DEMO_USER.uuid }
+          : { type: 'team', id: activeTeam!.id },
+        accessibleTeams: buildAccessibleTeams(aktRolle, archived),
+        db: dbRef.current,
+        storage: storageRef.current.scope,
+        user: DEMO_USER,
+        locale: 'de',
+        club: isUserScope ? null : DEMO_CLUB,
+        team: activeTeam,
+        isReadOnly: isUserScope ? false : archived,
+        clubRolle: aktRolle === 'TEAM_ADMIN' ? 'CLUB_ADMIN' : 'CLUB_MEMBER',
+        effektiveTeamRolle: isUserScope ? null : aktRolle,
+        userGroups: isUserScope || aktGrp === 'ALL' ? [] : [aktGrp],
+        hasPermission: (p) => backendPlugin.manifest.permissions.includes(p),
+        hasApprovedCapability: () => false,
+      };
+
+      const result = await backendPlugin.handleRequest(
+        {
+          method: (init?.method ?? 'GET').toUpperCase(),
+          path: parsedUrl.pathname,
+          scope: isUserScope ? 'user' : 'team',
+          params: isUserScope ? { userId: DEMO_USER.uuid } : { teamId: activeTeam!.id },
+          query,
+          body: parsedBody,
+        },
+        backendCtx
+      );
+
+      return new Response(JSON.stringify(result.body), {
+        status: result.status,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    },
+    [buildAccessibleTeams]
+  );
+
+  const publicApiFetch = useCallback(async (subPfad: string, init?: RequestInit): Promise<Response> => {
+    if (!backendPlugin.handlePublicRequest) {
+      return new Response(JSON.stringify({ fehler: 'Kein Public-Handler' }), { status: 500 });
     }
     const normalized = subPfad.startsWith('/') ? subPfad : `/${subPfad}`;
     const parsedUrl = new URL(normalized, 'http://local.sideline');
@@ -112,48 +218,21 @@ export function SidelinePreviewHarness() {
       query[k] = v;
     });
 
-    let parsedBody: unknown = undefined;
-    if (typeof init?.body === 'string' && init.body.length > 0) {
-      try {
-        parsedBody = JSON.parse(init.body);
-      } catch {
-        parsedBody = init.body;
-      }
-    }
-
-    const { rolle: aktRolle, userGroup: aktGrp, isArchived: archived } = runtimeStateRef.current;
-    const team: TeamKontext = {
-      ...DEMO_TEAM,
-      status: archived ? 'ARCHIVED' : 'ACTIVE',
-    };
-
-    const backendCtx: PluginBackendKontext = {
-      pluginId: 'playbook',
-      manifest: backendPlugin.manifest,
-      db: dbRef.current,
-      storage: storageRef.current.scope,
-      user: DEMO_USER,
-      locale: 'de',
-      club: DEMO_CLUB,
-      team,
-      isReadOnly: archived,
-      clubRolle: aktRolle === 'TEAM_ADMIN' ? 'CLUB_ADMIN' : 'CLUB_MEMBER',
-      effektiveTeamRolle: aktRolle,
-      userGroups: aktGrp === 'ALL' ? [] : [aktGrp],
-      hasPermission: (p) => backendPlugin.manifest.permissions.includes(p),
-      hasApprovedCapability: () => false,
-    };
-
-    const result = await backendPlugin.handleRequest(
+    const result = await backendPlugin.handlePublicRequest(
       {
         method: (init?.method ?? 'GET').toUpperCase(),
         path: parsedUrl.pathname,
-        scope: 'team',
-        params: { teamId: team.id },
         query,
-        body: parsedBody,
+        body: undefined,
       },
-      backendCtx
+      dbRef.current,
+      {
+        pluginId: 'playbook',
+        manifest: backendPlugin.manifest,
+        viewer: DEMO_USER,
+        findUserByUsername: async (username) =>
+          username.toLowerCase() === DEMO_USER.benutzername.toLowerCase() ? DEMO_USER : null,
+      }
     );
 
     return new Response(JSON.stringify(result.body), {
@@ -162,29 +241,42 @@ export function SidelinePreviewHarness() {
     });
   }, []);
 
+  const isUserScope = previewMode === 'user';
+  const activeTeamBase =
+    DEMO_TEAMS.find((t) => previewMode === `team:${t.id}`) ?? DEMO_TEAMS[0];
+
   const ctx: PluginLaufzeitKontext = useMemo(
     () => ({
       pluginId: 'playbook',
-      club: DEMO_CLUB,
-      team: {
-        ...DEMO_TEAM,
-        status: isArchived ? 'ARCHIVED' : 'ACTIVE',
-      },
-      isReadOnly: isArchived,
+      activeScope: isUserScope
+        ? { type: 'user', id: DEMO_USER.uuid }
+        : { type: 'team', id: activeTeamBase.id },
+      accessibleTeams: buildAccessibleTeams(rolle, isArchived),
+      club: isUserScope ? null : DEMO_CLUB,
+      team: isUserScope
+        ? null
+        : {
+            ...activeTeamBase,
+            status: isArchived ? 'ARCHIVED' : 'ACTIVE',
+          },
+      isReadOnly: isUserScope ? false : isArchived,
       clubRolle: rolle === 'TEAM_ADMIN' ? 'CLUB_ADMIN' : 'CLUB_MEMBER',
-      effektiveTeamRolle: rolle,
+      effektiveTeamRolle: isUserScope ? null : rolle,
       user: DEMO_USER,
-      userGroups: userGroup === 'ALL' ? [] : [userGroup],
+      userGroups: isUserScope || userGroup === 'ALL' ? [] : [userGroup],
       activeView,
       navigateToView: setActiveView,
       locale: 'de',
-      apiBaseUrl: `/api/v2/plugins/playbook/teams/${DEMO_TEAM.id}`,
+      apiBaseUrl: isUserScope
+        ? `/api/v2/plugins/playbook/users/${DEMO_USER.uuid}`
+        : `/api/v2/plugins/playbook/teams/${activeTeamBase.id}`,
       apiFetch,
     }),
-    [rolle, userGroup, isArchived, activeView, apiFetch]
+    [isUserScope, activeTeamBase, buildAccessibleTeams, rolle, userGroup, isArchived, activeView, apiFetch]
   );
 
   const HauptAnsicht = clientPlugin.HauptAnsicht;
+  const ProfileTab = clientPlugin.ProfileTab;
 
   return (
     <div className="min-h-screen bg-sl-canvas text-sl-primary flex flex-col">
@@ -196,25 +288,27 @@ export function SidelinePreviewHarness() {
             <span className="ml-2 font-mono text-[10px] font-normal text-sl-muted">SDK 2.0</span>
           </span>
 
-          <nav className="flex items-center gap-6 text-sm font-medium">
-            {sidebarItems.map((item) => {
-              const active = item.routeSegment === activeView;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setActiveView(item.routeSegment)}
-                  className={`py-4 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
-                    active
-                      ? 'border-sl-accent text-sl-heading'
-                      : 'border-transparent text-sl-muted hover:text-sl-primary'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              );
-            })}
-          </nav>
+          {previewMode !== 'profile' && (
+            <nav className="flex items-center gap-6 text-sm font-medium">
+              {sidebarItems.map((item) => {
+                const active = item.routeSegment === activeView;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setActiveView(item.routeSegment)}
+                    className={`py-4 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                      active
+                        ? 'border-sl-accent text-sl-heading'
+                        : 'border-transparent text-sl-muted hover:text-sl-primary'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </nav>
+          )}
 
           <button
             type="button"
@@ -227,61 +321,91 @@ export function SidelinePreviewHarness() {
         </div>
       </header>
 
-      {/* Kompakte Kontext-Leiste für Rollen-, Gruppen- & Archiv-Test (SDK v2.0) */}
+      {/* Kompakte Kontext-Leiste für Multi-Scope-, Rollen-, Gruppen- & Archiv-Test */}
       <div className="playbook-screen-root border-b border-sl-border bg-sl-surface/60">
         <div className="max-w-[1440px] mx-auto px-6 py-2 flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="flex items-center gap-2 text-sl-muted">
-            <span className="font-medium text-sl-heading">{DEMO_TEAM.name}</span>
+            <label className="inline-flex items-center gap-1.5">
+              Workspace
+              <select
+                value={previewMode}
+                onChange={(e) => setPreviewMode(e.target.value as PreviewMode)}
+                className="rounded border border-sl-border bg-sl-canvas px-2 py-0.5 text-xs font-medium text-sl-heading"
+              >
+                <option value="team:team_nord_falcons">Team: Nord Falcons Seniors</option>
+                <option value="team:team_nord_falcons_u19">Team: Nord Falcons U19</option>
+                <option value="user">Persönlich: {DEMO_USER.vollerName}</option>
+                <option value="profile">Profil-Tab: /u/{DEMO_USER.benutzername}</option>
+              </select>
+            </label>
             <span aria-hidden="true">·</span>
             <span>{clientPlugin.manifest.name} v{clientPlugin.manifest.version}</span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
-            <label className="inline-flex items-center gap-1.5 text-sl-muted">
-              Rolle
-              <select
-                value={rolle}
-                onChange={(e) => setRolle(e.target.value as TeamRolle)}
-                className="rounded border border-sl-border bg-sl-canvas px-2 py-0.5 text-xs text-sl-primary"
-              >
-                <option value="TEAM_ADMIN">TEAM_ADMIN</option>
-                <option value="STAFF">STAFF (Coach)</option>
-                <option value="MEMBER">MEMBER (Lesen)</option>
-              </select>
-            </label>
-
-            {rolle === 'MEMBER' && (
+          {previewMode.startsWith('team:') && (
+            <div className="flex flex-wrap items-center gap-3">
               <label className="inline-flex items-center gap-1.5 text-sl-muted">
-                Gruppe
+                Rolle
                 <select
-                  value={userGroup}
-                  onChange={(e) => setUserGroup(e.target.value)}
+                  value={rolle}
+                  onChange={(e) => setRolle(e.target.value as TeamRolle)}
                   className="rounded border border-sl-border bg-sl-canvas px-2 py-0.5 text-xs text-sl-primary"
                 >
-                  <option value="ALL">Alle Gruppen</option>
-                  <option value="Offense">Offense</option>
-                  <option value="Defense">Defense</option>
-                  <option value="Special Teams">Special Teams</option>
+                  <option value="TEAM_ADMIN">TEAM_ADMIN</option>
+                  <option value="STAFF">STAFF (Coach)</option>
+                  <option value="MEMBER">MEMBER (Lesen)</option>
                 </select>
               </label>
-            )}
 
-            <label className="inline-flex items-center gap-1.5 text-sl-muted cursor-pointer">
-              <input
-                type="checkbox"
-                checked={isArchived}
-                onChange={(e) => setIsArchived(e.target.checked)}
-                className="accent-sl-accent"
-              />
-              Archiviert (Read-Only)
-            </label>
-          </div>
+              {rolle === 'MEMBER' && (
+                <label className="inline-flex items-center gap-1.5 text-sl-muted">
+                  Gruppe
+                  <select
+                    value={userGroup}
+                    onChange={(e) => setUserGroup(e.target.value)}
+                    className="rounded border border-sl-border bg-sl-canvas px-2 py-0.5 text-xs text-sl-primary"
+                  >
+                    <option value="ALL">Alle Gruppen</option>
+                    <option value="Offense">Offense</option>
+                    <option value="Defense">Defense</option>
+                    <option value="Special Teams">Special Teams</option>
+                  </select>
+                </label>
+              )}
+
+              <label className="inline-flex items-center gap-1.5 text-sl-muted cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={isArchived}
+                  onChange={(e) => setIsArchived(e.target.checked)}
+                  className="accent-sl-accent"
+                />
+                Archiviert (Read-Only)
+              </label>
+            </div>
+          )}
         </div>
       </div>
 
       {/* Hauptbereich: direktes Rendering des SDK-v2.0-Plugins */}
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-6 py-4">
-        {HauptAnsicht ? <HauptAnsicht ctx={ctx} /> : null}
+        {previewMode === 'profile' ? (
+          ProfileTab ? (
+            <ProfileTab
+              profileUser={{
+                uuid: DEMO_USER.uuid,
+                benutzername: DEMO_USER.benutzername,
+                vollerName: DEMO_USER.vollerName,
+              }}
+              viewer={DEMO_USER}
+              isOwner
+              locale="de"
+              apiFetch={publicApiFetch}
+            />
+          ) : null
+        ) : HauptAnsicht ? (
+          <HauptAnsicht ctx={ctx} />
+        ) : null}
       </main>
     </div>
   );
