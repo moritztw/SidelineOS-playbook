@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Check, Eraser, Pencil, Redo2, Undo2, X } from 'lucide-react';
-import type { DiagramPlayer, RouteKind } from '../domain/types.ts';
+import type { DiagramPlayer, PlaySide, RouteKind } from '../domain/types.ts';
 
 export interface DrawModeOption {
   kind: RouteKind;
@@ -11,8 +11,9 @@ export interface DrawModeOption {
 interface CanvasDrawBarProps {
   readOnly: boolean;
   selectedPlayer: DiagramPlayer | null;
-  primarySide: 'offense' | 'defense';
+  primarySide: PlaySide;
   maxHalfWidthYards: number;
+  maxAbsYYards?: number;
   drawingMode: boolean;
   drawingRouteKind: RouteKind;
   draftWaypointCount: number;
@@ -30,7 +31,7 @@ interface CanvasDrawBarProps {
   onMovePlayerCoords: (playerId: string, x: number, y: number) => void;
 }
 
-const MAX_ABS_Y_YARDS = 25;
+const DEFAULT_MAX_ABS_Y_YARDS = 25;
 
 function clampAndRound(value: number, min: number, max: number): number {
   const clamped = Math.max(min, Math.min(max, value));
@@ -87,6 +88,7 @@ export function CanvasDrawBar({
   selectedPlayer,
   primarySide,
   maxHalfWidthYards,
+  maxAbsYYards = DEFAULT_MAX_ABS_Y_YARDS,
   drawingMode,
   drawingRouteKind,
   draftWaypointCount,
@@ -136,7 +138,7 @@ export function CanvasDrawBar({
         onMovePlayerCoords(selectedPlayer.id, nextX, selectedPlayer.y);
       }
     } else {
-      const nextY = clampAndRound(parsed, -MAX_ABS_Y_YARDS, MAX_ABS_Y_YARDS);
+      const nextY = clampAndRound(parsed, -maxAbsYYards, maxAbsYYards);
       if (nextY !== selectedPlayer.y) {
         onMovePlayerCoords(selectedPlayer.id, selectedPlayer.x, nextY);
       }
@@ -300,8 +302,8 @@ export function CanvasDrawBar({
               type="number"
               aria-label="Spieler Y-Koordinate in Yards (signiert)"
               step={0.5}
-              min={-MAX_ABS_Y_YARDS}
-              max={MAX_ABS_Y_YARDS}
+              min={-maxAbsYYards}
+              max={maxAbsYYards}
               value={yDraft}
               onChange={(e) => {
                 setYDraft(e.target.value);

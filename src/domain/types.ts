@@ -6,7 +6,7 @@
  */
 
 export type PlayFormatKey = '11-man tackle' | '9-man tackle' | '5v5 flag';
-export type PlaySide = 'offense' | 'defense';
+export type PlaySide = 'offense' | 'defense' | 'special_teams';
 export type PlayUnit = 'OFFENSE' | 'DEFENSE' | 'SPECIAL_TEAMS';
 export type BallHash = 'left' | 'middle' | 'right';
 export type RouteKind = 'pass' | 'block' | 'motion' | 'zone' | 'man';
@@ -42,6 +42,7 @@ export interface FormatDefinition {
   hash?: number;
   offense: FormationMap;
   defense: FormationMap;
+  special_teams: FormationMap;
 }
 
 export interface DiagramRoute {
@@ -74,7 +75,7 @@ export interface DiagramPlayer {
   side: PlaySide;
   /** x in Yards von der Feldmitte */
   x: number;
-  /** y in Yards von der Line of Scrimmage (+ = Offense-Backfield, - = Defense-Seite) */
+  /** y in Yards von der Line of Scrimmage (+ = Offense/ST-Seite, - = Defense/Gegner-Seite) */
   y: number;
   /** Optionale Ausrichtung / Blickrichtung in Grad (-180 bis 180, 0 = Richtung LOS) (Issue #3) */
   rotation?: number;
@@ -86,7 +87,7 @@ export interface DiagramPlayer {
 
 export interface PlayDiagram {
   format: PlayFormatKey;
-  /** Welche Seite unten im Diagramm dargestellt wird (Offense oder Defense-Perspektive) */
+  /** Welche Seite unten im Diagramm dargestellt wird (Offense, Defense oder Special Teams) */
   primarySide: PlaySide;
   ballHash: BallHash;
   /** Optional eingeblendete Gegner-Formation (abgeblendet dargestellt) */
@@ -95,9 +96,11 @@ export interface PlayDiagram {
   fieldZone?: FieldZoneMode;
   /** Abstand der Line of Scrimmage zur Goalline in Yards bei Redzone/Goalline (1–25 yd) (Issue #11) */
   yardLine?: number;
+  /** Sichtbare vertikale Spielfeld-Tiefe in Yards (Default 28 yd, vergrößerbar bis 80 yd für Special Teams, Issue #21) */
+  fieldSpanYards?: number;
   /** Spiegelt die Darstellung vertikal an der Line of Scrimmage (y = 0) */
   flipVertical?: boolean;
-  /** Vertikaler Ausschnitts-Versatz der LOS in Yards (-12 bis +12) */
+  /** Vertikaler Ausschnitts-Versatz der LOS in Yards (-30 bis +30) */
   viewOffsetY?: number;
   players: DiagramPlayer[];
 }

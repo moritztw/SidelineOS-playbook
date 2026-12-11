@@ -11,7 +11,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { FORMATS, PLAY_FORMAT_KEYS } from '../domain/formations.ts';
+import { FORMATS, getOpposingFormationSide, PLAY_FORMAT_KEYS } from '../domain/formations.ts';
 import {
   filterPlays,
   getPlayTypeOptions,
@@ -163,7 +163,7 @@ export function PlaybookManager({
 
   const opposingFormationsForNewPlay = useMemo(() => {
     if (!activePlaybook) return [];
-    const oppSide: PlaySide = playSide === 'offense' ? 'defense' : 'offense';
+    const oppSide = getOpposingFormationSide(playSide);
     return formations.filter(
       (f) => f.format === activePlaybook.format && f.side === oppSide
     );
@@ -223,7 +223,12 @@ export function PlaybookManager({
 
   const openNewPlayForm = () => {
     if (!activePlaybook) return;
-    const defaultSide: PlaySide = activePlaybook.unit === 'DEFENSE' ? 'defense' : 'offense';
+    const defaultSide: PlaySide =
+      activePlaybook.unit === 'SPECIAL_TEAMS'
+        ? 'special_teams'
+        : activePlaybook.unit === 'DEFENSE'
+          ? 'defense'
+          : 'offense';
     const matching = formations.filter(
       (f) => f.format === activePlaybook.format && f.side === defaultSide
     );
@@ -637,6 +642,7 @@ export function PlaybookManager({
                     >
                       <option value="offense">Offense</option>
                       <option value="defense">Defense</option>
+                      <option value="special_teams">Special Teams</option>
                     </select>
                   </div>
 
@@ -923,8 +929,13 @@ export function PlaybookManager({
                                   )}
                                 </div>
                                 <p className="text-xs text-sl-muted truncate mt-0.5">
-                                  {play.formationName} · {play.side === 'offense' ? 'Offense' : 'Defense'} ·{' '}
-                                  Hash: {play.ballHash}
+                                  {play.formationName} ·{' '}
+                                  {play.side === 'special_teams'
+                                    ? 'Special Teams'
+                                    : play.side === 'defense'
+                                      ? 'Defense'
+                                      : 'Offense'}{' '}
+                                  · Hash: {play.ballHash}
                                   {play.tags.length > 0
                                     ? ` · ${play.tags.map(tagLabel).join(', ')}`
                                     : ''}

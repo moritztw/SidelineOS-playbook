@@ -24,7 +24,7 @@ import {
 } from './types.ts';
 
 const MAX_PLAY_FILE_BYTES = 256 * 1024;
-const VALID_SIDES = new Set<PlaySide>(['offense', 'defense']);
+const VALID_SIDES = new Set<PlaySide>(['offense', 'defense', 'special_teams']);
 const VALID_HASHES = new Set<BallHash>(['left', 'middle', 'right']);
 
 export function slugifySegment(raw: string, fallback = 'item'): string {

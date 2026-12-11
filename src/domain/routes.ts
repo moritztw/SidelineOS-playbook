@@ -339,9 +339,9 @@ export function createDiagramRoute(
   options?: CreateRouteOptions
 ): DiagramRoute {
   const outside: 1 | -1 = playerX >= 0 ? 1 : -1;
-  // In Offense-relativen Yards bewegt sich die Offense Richtung -y (Downfield),
+  // In Offense-relativen Yards bewegen sich Offense & Special Teams Richtung -y (Downfield),
   // die Defense Richtung +y (ins Offense-Backfield).
-  const forward: 1 | -1 = playerSide === 'offense' ? -1 : 1;
+  const forward: 1 | -1 = playerSide === 'defense' ? 1 : -1;
   const strokeWidth = clampStrokeWidth(options?.strokeWidth);
 
   if (ROUTES[templateName]) {

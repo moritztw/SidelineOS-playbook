@@ -266,6 +266,27 @@ export const playbookApi = {
     return res.formation;
   },
 
+  async updateFormation(
+    apiFetch: PluginApiFetch,
+    formationId: string,
+    data: {
+      name: string;
+      format: PlayFormatKey;
+      side: PlaySide;
+      players: PlayerTuple[];
+    }
+  ): Promise<FormationRecord> {
+    const res = await requestJson<{ formation: FormationRecord }>(
+      apiFetch,
+      `/formations/${encodeURIComponent(formationId)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(data),
+      }
+    );
+    return res.formation;
+  },
+
   async deleteFormation(apiFetch: PluginApiFetch, formationId: string): Promise<void> {
     await requestJson(apiFetch, `/formations/${encodeURIComponent(formationId)}`, {
       method: 'DELETE',

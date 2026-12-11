@@ -241,3 +241,142 @@ test('SDK v2.0 RBAC: MEMBER ist schreibgeschützt (403), userGroups filtert Unit
   assert.equal(archivedCreate.status, 409);
   assert.equal(archivedCreate.body.code, 'TEAM_ARCHIVED_READ_ONLY');
 });
+
+test('Special Teams Playbook: Standard-Formationen, automatische Perspektive und 65-yd Feldansicht (Issues #20 & #21)', async () => {
+  const db = createInMemoryPlaybookDb();
+  const staffCtx = makeCtx(db, { effektiveTeamRolle: 'STAFF' });
+
+  const formsRes = await backendPlugin.handleRequest(req('GET', '/formations'), staffCtx);
+  assert.equal(formsRes.status, 200);
+  const stForms11 = formsRes.body.formations.filter(
+    (f) => f.format === '11-man tackle' && f.side === 'special_teams'
+  );
+  assert.ok(stForms11.some((f) => f.name === 'Kickoff'));
+  assert.ok(stForms11.some((f) => f.name === 'Kickoff Return'));
+  assert.ok(stForms11.some((f) => f.name === 'Punt'));
+  assert.ok(stForms11.some((f) => f.name === 'Fieldgoal'));
+
+  const pbRes = await backendPlugin.handleRequest(
+    req('POST', '/playbooks', {
+      name: 'Special Teams 2026',
+      format: '11-man tackle',
+      unit: 'SPECIAL_TEAMS',
+      season: '2026',
+    }),
+    staffCtx
+  );
+  assert.equal(pbRes.status, 201);
+
+  const playRes = await backendPlugin.handleRequest(
+    req('POST', `/playbooks/${pbRes.body.playbook.id}/plays`, {
+      name: 'Kick Return Middle',
+      formationName: 'Kickoff Return',
+      opposingFormation: 'Kickoff',
+      playType: 'kick_return',
+      ballHash: 'middle',
+    }),
+    staffCtx
+  );
+  assert.equal(playRes.status, 201);
+  assert.equal(playRes.body.play.side, 'special_teams');
+  assert.equal(playRes.body.play.diagram.primarySide, 'special_teams');
+  assert.equal(playRes.body.play.diagram.fieldSpanYards, 65);
+  assert.equal(playRes.body.play.diagram.players.length, 22);
+});
+
+test('Formationen anlegen, visuell aktualisieren (PUT), Konfliktprüfung (409) und löschen (Issue #22)', async () => {
+  const db = createInMemoryPlaybookDb();
+  const staffCtx = makeCtx(db, { effektiveTeamRolle: 'STAFF' });
+  const memberCtx = makeCtx(db, { effektiveTeamRolle: 'MEMBER' });
+
+  // 1. Neue eigene Formation anlegen
+  const createRes = await backendPlugin.handleRequest(
+    req('POST', '/formations', {
+      name: 'Bunch Wing Right',
+      format: '5v5 flag',
+      side: 'offense',
+      players: [
+        ['C', 0, 1],
+        ['QB', 0, 4.5],
+        ['X', -9, 1.5],
+        ['Y', 7, 1.5],
+        ['Z', 9.5, 2.5],
+      ],
+    }),
+    staffCtx
+  );
+  assert.equal(createRes.status, 201);
+  const formId = createRes.body.formation.id;
+  assert.equal(createRes.body.formation.isBuiltIn, false);
+
+  // 2. Zweite Formation anlegen (für Konflikt-Test)
+  const createRes2 = await backendPlugin.handleRequest(
+    req('POST', '/formations', {
+      name: 'Trips Left Custom',
+      format: '5v5 flag',
+      side: 'offense',
+      players: [
+        ['C', 0, 1],
+        ['QB', 0, 4.5],
+        ['X', -10, 1.5],
+        ['Y', -6, 2],
+        ['Z', -3, 1.5],
+      ],
+    }),
+    staffCtx
+  );
+  assert.equal(createRes2.status, 201);
+
+  // 3. Bestehende Formation per PUT bearbeiten (Name & Spielerkoordinaten)
+  const updateRes = await backendPlugin.handleRequest(
+    req('PUT', `/formations/${formId}`, {
+      name: 'Bunch Wing Heavy',
+      format: '5v5 flag',
+      side: 'offense',
+      players: [
+        ['C', 0, 1],
+        ['QB', 0, 5],
+        ['X', -10, 1.5],
+        ['Y', 6.5, 1.5],
+        ['Z', 9, 3],
+      ],
+    }),
+    staffCtx
+  );
+  assert.equal(updateRes.status, 200);
+  assert.equal(updateRes.body.formation.id, formId);
+  assert.equal(updateRes.body.formation.name, 'Bunch Wing Heavy');
+  assert.equal(updateRes.body.formation.players[1][2], 5);
+
+  // 4. Umbenennung auf bereits existierenden Namen -> 409 Conflict
+  const conflictRes = await backendPlugin.handleRequest(
+    req('PUT', `/formations/${formId}`, {
+      name: 'Trips Left Custom',
+    }),
+    staffCtx
+  );
+  assert.equal(conflictRes.status, 409);
+
+  // 5. Built-in-Formation kann nicht direkt überschrieben werden -> 404
+  const builtinEdit = await backendPlugin.handleRequest(
+    req('PUT', '/formations/builtin:5v5%20flag:offense:Spread%202x1', {
+      name: 'Hacked',
+    }),
+    staffCtx
+  );
+  assert.equal(builtinEdit.status, 404);
+
+  // 6. MEMBER darf nicht editieren (403)
+  const memberEdit = await backendPlugin.handleRequest(
+    req('PUT', `/formations/${formId}`, { name: 'Verboten' }),
+    memberCtx
+  );
+  assert.equal(memberEdit.status, 403);
+
+  // 7. Löschen entfernt eigene Formation aus GET /formations
+  const delRes = await backendPlugin.handleRequest(req('DELETE', `/formations/${formId}`), staffCtx);
+  assert.equal(delRes.status, 200);
+  const listRes = await backendPlugin.handleRequest(req('GET', '/formations'), staffCtx);
+  assert.ok(!listRes.body.formations.some((f) => f.id === formId));
+});
+

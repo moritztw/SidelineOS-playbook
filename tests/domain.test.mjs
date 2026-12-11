@@ -2,9 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   buildInitialDiagram,
+  clampFieldSpanYards,
   computeFieldViewport,
   FORMATS,
+  getDefaultFieldSpanForFormation,
   getDefaultYardLineForZone,
+  getOpposingFormationSide,
+  getOpposingPlayerSide,
   hashShiftYards,
   onHash,
   playerNames,
@@ -63,6 +67,9 @@ test('Formationen enthalten die korrekte Spieleranzahl in allen Formaten', () =>
     }
     for (const [name, players] of Object.entries(def.defense)) {
       assert.equal(players.length, def.players, `${key} Defense "${name}"`);
+    }
+    for (const [name, players] of Object.entries(def.special_teams)) {
+      assert.equal(players.length, def.players, `${key} Special Teams "${name}"`);
     }
   }
 });
@@ -403,6 +410,7 @@ test('computeFieldViewport zentriert Defense-Plays korrekt und spiegelt an der L
     topYards: -18,
     bottomYards: 10,
     viewOffsetY: 0,
+    fieldSpanYards: 28,
   });
 
   const defVp = computeFieldViewport({ primarySide: 'defense' });
@@ -412,6 +420,7 @@ test('computeFieldViewport zentriert Defense-Plays korrekt und spiegelt an der L
     topYards: -10,
     bottomYards: 18,
     viewOffsetY: 0,
+    fieldSpanYards: 28,
   });
 
   const offFlipped = computeFieldViewport({ primarySide: 'offense', flipVertical: true });
@@ -421,9 +430,9 @@ test('computeFieldViewport zentriert Defense-Plays korrekt und spiegelt an der L
   assert.equal(offFlipped.bottomYards, 18);
 
   const panned = computeFieldViewport({ primarySide: 'defense', viewOffsetY: 99 });
-  assert.equal(panned.viewOffsetY, 12);
-  assert.equal(panned.topYards, 2);
-  assert.equal(panned.bottomYards, 30);
+  assert.equal(panned.viewOffsetY, 30);
+  assert.equal(panned.topYards, 20);
+  assert.equal(panned.bottomYards, 48);
 
   const { diagram } = buildInitialDiagram({
     format: '11-man tackle',
@@ -674,6 +683,64 @@ test('Play-Type-Presets, Filterung und Gruppierung nach Formation / Play-Type (I
   const md = serializePlayMarkdown(samplePlays[2]);
   const parsed = parsePlayMarkdown(md);
   assert.equal(parsed.playType, 'rpo');
+});
+
+test('Special Teams Formationen & vergrößerte Spielfeld-Tiefe funktionieren durchgängig (Issues #20 & #21)', () => {
+  const expectedSt = ['Kickoff', 'Kickoff Return', 'Punt', 'Punt Return', 'Fieldgoal', 'Fieldgoal Block'];
+  for (const [fmtKey, def] of Object.entries(FORMATS)) {
+    for (const name of expectedSt) {
+      assert.ok(def.special_teams[name], `${fmtKey} fehlt Special-Teams-Formation "${name}"`);
+    }
+  }
+
+  assert.equal(getOpposingFormationSide('special_teams'), 'special_teams');
+  assert.equal(getOpposingPlayerSide('special_teams'), 'defense');
+  assert.equal(getDefaultFieldSpanForFormation('special_teams', 'Kickoff Return'), 65);
+  assert.equal(getDefaultFieldSpanForFormation('special_teams', 'Fieldgoal'), undefined);
+  assert.equal(clampFieldSpanYards(10), 24);
+  assert.equal(clampFieldSpanYards(120), 80);
+
+  const { diagram } = buildInitialDiagram({
+    format: '11-man tackle',
+    primarySide: 'special_teams',
+    primaryPlayers: FORMATS['11-man tackle'].special_teams['Kickoff Return'],
+    opposingFormation: 'Kickoff',
+    opposingPlayers: FORMATS['11-man tackle'].special_teams['Kickoff'],
+    ballHash: 'middle',
+    fieldSpanYards: 65,
+  });
+
+  assert.equal(diagram.primarySide, 'special_teams');
+  assert.equal(diagram.fieldSpanYards, 65);
+  assert.equal(diagram.players.length, 22);
+  assert.equal(diagram.players.filter((p) => p.side === 'special_teams').length, 11);
+  assert.equal(diagram.players.filter((p) => p.side === 'defense').length, 11);
+
+  const vp65 = computeFieldViewport(diagram);
+  assert.equal(vp65.fieldSpanYards, 65);
+  assert.equal(vp65.bottomYards - vp65.topYards, 65);
+
+  const stSanitized = sanitizeDiagram(diagram, '11-man tackle');
+  assert.equal(stSanitized?.primarySide, 'special_teams');
+  assert.equal(stSanitized?.fieldSpanYards, 65);
+
+  const md = serializePlayMarkdown({
+    id: 'pl-st-1',
+    name: 'Middle Return',
+    season: '2026',
+    side: 'special_teams',
+    formationName: 'Kickoff Return',
+    playType: 'kick_return',
+    ballHash: 'middle',
+    tags: ['special-teams'],
+    diagram: stSanitized,
+    notes: 'Wedge in der Mitte halten',
+    assignments: [],
+  });
+  const parsed = parsePlayMarkdown(md, '11-man tackle');
+  assert.equal(parsed.side, 'special_teams');
+  assert.equal(parsed.diagram.primarySide, 'special_teams');
+  assert.equal(parsed.diagram.fieldSpanYards, 65);
 });
 
 

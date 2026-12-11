@@ -11,6 +11,8 @@ import {
   FileDown,
   FlipHorizontal2,
   FlipVertical2,
+  Hand,
+  Maximize2,
   MoreHorizontal,
   Plus,
   Printer,
@@ -19,9 +21,15 @@ import {
   Trash2,
 } from 'lucide-react';
 import {
+  clampFieldSpanYards,
+  computeFieldViewport,
+  DEFAULT_FIELD_SPAN_YARDS,
   extractFormationTuples,
+  FIELD_SPAN_PRESETS,
   FORMATS,
   getDefaultYardLineForZone,
+  getOpposingFormationSide,
+  getOpposingPlayerSide,
   hashShiftYards,
   MAX_VIEW_OFFSET_Y,
   onHash,
@@ -139,6 +147,7 @@ export function FieldEditor({
     readOnly ? 'assignments' : 'playerRoute'
   );
   const [drawingMode, setDrawingMode] = useState(false);
+  const [panMode, setPanMode] = useState(false);
   const [drawingRouteKind, setDrawingRouteKind] = useState<RouteKind>('pass');
   const [blockDirection, setBlockDirection] = useState<BlockDirection>('auto');
   const [manCoverageTag, setManCoverageTag] = useState<ManCoverageTag>('LOCK');
@@ -154,7 +163,9 @@ export function FieldEditor({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
 
-  const isOffense = diagram.primarySide === 'offense';
+  const isDefense = diagram.primarySide === 'defense';
+  const isSpecialTeams = diagram.primarySide === 'special_teams';
+  const isOffense = !isDefense;
 
   useEffect(() => {
     setName(play.name);
@@ -171,6 +182,7 @@ export function FieldEditor({
       play.diagram.players.find((p) => p.side === play.diagram.primarySide)?.id ?? null
     );
     setDrawingMode(false);
+    setPanMode(false);
     setDrawingRouteKind('pass');
     setDraftWaypoints([]);
     setBlockDirection('auto');
@@ -196,21 +208,27 @@ export function FieldEditor({
     return () => document.removeEventListener('mousedown', handleOutside);
   }, [showMoreMenu]);
 
-  // Sicherstellen, dass im Offense-/Defense-Kontext nur gültige Zeichenmodi aktiv sind
+  // Sicherstellen, dass im Offense-/Defense-/Special-Teams-Kontext nur gültige Zeichenmodi aktiv sind
   useEffect(() => {
-    if (isOffense && (drawingRouteKind === 'zone' || drawingRouteKind === 'man')) {
+    if (diagram.primarySide === 'offense' && (drawingRouteKind === 'zone' || drawingRouteKind === 'man')) {
       setDrawingRouteKind('pass');
-    } else if (!isOffense && (drawingRouteKind === 'block' || drawingRouteKind === 'motion')) {
+    } else if (
+      diagram.primarySide === 'defense' &&
+      (drawingRouteKind === 'block' || drawingRouteKind === 'motion')
+    ) {
+      setDrawingRouteKind('pass');
+    } else if (isSpecialTeams && drawingRouteKind === 'man') {
       setDrawingRouteKind('pass');
     }
-  }, [isOffense, drawingRouteKind]);
+  }, [diagram.primarySide, isSpecialTeams, drawingRouteKind]);
 
   const formatDef = FORMATS[diagram.format] ?? FORMATS['11-man tackle'];
-  const opposingSide: PlaySide = isOffense ? 'defense' : 'offense';
+  const opposingSide = getOpposingPlayerSide(diagram.primarySide);
+  const opposingFormationSide = getOpposingFormationSide(diagram.primarySide);
 
   const opposingFormations = useMemo(
-    () => formations.filter((f) => f.format === diagram.format && f.side === opposingSide),
-    [formations, diagram.format, opposingSide]
+    () => formations.filter((f) => f.format === diagram.format && f.side === opposingFormationSide),
+    [formations, diagram.format, opposingFormationSide]
   );
 
   const selectedPlayer = useMemo(
@@ -291,6 +309,15 @@ export function FieldEditor({
       ) {
         return;
       }
+      if (e.key === 'Escape') {
+        if (drawingMode || panMode) {
+          e.preventDefault();
+          setDrawingMode(false);
+          setDraftWaypoints([]);
+          setPanMode(false);
+        }
+        return;
+      }
       const mod = e.metaKey || e.ctrlKey;
       if (!mod) return;
       if (e.key.toLowerCase() === 'z' && !e.shiftKey) {
@@ -307,7 +334,7 @@ export function FieldEditor({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleRedo, handleUndo, historyFuture.length, historyPast.length, readOnly]);
+  }, [drawingMode, handleRedo, handleUndo, historyFuture.length, historyPast.length, panMode, readOnly]);
 
   const handleMovePlayer = (playerId: string, x: number, y: number) => {
     commitDiagram((prev) => ({
@@ -722,7 +749,7 @@ export function FieldEditor({
       const tuples: PlayerTuple[] = sidePlayers.map((p) => [
         p.label,
         p.x - oldShift,
-        side === 'offense' ? p.y : -p.y,
+        side === 'defense' ? -p.y : p.y,
       ]);
       const shifted = newShift !== 0 ? onHash(tuples, formatDef, newShift) : tuples;
       return sidePlayers.map((p, i) => ({
@@ -731,19 +758,18 @@ export function FieldEditor({
       }));
     };
 
-    const offPlayers = shiftSide(
-      diagram.players.filter((p) => p.side === 'offense'),
-      'offense'
-    );
-    const defPlayers = shiftSide(
-      diagram.players.filter((p) => p.side === 'defense'),
-      'defense'
+    const allSides: PlaySide[] = ['offense', 'special_teams', 'defense'];
+    const shiftedPlayers = allSides.flatMap((side) =>
+      shiftSide(
+        diagram.players.filter((p) => p.side === side),
+        side
+      )
     );
 
     commitDiagram((prev) => ({
       ...prev,
       ballHash: newHash,
-      players: [...offPlayers, ...defPlayers],
+      players: shiftedPlayers,
     }));
   };
 
@@ -770,7 +796,7 @@ export function FieldEditor({
       assignmentKey: oppNames[idx],
       side: opposingSide,
       x,
-      y: opposingSide === 'offense' ? depth : -depth,
+      y: opposingSide === 'defense' ? -depth : depth,
     }));
 
     commitDiagram((prev) => ({
@@ -808,6 +834,15 @@ export function FieldEditor({
       viewOffsetY: clamped === 0 ? undefined : clamped,
     }));
     markDirty();
+  };
+
+  const handleChangeFieldSpan = (nextSpanYards: number) => {
+    if (readOnly) return;
+    const clamped = clampFieldSpanYards(nextSpanYards);
+    commitDiagram((prev) => ({
+      ...prev,
+      fieldSpanYards: clamped === DEFAULT_FIELD_SPAN_YARDS ? undefined : clamped,
+    }));
   };
 
   const handleUpdateAssignment = (playerId: string, position: string, text: string) => {
@@ -876,20 +911,33 @@ export function FieldEditor({
     assignments,
   };
 
-  const drawModeOptions: DrawModeOption[] = isOffense
+  const drawModeOptions: DrawModeOption[] = isSpecialTeams
     ? [
-        { kind: 'pass', label: 'Route', ctaLabel: t('startDrawingRoute') },
+        { kind: 'pass', label: 'Laufweg', ctaLabel: t('startDrawingRoute') },
         { kind: 'block', label: 'Block', ctaLabel: t('startDrawingBlock') },
         { kind: 'motion', label: 'Motion', ctaLabel: t('startDrawingMotion') },
-      ]
-    : [
-        { kind: 'pass', label: 'Blitz / Pfad', ctaLabel: t('startDrawingRoute') },
         { kind: 'zone', label: 'Zone', ctaLabel: t('startDrawingZone') },
-        { kind: 'man', label: 'Man', ctaLabel: t('startDrawingMan') },
-      ];
+      ]
+    : isOffense
+      ? [
+          { kind: 'pass', label: 'Route', ctaLabel: t('startDrawingRoute') },
+          { kind: 'block', label: 'Block', ctaLabel: t('startDrawingBlock') },
+          { kind: 'motion', label: 'Motion', ctaLabel: t('startDrawingMotion') },
+        ]
+      : [
+          { kind: 'pass', label: 'Blitz / Pfad', ctaLabel: t('startDrawingRoute') },
+          { kind: 'zone', label: 'Zone', ctaLabel: t('startDrawingZone') },
+          { kind: 'man', label: 'Man', ctaLabel: t('startDrawingMan') },
+        ];
 
   const activeFieldZone: FieldZoneMode = diagram.fieldZone ?? 'open';
   const fieldZoneBounds = resolveFieldZoneBounds(diagram);
+  const fieldViewport = computeFieldViewport(diagram);
+  const activeFieldSpan = fieldViewport.fieldSpanYards;
+  const maxAbsYYards = Math.max(
+    25,
+    Math.ceil(Math.max(Math.abs(fieldViewport.topYards), Math.abs(fieldViewport.bottomYards)))
+  );
   const yardLinePresets =
     activeFieldZone === 'goalline' ? [1, 2, 3, 5, 7] : [5, 10, 12, 15, 20, 25];
 
@@ -950,7 +998,9 @@ export function FieldEditor({
             <div className="flex flex-wrap items-center gap-1.5 text-xs text-sl-muted">
               <span>{formatDef.labelDe}</span>
               <span aria-hidden="true">·</span>
-              <span>{isOffense ? t('offense') : t('defense')}</span>
+              <span>
+                {isSpecialTeams ? t('specialTeams') : isDefense ? t('defense') : t('offense')}
+              </span>
               <span aria-hidden="true">·</span>
               <span>{formationName}</span>
               {normalizedPlayType && (
@@ -1244,41 +1294,85 @@ export function FieldEditor({
               )}
             </div>
 
-            {/* LOS-Position */}
+            {/* Feld-Tiefe / Zoom (#21) + LOS-Position & expliziter Pan-Toggle (#19) */}
             {!readOnly && (
-              <div className="flex items-center gap-1.5">
-                <span className="text-xs text-sl-muted">{t('losPosition')}</span>
-                <div className="inline-flex items-center rounded-lg bg-sl-canvas p-0.5 border border-sl-border">
-                  <button
-                    type="button"
-                    disabled={(diagram.viewOffsetY ?? 0) >= MAX_VIEW_OFFSET_Y}
-                    onClick={() => handlePanView((diagram.viewOffsetY ?? 0) + 2)}
-                    title="LOS nach oben verschieben"
-                    className="p-1 text-sl-muted hover:text-sl-primary disabled:opacity-40"
+              <div className="flex items-center gap-2">
+                <div className="flex items-center gap-1" title={t('fieldSpanLabel')}>
+                  <Maximize2 className="h-3.5 w-3.5 text-sl-muted shrink-0" aria-hidden="true" />
+                  <select
+                    aria-label={t('fieldSpanLabel')}
+                    value={activeFieldSpan}
+                    onChange={(e) => handleChangeFieldSpan(Number.parseInt(e.target.value, 10))}
+                    className="rounded-md border border-sl-border bg-sl-canvas px-1.5 py-0.5 font-mono text-xs tabular-nums text-sl-primary focus:border-sl-accent focus:outline-none"
                   >
-                    <ArrowUp className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!diagram.viewOffsetY}
-                    onClick={() => handlePanView(0)}
-                    title={t('resetView')}
-                    className="inline-flex items-center gap-1 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-sl-muted hover:text-sl-primary disabled:opacity-40"
-                  >
-                    <RotateCcw className="h-3 w-3" />
-                    {diagram.viewOffsetY
-                      ? `${diagram.viewOffsetY > 0 ? '+' : ''}${diagram.viewOffsetY}`
-                      : '0'}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={(diagram.viewOffsetY ?? 0) <= -MAX_VIEW_OFFSET_Y}
-                    onClick={() => handlePanView((diagram.viewOffsetY ?? 0) - 2)}
-                    title="LOS nach unten verschieben"
-                    className="p-1 text-sl-muted hover:text-sl-primary disabled:opacity-40"
-                  >
-                    <ArrowDown className="h-3.5 w-3.5" />
-                  </button>
+                    {Array.from(new Set([...FIELD_SPAN_PRESETS, activeFieldSpan]))
+                      .sort((a, b) => a - b)
+                      .map((yd) => (
+                        <option key={yd} value={yd}>
+                          {yd} yd
+                        </option>
+                      ))}
+                  </select>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <span className="text-xs text-sl-muted">{t('losPosition')}</span>
+                  <div className="inline-flex items-center rounded-lg bg-sl-canvas p-0.5 border border-sl-border">
+                    <button
+                      type="button"
+                      disabled={(diagram.viewOffsetY ?? 0) >= MAX_VIEW_OFFSET_Y}
+                      onClick={() => handlePanView((diagram.viewOffsetY ?? 0) + 2)}
+                      title="LOS nach oben verschieben"
+                      className="p-1 text-sl-muted hover:text-sl-primary disabled:opacity-40"
+                    >
+                      <ArrowUp className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!diagram.viewOffsetY}
+                      onClick={() => handlePanView(0)}
+                      title={t('resetView')}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-sl-muted hover:text-sl-primary disabled:opacity-40"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      {diagram.viewOffsetY
+                        ? `${diagram.viewOffsetY > 0 ? '+' : ''}${diagram.viewOffsetY}`
+                        : '0'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={(diagram.viewOffsetY ?? 0) <= -MAX_VIEW_OFFSET_Y}
+                      onClick={() => handlePanView((diagram.viewOffsetY ?? 0) - 2)}
+                      title="LOS nach unten verschieben"
+                      className="p-1 text-sl-muted hover:text-sl-primary disabled:opacity-40"
+                    >
+                      <ArrowDown className="h-3.5 w-3.5" />
+                    </button>
+                    <span className="mx-0.5 h-4 w-px bg-sl-border" aria-hidden="true" />
+                    <button
+                      type="button"
+                      aria-pressed={panMode}
+                      onClick={() => {
+                        setPanMode((prev) => {
+                          const next = !prev;
+                          if (next) {
+                            setDrawingMode(false);
+                            setDraftWaypoints([]);
+                          }
+                          return next;
+                        });
+                      }}
+                      title={t('panFieldMode')}
+                      aria-label={t('panFieldMode')}
+                      className={`p-1 rounded transition-colors ${
+                        panMode
+                          ? 'bg-sl-accent text-sl-accent-contrast'
+                          : 'text-sl-muted hover:text-sl-primary'
+                      }`}
+                    >
+                      <Hand className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
@@ -1322,11 +1416,16 @@ export function FieldEditor({
               readOnly={readOnly}
               selectedPlayerId={selectedPlayerId}
               drawingMode={drawingMode}
+              panMode={panMode}
               drawingRouteKind={drawingRouteKind}
               drawingManTag={manCoverageTag}
               drawingStrokeWidth={DEFAULT_ROUTE_STROKE_WIDTH}
               draftWaypoints={draftWaypoints}
-              className="lg:max-h-[calc(100vh-19rem)] mx-auto"
+              className={
+                activeFieldSpan > 34
+                  ? 'lg:max-h-[calc(100vh-14rem)] mx-auto'
+                  : 'lg:max-h-[calc(100vh-19rem)] mx-auto'
+              }
               onSelectPlayer={(id) => {
                 setSelectedPlayerId(id);
                 setDrawingMode(false);
@@ -1346,6 +1445,7 @@ export function FieldEditor({
             selectedPlayer={selectedPlayer}
             primarySide={diagram.primarySide}
             maxHalfWidthYards={Math.round((formatDef.width / 2 - 1) * 2) / 2}
+            maxAbsYYards={maxAbsYYards}
             drawingMode={drawingMode}
             drawingRouteKind={drawingRouteKind}
             draftWaypointCount={draftWaypoints.length}
@@ -1356,8 +1456,13 @@ export function FieldEditor({
             onSelectDrawMode={(kind) => {
               setDrawingRouteKind(kind);
               setDraftWaypoints([]);
+              if (selectedPlayer && selectedPlayer.side === diagram.primarySide) {
+                setPanMode(false);
+                setDrawingMode(true);
+              }
             }}
             onStartDrawing={() => {
+              setPanMode(false);
               setDrawingMode(true);
               setDraftWaypoints([]);
             }}

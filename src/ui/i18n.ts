@@ -24,6 +24,8 @@ export type PlaybookTextKey =
   | 'mirrorPlay'
   | 'flipVertical'
   | 'losPosition'
+  | 'panFieldMode'
+  | 'fieldSpanLabel'
   | 'resetView'
   | 'mirrorCopy'
   | 'savePlay'
@@ -116,7 +118,15 @@ export type PlaybookTextKey =
   | 'groupByFormation'
   | 'groupByPlayType'
   | 'confirmDelete'
-  | 'playersUnitCount';
+  | 'playersUnitCount'
+  | 'newFormation'
+  | 'newFormationTitle'
+  | 'editFormationTitle'
+  | 'duplicateFormationTitle'
+  | 'editFormation'
+  | 'duplicateFormation'
+  | 'loadTemplateLabel'
+  | 'addPlayer';
 
 export const PLAYBOOK_WOERTERBUCH: Record<UnterstuetzteSprache, Record<PlaybookTextKey, string>> = {
   de: {
@@ -143,6 +153,8 @@ export const PLAYBOOK_WOERTERBUCH: Record<UnterstuetzteSprache, Record<PlaybookT
     mirrorPlay: 'Spiegeln (L/R)',
     flipVertical: 'An LOS spiegeln',
     losPosition: 'LOS',
+    panFieldMode: 'Spielfeld per Ziehen verschieben (Pan-Modus)',
+    fieldSpanLabel: 'Sichtbare Feld-Tiefe (Yards)',
     resetView: 'Zentrieren',
     mirrorCopy: 'Gespiegelte Kopie',
     savePlay: 'Speichern',
@@ -236,6 +248,14 @@ export const PLAYBOOK_WOERTERBUCH: Record<UnterstuetzteSprache, Record<PlaybookT
     groupByPlayType: 'Play-Type',
     confirmDelete: 'Wirklich löschen?',
     playersUnitCount: 'Spieler',
+    newFormation: 'Neue Formation',
+    newFormationTitle: 'Neue Team-Formation anlegen',
+    editFormationTitle: 'Team-Formation bearbeiten',
+    duplicateFormationTitle: 'Formation als Team-Vorlage kopieren',
+    editFormation: 'Bearbeiten',
+    duplicateFormation: 'Kopieren & anpassen',
+    loadTemplateLabel: 'Vorlage übernehmen',
+    addPlayer: 'Spieler',
   },
   en: {
     tabPlaybooks: 'Playbooks',
@@ -261,6 +281,8 @@ export const PLAYBOOK_WOERTERBUCH: Record<UnterstuetzteSprache, Record<PlaybookT
     mirrorPlay: 'Mirror (L/R)',
     flipVertical: 'Flip at LOS',
     losPosition: 'LOS',
+    panFieldMode: 'Drag to pan field view',
+    fieldSpanLabel: 'Visible field depth (yards)',
     resetView: 'Center',
     mirrorCopy: 'Mirrored Copy',
     savePlay: 'Save',
@@ -354,6 +376,14 @@ export const PLAYBOOK_WOERTERBUCH: Record<UnterstuetzteSprache, Record<PlaybookT
     groupByPlayType: 'Play Type',
     confirmDelete: 'Delete permanently?',
     playersUnitCount: 'Players',
+    newFormation: 'New Formation',
+    newFormationTitle: 'Create Team Formation',
+    editFormationTitle: 'Edit Team Formation',
+    duplicateFormationTitle: 'Copy Formation as Team Template',
+    editFormation: 'Edit',
+    duplicateFormation: 'Copy & customize',
+    loadTemplateLabel: 'Load template',
+    addPlayer: 'Player',
   },
 };
 

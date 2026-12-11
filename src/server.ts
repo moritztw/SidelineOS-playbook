@@ -10,6 +10,8 @@ import sql002PlaybookV2Metadata from '../migrations/002_playbook_v2_metadata.sql
 import {
   buildInitialDiagram,
   FORMATS,
+  getDefaultFieldSpanForFormation,
+  getOpposingFormationSide,
   isValidFormat,
 } from './domain/formations.ts';
 import {
@@ -98,7 +100,7 @@ interface PlayRow {
 }
 
 const VALID_UNITS = new Set<PlayUnit>(['OFFENSE', 'DEFENSE', 'SPECIAL_TEAMS']);
-const VALID_SIDES = new Set<PlaySide>(['offense', 'defense']);
+const VALID_SIDES = new Set<PlaySide>(['offense', 'defense', 'special_teams']);
 const VALID_HASHES = new Set<BallHash>(['left', 'middle', 'right']);
 
 function defaultSeason(): string {
@@ -236,7 +238,7 @@ function listeEingebauteFormationen(formatFilter?: PlayFormatKey): FormationReco
   for (const formatKey of keys) {
     const def = FORMATS[formatKey];
     if (!def) continue;
-    for (const side of ['offense', 'defense'] as const) {
+    for (const side of ['offense', 'defense', 'special_teams'] as const) {
       for (const [name, players] of Object.entries(def[side])) {
         ergebnis.push({
           id: `builtin:${formatKey}:${side}:${name}`,
@@ -270,7 +272,7 @@ function validierePlayerTuples(raw: unknown): PlayerTuple[] | null {
     const label = typeof item[0] === 'string' ? item[0].trim().slice(0, 8) : '';
     const x = typeof item[1] === 'number' && Number.isFinite(item[1]) ? item[1] : null;
     const depth = typeof item[2] === 'number' && Number.isFinite(item[2]) ? item[2] : null;
-    if (!label || x === null || depth === null || Math.abs(x) > 35 || depth < 0 || depth > 35) {
+    if (!label || x === null || depth === null || Math.abs(x) > 35 || depth < 0 || depth > 55) {
       return null;
     }
     ergebnis.push([label, Math.round(x * 10) / 10 + 0, Math.round(depth * 10) / 10 + 0]);
@@ -798,9 +800,11 @@ const backendPlugin: SidelineBackendPlugin = {
         }
         const side: PlaySide = VALID_SIDES.has(body.side as PlaySide)
           ? (body.side as PlaySide)
-          : playbook.unit === 'DEFENSE'
-            ? 'defense'
-            : 'offense';
+          : playbook.unit === 'SPECIAL_TEAMS'
+            ? 'special_teams'
+            : playbook.unit === 'DEFENSE'
+              ? 'defense'
+              : 'offense';
         const ballHash: BallHash = VALID_HASHES.has(body.ballHash as BallHash)
           ? (body.ballHash as BallHash)
           : 'middle';
@@ -831,7 +835,7 @@ const backendPlugin: SidelineBackendPlugin = {
               ? parseJsonSafe<PlayerTuple[]>(customRes.rows[0].players_json, [])
               : formatDef[side][formationName] ?? Object.values(formatDef[side])[0];
 
-          const oppSide: PlaySide = side === 'offense' ? 'defense' : 'offense';
+          const oppSide = getOpposingFormationSide(side);
           let opposingPlayers: PlayerTuple[] | undefined;
           if (opposingFormation) {
             const customOpp = await ctx.db.query<FormationRow>(
@@ -851,6 +855,7 @@ const backendPlugin: SidelineBackendPlugin = {
             ballHash,
             opposingFormation,
             opposingPlayers,
+            fieldSpanYards: getDefaultFieldSpanForFormation(side, formationName),
           });
           diagram = init.diagram;
           assignments = init.assignments;
@@ -1407,7 +1412,12 @@ const backendPlugin: SidelineBackendPlugin = {
       if (!name || !isValidFormat(format) || !VALID_SIDES.has(side as PlaySide) || !players) {
         return { status: 400, body: { fehler: 'Ungültige Formationsdaten.' } };
       }
-      const id = neueId('fm');
+
+      const existingSame = await ctx.db.query<FormationRow>(
+        `SELECT * FROM mod_playbook_formations WHERE team_id = $1 AND format = $2 AND side = $3 AND name = $4`,
+        [teamId, format, side, name]
+      );
+      const id = existingSame.rows[0]?.id ?? neueId('fm');
       const now = new Date().toISOString();
       const storageKey = buildFormationStoragePath({ id, format, side: side as PlaySide, name });
       const formation: FormationRecord = {
@@ -1420,7 +1430,7 @@ const backendPlugin: SidelineBackendPlugin = {
         isBuiltIn: false,
         storageKey,
         contentSha256: null,
-        createdBy: ctx.user.uuid,
+        createdBy: existingSame.rows[0]?.created_by ?? ctx.user.uuid,
         updatedAt: now,
       };
       const contentSha256 = await computeSha256Hex(serializeFormationJson(formation));
@@ -1449,25 +1459,98 @@ const backendPlugin: SidelineBackendPlugin = {
       return { status: 201, body: { formation } };
     }
 
-    const formDelMatch = path.match(/^\/formations\/([^/]+)$/);
-    if (method === 'DELETE' && formDelMatch) {
-      const denied = pruefeSchreibzugriff(ctx);
-      if (denied) return denied;
+    const formItemMatch = path.match(/^\/formations\/([^/]+)$/);
+    if (formItemMatch) {
+      const fId = formItemMatch[1];
 
-      const fId = formDelMatch[1];
-      const existing = await ctx.db.query<FormationRow>(
-        `SELECT * FROM mod_playbook_formations WHERE id = $1 AND team_id = $2`,
-        [fId, teamId]
-      );
-      if (existing.rows.length === 0) {
-        return { status: 404, body: { fehler: 'Eigene Formation nicht gefunden.' } };
+      if (method === 'PUT') {
+        const denied = pruefeSchreibzugriff(ctx);
+        if (denied) return denied;
+
+        const existing = await ctx.db.query<FormationRow>(
+          `SELECT * FROM mod_playbook_formations WHERE id = $1 AND team_id = $2`,
+          [fId, teamId]
+        );
+        if (existing.rows.length === 0) {
+          return { status: 404, body: { fehler: 'Eigene Formation nicht gefunden.' } };
+        }
+        const prev = mapCustomFormation(existing.rows[0]);
+        const name = leseStringFeld(body, 'name', 80) || prev.name;
+        const format = body.format !== undefined ? body.format : prev.format;
+        const side = body.side !== undefined ? body.side : prev.side;
+        const players =
+          body.players !== undefined ? validierePlayerTuples(body.players) : prev.players;
+
+        if (!name || !isValidFormat(format) || !VALID_SIDES.has(side as PlaySide) || !players) {
+          return { status: 400, body: { fehler: 'Ungültige Formationsdaten.' } };
+        }
+
+        const conflict = await ctx.db.query<FormationRow>(
+          `SELECT * FROM mod_playbook_formations WHERE team_id = $1 AND format = $2 AND side = $3 AND name = $4`,
+          [teamId, format, side, name]
+        );
+        if (conflict.rows.some((r) => r.id !== fId)) {
+          return {
+            status: 409,
+            body: { fehler: `Eine Team-Formation mit dem Namen „${name}“ existiert bereits.` },
+          };
+        }
+
+        const now = new Date().toISOString();
+        const storageKey = buildFormationStoragePath({ id: fId, format, side: side as PlaySide, name });
+        const formation: FormationRecord = {
+          id: fId,
+          teamId,
+          format,
+          side: side as PlaySide,
+          name,
+          players,
+          isBuiltIn: false,
+          storageKey,
+          contentSha256: null,
+          createdBy: prev.createdBy,
+          updatedAt: now,
+        };
+        const contentSha256 = await computeSha256Hex(serializeFormationJson(formation));
+        formation.contentSha256 = contentSha256;
+
+        await ctx.db.query(
+          `UPDATE mod_playbook_formations
+             SET name = $1, format = $2, side = $3, players_json = $4, storage_key = $5, content_sha256 = $6, updated_at = $7
+           WHERE id = $8 AND team_id = $9`,
+          [
+            name,
+            format,
+            side,
+            JSON.stringify(players),
+            storageKey,
+            contentSha256,
+            now,
+            fId,
+            teamId,
+          ]
+        );
+        return { status: 200, body: { formation } };
       }
-      await deleteStorageObjectSafe(ctx, existing.rows[0].storage_key);
-      await ctx.db.query(
-        `DELETE FROM mod_playbook_formations WHERE id = $1 AND team_id = $2`,
-        [fId, teamId]
-      );
-      return { status: 200, body: { geloescht: true } };
+
+      if (method === 'DELETE') {
+        const denied = pruefeSchreibzugriff(ctx);
+        if (denied) return denied;
+
+        const existing = await ctx.db.query<FormationRow>(
+          `SELECT * FROM mod_playbook_formations WHERE id = $1 AND team_id = $2`,
+          [fId, teamId]
+        );
+        if (existing.rows.length === 0) {
+          return { status: 404, body: { fehler: 'Eigene Formation nicht gefunden.' } };
+        }
+        await deleteStorageObjectSafe(ctx, existing.rows[0].storage_key);
+        await ctx.db.query(
+          `DELETE FROM mod_playbook_formations WHERE id = $1 AND team_id = $2`,
+          [fId, teamId]
+        );
+        return { status: 200, body: { geloescht: true } };
+      }
     }
 
     return { status: 404, body: { fehler: `Unbekannter Endpunkt: ${method} ${path}` } };

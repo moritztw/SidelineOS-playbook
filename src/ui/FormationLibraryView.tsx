@@ -1,8 +1,14 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, Trash2 } from 'lucide-react';
-import { buildInitialDiagram, FORMATS, PLAY_FORMAT_KEYS } from '../domain/formations.ts';
+import { Copy, Pencil, Plus, Trash2 } from 'lucide-react';
+import {
+  buildInitialDiagram,
+  FORMATS,
+  getDefaultFieldSpanForFormation,
+  PLAY_FORMAT_KEYS,
+} from '../domain/formations.ts';
 import type { FormationRecord, PlayFormatKey, PlaySide } from '../domain/types.ts';
 import { FieldSvg } from './FieldSvg.tsx';
+import { FormationEditor, type FormationDraftPayload } from './FormationEditor.tsx';
 
 interface FormationLibraryViewProps {
   formations: FormationRecord[];
@@ -10,8 +16,15 @@ interface FormationLibraryViewProps {
   canCreatePlay: boolean;
   t: (key: string) => string;
   onCreatePlayFromFormation: (formation: FormationRecord) => Promise<void>;
+  onCreateFormation: (payload: FormationDraftPayload) => Promise<void>;
+  onUpdateFormation: (formationId: string, payload: FormationDraftPayload) => Promise<void>;
   onDeleteCustomFormation: (formationId: string) => Promise<void>;
 }
+
+type EditorState =
+  | null
+  | { mode: 'create'; formation: null }
+  | { mode: 'edit' | 'duplicate'; formation: FormationRecord };
 
 export function FormationLibraryView({
   formations,
@@ -19,10 +32,14 @@ export function FormationLibraryView({
   canCreatePlay,
   t,
   onCreatePlayFromFormation,
+  onCreateFormation,
+  onUpdateFormation,
   onDeleteCustomFormation,
 }: FormationLibraryViewProps) {
   const [formatFilter, setFormatFilter] = useState<PlayFormatKey>('11-man tackle');
   const [sideFilter, setSideFilter] = useState<PlaySide>('offense');
+  const [editorState, setEditorState] = useState<EditorState>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const filtered = useMemo(
     () =>
@@ -31,6 +48,30 @@ export function FormationLibraryView({
       ),
     [formations, formatFilter, sideFilter]
   );
+
+  if (editorState && !readOnly) {
+    return (
+      <FormationEditor
+        mode={editorState.mode}
+        initialFormation={editorState.formation}
+        defaultFormat={formatFilter}
+        defaultSide={sideFilter}
+        allFormations={formations}
+        t={t}
+        onCancel={() => setEditorState(null)}
+        onSave={async (payload, editingId) => {
+          if (editingId) {
+            await onUpdateFormation(editingId, payload);
+          } else {
+            await onCreateFormation(payload);
+          }
+          setFormatFilter(payload.format);
+          setSideFilter(payload.side);
+          setEditorState(null);
+        }}
+      />
+    );
+  }
 
   return (
     <div className="space-y-4">
@@ -62,7 +103,7 @@ export function FormationLibraryView({
           </div>
 
           <div className="inline-flex rounded-lg bg-sl-surface p-1 border border-sl-border">
-            {(['offense', 'defense'] as const).map((side) => (
+            {(['offense', 'defense', 'special_teams'] as const).map((side) => (
               <button
                 key={side}
                 type="button"
@@ -73,10 +114,25 @@ export function FormationLibraryView({
                     : 'text-sl-muted hover:text-sl-primary'
                 }`}
               >
-                {side === 'offense' ? t('offense') : t('defense')}
+                {side === 'special_teams'
+                  ? t('specialTeams')
+                  : side === 'defense'
+                    ? t('defense')
+                    : t('offense')}
               </button>
             ))}
           </div>
+
+          {!readOnly && (
+            <button
+              type="button"
+              onClick={() => setEditorState({ mode: 'create', formation: null })}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-sl-accent px-3 py-1.5 text-xs font-semibold text-sl-accent-contrast hover:bg-sl-accent-hover transition-colors whitespace-nowrap"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              {t('newFormation')}
+            </button>
+          )}
         </div>
       </div>
 
@@ -87,7 +143,10 @@ export function FormationLibraryView({
             primarySide: form.side,
             primaryPlayers: form.players,
             ballHash: 'middle',
+            fieldSpanYards: getDefaultFieldSpanForFormation(form.side, form.name),
           }).diagram;
+
+          const isConfirmingDelete = confirmDeleteId === form.id;
 
           return (
             <article
@@ -103,15 +162,63 @@ export function FormationLibraryView({
                   </p>
                 </div>
 
-                {!readOnly && !form.isBuiltIn && (
-                  <button
-                    type="button"
-                    onClick={() => void onDeleteCustomFormation(form.id)}
-                    title="Eigene Formation löschen"
-                    className="p-1 text-sl-muted hover:text-sl-danger-text transition-colors"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+                {!readOnly && (
+                  <div className="flex items-center gap-1 shrink-0">
+                    {!form.isBuiltIn && (
+                      <button
+                        type="button"
+                        onClick={() => setEditorState({ mode: 'edit', formation: form })}
+                        title={t('editFormation')}
+                        aria-label={`${form.name} ${t('editFormation')}`}
+                        className="rounded p-1 text-sl-muted hover:bg-sl-elevated hover:text-sl-primary transition-colors"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => setEditorState({ mode: 'duplicate', formation: form })}
+                      title={t('duplicateFormation')}
+                      aria-label={`${form.name} ${t('duplicateFormation')}`}
+                      className="rounded p-1 text-sl-muted hover:bg-sl-elevated hover:text-sl-primary transition-colors"
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                    </button>
+
+                    {!form.isBuiltIn &&
+                      (isConfirmingDelete ? (
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="rounded border border-sl-border px-1.5 py-0.5 text-[10px] text-sl-muted hover:text-sl-primary"
+                          >
+                            {t('cancel')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfirmDeleteId(null);
+                              void onDeleteCustomFormation(form.id);
+                            }}
+                            className="rounded bg-sl-danger px-1.5 py-0.5 text-[10px] font-semibold text-white"
+                          >
+                            {t('deletePlay')}
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(form.id)}
+                          title="Eigene Formation löschen"
+                          aria-label={`${form.name} löschen`}
+                          className="rounded p-1 text-sl-muted hover:bg-sl-elevated hover:text-sl-danger-text transition-colors"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      ))}
+                  </div>
                 )}
               </div>
 

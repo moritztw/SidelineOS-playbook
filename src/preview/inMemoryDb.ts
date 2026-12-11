@@ -732,6 +732,27 @@ export function createInMemoryPlaybookDb(options?: {
         persist();
         return { rows: [], rowCount: 1 };
       }
+      if (s.startsWith('UPDATE mod_playbook_formations SET name = $1')) {
+        let count = 0;
+        state.formations = state.formations.map((f) => {
+          if (f.id === params[7] && f.team_id === params[8]) {
+            count += 1;
+            return {
+              ...f,
+              name: String(params[0]),
+              format: String(params[1]),
+              side: String(params[2]),
+              players_json: String(params[3]),
+              storage_key: params[4] ? String(params[4]) : f.storage_key,
+              content_sha256: params[5] ? String(params[5]) : f.content_sha256,
+              updated_at: String(params[6]),
+            };
+          }
+          return f;
+        });
+        persist();
+        return { rows: [], rowCount: count };
+      }
       if (s.startsWith('DELETE FROM mod_playbook_formations WHERE id = $1 AND team_id = $2')) {
         const before = state.formations.length;
         state.formations = state.formations.filter(

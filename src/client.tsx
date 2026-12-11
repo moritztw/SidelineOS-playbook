@@ -236,10 +236,25 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
     const saved = await playbookApi.saveFormation(ctx.apiFetch, data);
     setFormations((prev) => {
       const filtered = prev.filter(
-        (f) => !(f.format === saved.format && f.side === saved.side && f.name === saved.name && !f.isBuiltIn)
+        (f) =>
+          f.id !== saved.id &&
+          !(f.format === saved.format && f.side === saved.side && f.name === saved.name && !f.isBuiltIn)
       );
       return [...filtered, saved];
     });
+  };
+
+  const handleUpdateCustomFormation = async (
+    formationId: string,
+    data: {
+      name: string;
+      format: PlayFormatKey;
+      side: PlaySide;
+      players: PlayerTuple[];
+    }
+  ) => {
+    const updated = await playbookApi.updateFormation(ctx.apiFetch, formationId, data);
+    setFormations((prev) => prev.map((f) => (f.id === updated.id ? updated : f)));
   };
 
   const handleDeleteCustomFormation = async (formationId: string) => {
@@ -248,12 +263,26 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
   };
 
   const handleCreatePlayFromFormation = async (formation: FormationRecord) => {
-    let targetPb = playbooks.find((pb) => pb.format === formation.format);
+    const desiredUnit: PlayUnit =
+      formation.side === 'special_teams'
+        ? 'SPECIAL_TEAMS'
+        : formation.side === 'defense'
+          ? 'DEFENSE'
+          : 'OFFENSE';
+    const unitLabel =
+      desiredUnit === 'SPECIAL_TEAMS'
+        ? 'Special Teams'
+        : desiredUnit === 'DEFENSE'
+          ? 'Defense'
+          : 'Offense';
+    let targetPb =
+      playbooks.find((pb) => pb.format === formation.format && pb.unit === desiredUnit) ??
+      playbooks.find((pb) => pb.format === formation.format);
     if (!targetPb) {
       targetPb = await playbookApi.createPlaybook(ctx.apiFetch, {
-        name: `${formation.side === 'offense' ? 'Offense' : 'Defense'} (${formation.format})`,
+        name: `${unitLabel} (${formation.format})`,
         format: formation.format,
-        unit: formation.side === 'offense' ? 'OFFENSE' : 'DEFENSE',
+        unit: desiredUnit,
         season: selectedSeason === 'ALL' ? seasons[0] ?? currentYear : selectedSeason,
       });
       setPlaybooks((prev) => [targetPb!, ...prev]);
@@ -353,6 +382,8 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
             canCreatePlay={!readOnly}
             t={t}
             onCreatePlayFromFormation={handleCreatePlayFromFormation}
+            onCreateFormation={handleSaveCustomFormation}
+            onUpdateFormation={handleUpdateCustomFormation}
             onDeleteCustomFormation={handleDeleteCustomFormation}
           />
         ) : (

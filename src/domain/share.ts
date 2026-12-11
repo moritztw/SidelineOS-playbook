@@ -3,7 +3,7 @@
  * Schützt vor fehlerhaften/manipulierten Dateien, übergroßen Payloads und unsicheren Strings.
  */
 
-import { isValidFormat } from './formations.ts';
+import { clampFieldSpanYards, isValidFormat, MAX_VIEW_OFFSET_Y } from './formations.ts';
 import { clampRouteDepth, clampStrokeWidth } from './routes.ts';
 import { parseTags } from './tags.ts';
 import {
@@ -34,7 +34,7 @@ const MAX_IMPORT_BYTES = 1.5 * 1024 * 1024; // Sicherheitsabstand unter Sideline
 const MAX_PLAYS_PER_BUNDLE = 250;
 const MAX_FORMATIONS_PER_BUNDLE = 100;
 
-const VALID_SIDES = new Set<PlaySide>(['offense', 'defense']);
+const VALID_SIDES = new Set<PlaySide>(['offense', 'defense', 'special_teams']);
 const VALID_UNITS = new Set<PlayUnit>(['OFFENSE', 'DEFENSE', 'SPECIAL_TEAMS']);
 const VALID_HASHES = new Set<BallHash>(['left', 'middle', 'right']);
 const VALID_ROUTE_KINDS = new Set<RouteKind>(['pass', 'block', 'motion', 'zone', 'man']);
@@ -65,7 +65,7 @@ function sanitizeRoute(raw: unknown): DiagramRoute | undefined {
   for (const pt of r.points) {
     if (!Array.isArray(pt) || pt.length !== 2) return undefined;
     const dx = finiteNumber(pt[0], -60, 60);
-    const dy = finiteNumber(pt[1], -60, 60);
+    const dy = finiteNumber(pt[1], -85, 85);
     if (dx === null || dy === null) return undefined;
     points.push([dx, dy]);
   }
@@ -120,7 +120,7 @@ export function sanitizeDiagram(raw: unknown, fallbackFormat: PlayFormatKey): Pl
       ? (item.side as PlaySide)
       : primarySide;
     const x = finiteNumber(item.x, -35, 35);
-    const y = finiteNumber(item.y, -35, 35);
+    const y = finiteNumber(item.y, -70, 70);
     if (x === null || y === null) continue;
     const label = cleanText(item.label, 8) || `P${i + 1}`;
     const id = cleanText(item.id, 32) || `${side[0]}-${i + 1}`;
@@ -151,8 +151,10 @@ export function sanitizeDiagram(raw: unknown, fallbackFormat: PlayFormatKey): Pl
   const fieldZone = rawFieldZone && rawFieldZone !== 'open' ? rawFieldZone : undefined;
   const rawYardLine = finiteNumber(d.yardLine, 1, 25);
   const yardLine = fieldZone && rawYardLine !== null ? Math.round(rawYardLine) : undefined;
+  const fieldSpanYards =
+    typeof d.fieldSpanYards === 'number' ? clampFieldSpanYards(d.fieldSpanYards) : undefined;
   const flipVertical = d.flipVertical === true ? true : undefined;
-  const rawOffset = finiteNumber(d.viewOffsetY, -12, 12);
+  const rawOffset = finiteNumber(d.viewOffsetY, -MAX_VIEW_OFFSET_Y, MAX_VIEW_OFFSET_Y);
   const viewOffsetY = rawOffset !== null && rawOffset !== 0 ? rawOffset : undefined;
   return {
     format,
@@ -161,6 +163,7 @@ export function sanitizeDiagram(raw: unknown, fallbackFormat: PlayFormatKey): Pl
     ...(opposingFormation ? { opposingFormation } : {}),
     ...(fieldZone ? { fieldZone } : {}),
     ...(yardLine !== undefined ? { yardLine } : {}),
+    ...(fieldSpanYards !== undefined ? { fieldSpanYards } : {}),
     ...(flipVertical ? { flipVertical } : {}),
     ...(viewOffsetY !== undefined ? { viewOffsetY } : {}),
     players,
@@ -261,7 +264,7 @@ export function parsePlaybookBundle(
         if (!Array.isArray(tup) || tup.length !== 3) continue;
         const lbl = cleanText(tup[0], 8);
         const x = finiteNumber(tup[1], -35, 35);
-        const depth = finiteNumber(tup[2], 0, 35);
+        const depth = finiteNumber(tup[2], 0, 55);
         if (lbl && x !== null && depth !== null) {
           tuples.push([lbl, x, depth]);
         }

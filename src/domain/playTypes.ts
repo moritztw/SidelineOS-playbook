@@ -56,7 +56,11 @@ export function normalizePlayType(raw: unknown): string {
  */
 export function getPlayTypeOptions(side: PlaySide, unit?: PlayUnit): PlayTypePreset[] {
   const effectiveUnit: PlayUnit =
-    unit === 'SPECIAL_TEAMS' ? 'SPECIAL_TEAMS' : side === 'defense' ? 'DEFENSE' : 'OFFENSE';
+    side === 'special_teams' || unit === 'SPECIAL_TEAMS'
+      ? 'SPECIAL_TEAMS'
+      : side === 'defense'
+        ? 'DEFENSE'
+        : 'OFFENSE';
   return PLAY_TYPE_PRESETS.filter((p) => p.unit === effectiveUnit);
 }
 

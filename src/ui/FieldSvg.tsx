@@ -31,6 +31,7 @@ interface FieldSvgProps {
   readOnly?: boolean;
   selectedPlayerId?: string | null;
   drawingMode?: boolean;
+  panMode?: boolean;
   drawingRouteKind?: RouteKind;
   drawingStrokeWidth?: number;
   drawingManTag?: ManCoverageTag;
@@ -94,6 +95,7 @@ export function FieldSvg({
   readOnly = false,
   selectedPlayerId = null,
   drawingMode = false,
+  panMode = false,
   drawingRouteKind = 'pass',
   drawingStrokeWidth = DEFAULT_ROUTE_STROKE_WIDTH,
   drawingManTag = 'LOCK',
@@ -273,7 +275,9 @@ export function FieldSvg({
   };
 
   const handlePointerDownField = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (!interactive || readOnly || drawingMode || !onPanView || draggingId || zoneDrag) return;
+    if (!interactive || readOnly || drawingMode || !panMode || !onPanView || draggingId || zoneDrag) {
+      return;
+    }
     e.currentTarget.setPointerCapture(e.pointerId);
     panStateRef.current = {
       pointerId: e.pointerId,
@@ -341,6 +345,9 @@ export function FieldSvg({
   const yardLines: Array<{ screenY: number; label: string }> = [];
   const hashTicks: number[] = [];
 
+  const labelEvery10Yards = spanYards > 42;
+  const showHashTicks = spanYards <= 55;
+
   for (let sy = firstYard; sy <= lastYard; sy += 1) {
     const offenseYard = sy * dirY;
     if (zoneBounds) {
@@ -348,16 +355,22 @@ export function FieldSvg({
       if (offenseYard <= zoneBounds.goalLineY) continue;
       const distFromGoal = offenseYard - zoneBounds.goalLineY;
       if (distFromGoal % 5 === 0) {
-        yardLines.push({ screenY: sy, label: `${distFromGoal}` });
-      } else if (sy !== 0) {
+        const showLabel = !labelEvery10Yards || distFromGoal % 10 === 0;
+        yardLines.push({ screenY: sy, label: showLabel ? `${distFromGoal}` : '' });
+      } else if (sy !== 0 && showHashTicks) {
         hashTicks.push(sy);
       }
     } else {
       if (sy === 0) continue;
       if (sy % 5 === 0) {
-        const label = offenseYard < 0 ? `+${Math.abs(offenseYard)} yd` : `-${offenseYard} yd`;
+        const showLabel = !labelEvery10Yards || sy % 10 === 0;
+        const label = showLabel
+          ? offenseYard < 0
+            ? `+${Math.abs(offenseYard)} yd`
+            : `-${offenseYard} yd`
+          : '';
         yardLines.push({ screenY: sy, label });
-      } else {
+      } else if (showHashTicks) {
         hashTicks.push(sy);
       }
     }
@@ -424,10 +437,10 @@ export function FieldSvg({
       className={`w-full h-auto block select-none ${
         interactive && drawingMode
           ? 'cursor-crosshair'
-          : interactive && !readOnly && onPanView
+          : interactive && !readOnly && panMode && onPanView
             ? panning
               ? 'cursor-grabbing'
-              : 'cursor-ns-resize'
+              : 'cursor-grab'
             : ''
       } ${className}`}
     >
@@ -551,7 +564,7 @@ export function FieldSvg({
             strokeWidth={1}
             strokeOpacity={printMode ? 0.8 : 0.55}
           />
-          {!compact && (
+          {!compact && label && (
             <text
               x={-halfW * SCALE + 10}
               y={screenY * SCALE - 4}
@@ -780,7 +793,7 @@ export function FieldSvg({
           const routeColor =
             r.kind === 'motion'
               ? routeMotionColor
-              : player.side === 'offense'
+              : player.side !== 'defense'
                 ? isSelected && !printMode
                   ? 'var(--sl-accent)'
                   : offenseColor
@@ -993,8 +1006,10 @@ export function FieldSvg({
           drawingRouteKind === 'man' &&
           selectedPlayer !== null &&
           player.side !== selectedPlayer.side;
-        const isCenter = player.side === 'offense' && player.label.toUpperCase() === 'C';
-        const strokeColor = player.side === 'offense' ? offenseColor : defenseColor;
+        const upperLabel = player.label.toUpperCase();
+        const isCenter =
+          player.side !== 'defense' && (upperLabel === 'C' || upperLabel === 'LS');
+        const strokeColor = player.side !== 'defense' ? offenseColor : defenseColor;
         const fillColor = printMode
           ? '#ffffff'
           : isSelected

@@ -150,6 +150,86 @@ export const FORMATS: Record<PlayFormatKey, FormatDefinition> = {
         ['FS', 0, 12],
       ],
     },
+    special_teams: {
+      Kickoff: [
+        ['L5', -22, 1],
+        ['L4', -17, 1],
+        ['L3', -12, 1],
+        ['L2', -7, 1],
+        ['L1', -3, 1],
+        ['K', 0, 5],
+        ['R1', 3, 1],
+        ['R2', 7, 1],
+        ['R3', 12, 1],
+        ['R4', 17, 1],
+        ['R5', 22, 1],
+      ],
+      'Kickoff Return': [
+        ['FL5', -18, 2],
+        ['FL4', -9, 2],
+        ['FL3', 0, 2],
+        ['FL2', 9, 2],
+        ['FL1', 18, 2],
+        ['U1', -11, 12],
+        ['U2', 0, 12],
+        ['U3', 11, 12],
+        ['FB', 0, 18],
+        ['KR1', -7, 25],
+        ['KR2', 7, 25],
+      ],
+      Punt: [
+        ['LGn', -20, 0.8],
+        ['LW', -4.2, 1.5],
+        ['LT', -2.6, 0.8],
+        ['LG', -1.3, 0.8],
+        ['LS', 0, 0.6],
+        ['RG', 1.3, 0.8],
+        ['RT', 2.6, 0.8],
+        ['RW', 4.2, 1.5],
+        ['RGn', 20, 0.8],
+        ['PP', 1.5, 5],
+        ['P', 0, 14],
+      ],
+      'Punt Return': [
+        ['JC', -20, 1.5],
+        ['E', -4.5, 1],
+        ['T', -2.2, 1],
+        ['N', 0, 1],
+        ['T', 2.2, 1],
+        ['E', 4.5, 1],
+        ['JC', 20, 1.5],
+        ['W', -8, 4],
+        ['M', 0, 5],
+        ['S', 8, 4],
+        ['PR', 0, 24],
+      ],
+      Fieldgoal: [
+        ['LW', -4.2, 1.4],
+        ['LT', -2.6, 0.8],
+        ['LG', -1.3, 0.8],
+        ['LS', 0, 0.6],
+        ['RG', 1.3, 0.8],
+        ['RT', 2.6, 0.8],
+        ['RW', 4.2, 1.4],
+        ['TE', -5.4, 2.2],
+        ['TE', 5.4, 2.2],
+        ['H', 0, 7],
+        ['K', -1.5, 9.5],
+      ],
+      'Fieldgoal Block': [
+        ['RE', -7, 1],
+        ['E', -4.5, 0.9],
+        ['T', -2.5, 0.9],
+        ['N', -0.9, 0.9],
+        ['N', 0.9, 0.9],
+        ['T', 2.5, 0.9],
+        ['E', 4.5, 0.9],
+        ['LE', 7, 1],
+        ['W', -4, 3],
+        ['S', 4, 3],
+        ['FS', 0, 8],
+      ],
+    },
   },
   '9-man tackle': {
     key: '9-man tackle',
@@ -260,6 +340,74 @@ export const FORMATS: Record<PlayFormatKey, FormatDefinition> = {
         ['FS', 0, 8],
       ],
     },
+    special_teams: {
+      Kickoff: [
+        ['L4', -16, 1],
+        ['L3', -11, 1],
+        ['L2', -6, 1],
+        ['L1', -2.5, 1],
+        ['K', 0, 5],
+        ['R1', 2.5, 1],
+        ['R2', 6, 1],
+        ['R3', 11, 1],
+        ['R4', 16, 1],
+      ],
+      'Kickoff Return': [
+        ['FL4', -14, 2],
+        ['FL3', -5, 2],
+        ['FL2', 5, 2],
+        ['FL1', 14, 2],
+        ['U1', -8, 12],
+        ['U2', 0, 13],
+        ['U3', 8, 12],
+        ['KR1', -6, 24],
+        ['KR2', 6, 24],
+      ],
+      Punt: [
+        ['LGn', -15, 0.8],
+        ['LW', -3.2, 1.4],
+        ['LT', -1.5, 0.8],
+        ['LS', 0, 0.6],
+        ['RT', 1.5, 0.8],
+        ['RW', 3.2, 1.4],
+        ['RGn', 15, 0.8],
+        ['PP', 1.5, 5],
+        ['P', 0, 13],
+      ],
+      'Punt Return': [
+        ['JC', -15, 1.5],
+        ['E', -3.5, 1],
+        ['N', 0, 1],
+        ['E', 3.5, 1],
+        ['JC', 15, 1.5],
+        ['W', -6, 4],
+        ['M', 0, 5],
+        ['S', 6, 4],
+        ['PR', 0, 22],
+      ],
+      Fieldgoal: [
+        ['LW', -3.2, 1.4],
+        ['LT', -1.5, 0.8],
+        ['LS', 0, 0.6],
+        ['RT', 1.5, 0.8],
+        ['RW', 3.2, 1.4],
+        ['TE', -4.5, 2.2],
+        ['TE', 4.5, 2.2],
+        ['H', 0, 7],
+        ['K', -1.5, 9.5],
+      ],
+      'Fieldgoal Block': [
+        ['RE', -6, 1],
+        ['E', -3.5, 0.9],
+        ['T', -1.5, 0.9],
+        ['T', 1.5, 0.9],
+        ['E', 3.5, 0.9],
+        ['LE', 6, 1],
+        ['W', -3, 3],
+        ['S', 3, 3],
+        ['FS', 0, 8],
+      ],
+    },
   },
   '5v5 flag': {
     key: '5v5 flag',
@@ -320,6 +468,50 @@ export const FORMATS: Record<PlayFormatKey, FormatDefinition> = {
         ['FS', 0, 13],
       ],
     },
+    special_teams: {
+      Kickoff: [
+        ['L2', -10, 1],
+        ['L1', -4, 1],
+        ['K', 0, 4],
+        ['R1', 4, 1],
+        ['R2', 10, 1],
+      ],
+      'Kickoff Return': [
+        ['FL1', -8, 2],
+        ['FL2', 0, 2],
+        ['FL3', 8, 2],
+        ['U', 0, 10],
+        ['KR', 0, 20],
+      ],
+      Punt: [
+        ['LGn', -10, 0.8],
+        ['LS', 0, 0.6],
+        ['RGn', 10, 0.8],
+        ['PP', 1.5, 4.5],
+        ['P', 0, 11],
+      ],
+      'Punt Return': [
+        ['JC', -10, 1.5],
+        ['R', 0, 1.5],
+        ['JC', 10, 1.5],
+        ['B', 0, 8],
+        ['PR', 0, 18],
+      ],
+      Fieldgoal: [
+        ['LW', -2.5, 1],
+        ['LS', 0, 0.6],
+        ['RW', 2.5, 1],
+        ['H', 0, 6],
+        ['K', -1.2, 8.5],
+      ],
+      'Fieldgoal Block': [
+        ['E', -4, 1],
+        ['N', 0, 1],
+        ['E', 4, 1],
+        ['LB', 0, 3.5],
+        ['FS', 0, 8],
+      ],
+    },
   },
 };
 
@@ -342,7 +534,7 @@ export function playerNames(side: PlaySide, players: readonly PlayerTuple[]): st
   const labels = players.map((p) => p[0]);
   const names = players.map(([label, x]) =>
     count(labels, label) > 1
-      ? `${label} ${(side === 'offense' ? x < 0 : x > 0) ? 'left' : 'right'}`
+      ? `${label} ${(side !== 'defense' ? x < 0 : x > 0) ? 'left' : 'right'}`
       : label
   );
   return names.map((n, i) =>
@@ -380,6 +572,24 @@ export function onHash(
   });
 }
 
+export function getOpposingFormationSide(side: PlaySide): PlaySide {
+  if (side === 'special_teams') return 'special_teams';
+  return side === 'offense' ? 'defense' : 'offense';
+}
+
+export function getOpposingPlayerSide(primarySide: PlaySide): PlaySide {
+  return primarySide === 'defense' ? 'offense' : 'defense';
+}
+
+export function getDefaultFieldSpanForFormation(side: PlaySide, formationName?: string): number | undefined {
+  if (side !== 'special_teams') return undefined;
+  const lower = (formationName ?? '').toLowerCase();
+  if (lower.includes('fieldgoal') || lower.includes('fg') || lower.includes('pat')) {
+    return undefined;
+  }
+  return 65;
+}
+
 /**
  * Erzeugt ein vollständiges Start-Diagramm (inkl. optionaler Gegner-Formation)
  * und passende leere Spieler-Assignments.
@@ -391,22 +601,24 @@ export function buildInitialDiagram(params: {
   ballHash: BallHash;
   opposingFormation?: string;
   opposingPlayers?: readonly PlayerTuple[];
+  fieldSpanYards?: number;
 }): { diagram: PlayDiagram; assignments: PlayAssignment[] } {
   const formatDef = FORMATS[params.format];
   const shift = hashShiftYards(formatDef, params.ballHash);
   const shiftedPrimary = shift !== 0 ? onHash(params.primaryPlayers, formatDef, shift) : [...params.primaryPlayers];
   const primaryAssignmentNames = playerNames(params.primarySide, shiftedPrimary);
+  const primaryPrefix = params.primarySide === 'special_teams' ? 's' : params.primarySide[0];
 
   const players: DiagramPlayer[] = shiftedPrimary.map(([label, x, depth], index) => ({
-    id: `${params.primarySide[0]}-${index + 1}`,
+    id: `${primaryPrefix}-${index + 1}`,
     label,
     assignmentKey: primaryAssignmentNames[index],
     side: params.primarySide,
     x,
-    y: params.primarySide === 'offense' ? depth : -depth,
+    y: params.primarySide === 'defense' ? -depth : depth,
   }));
 
-  const opposingSide: PlaySide = params.primarySide === 'offense' ? 'defense' : 'offense';
+  const opposingSide: PlaySide = getOpposingPlayerSide(params.primarySide);
   if (params.opposingPlayers && params.opposingPlayers.length > 0) {
     const shiftedOpp =
       shift !== 0 ? onHash(params.opposingPlayers, formatDef, shift) : [...params.opposingPlayers];
@@ -418,7 +630,7 @@ export function buildInitialDiagram(params: {
         assignmentKey: oppNames[index],
         side: opposingSide,
         x,
-        y: opposingSide === 'offense' ? depth : -depth,
+        y: opposingSide === 'defense' ? -depth : depth,
       });
     });
   }
@@ -431,12 +643,15 @@ export function buildInitialDiagram(params: {
       text: '',
     }));
 
+  const normalizedSpan = clampFieldSpanYards(params.fieldSpanYards);
+
   return {
     diagram: {
       format: params.format,
       primarySide: params.primarySide,
       ballHash: params.ballHash,
       ...(params.opposingFormation ? { opposingFormation: params.opposingFormation } : {}),
+      ...(normalizedSpan !== undefined ? { fieldSpanYards: normalizedSpan } : {}),
       players,
     },
     assignments,
@@ -453,11 +668,22 @@ export function extractFormationTuples(diagram: PlayDiagram, side: PlaySide): Pl
     .map((p): PlayerTuple => [
       p.label,
       round(p.x),
-      round(side === 'offense' ? Math.max(0.4, p.y) : Math.max(0.4, -p.y)),
+      round(side === 'defense' ? Math.max(0.4, -p.y) : Math.max(0.4, p.y)),
     ]);
 }
 
-export const MAX_VIEW_OFFSET_Y = 12;
+export const MAX_VIEW_OFFSET_Y = 30;
+export const DEFAULT_FIELD_SPAN_YARDS = 28;
+export const MIN_FIELD_SPAN_YARDS = 24;
+export const MAX_FIELD_SPAN_YARDS = 80;
+export const FIELD_SPAN_PRESETS = [28, 45, 65, 80] as const;
+
+export function clampFieldSpanYards(raw: number | undefined): number | undefined {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return undefined;
+  const clamped = Math.max(MIN_FIELD_SPAN_YARDS, Math.min(MAX_FIELD_SPAN_YARDS, Math.round(raw)));
+  if (clamped === DEFAULT_FIELD_SPAN_YARDS) return undefined;
+  return clamped;
+}
 
 export function getDefaultYardLineForZone(fieldZone: PlayDiagram['fieldZone']): number | undefined {
   if (fieldZone === 'goalline') return 3;
@@ -490,32 +716,52 @@ export function resolveFieldZoneBounds(
 }
 
 /**
- * Berechnet Achsenrichtungen und sichtbares Yard-Fenster für Offense/Defense,
- * vertikale LOS-Spiegelung (`flipVertical`), vertikales Feld-Panning (`viewOffsetY`)
- * sowie Redzone-/Goalline-Endzonen-Layouts (Issue #11).
+ * Berechnet Achsenrichtungen und sichtbares Yard-Fenster für Offense/Defense/Special Teams,
+ * vertikale LOS-Spiegelung (`flipVertical`), vertikales Feld-Panning (`viewOffsetY`),
+ * skalierbare Feld-Tiefe (`fieldSpanYards`, Issue #21) sowie Redzone-/Goalline-Layouts (Issue #11).
  */
 export function computeFieldViewport(
-  diagram: Pick<PlayDiagram, 'primarySide' | 'flipVertical' | 'viewOffsetY' | 'fieldZone' | 'yardLine'>
+  diagram: Pick<
+    PlayDiagram,
+    'primarySide' | 'flipVertical' | 'viewOffsetY' | 'fieldZone' | 'yardLine' | 'fieldSpanYards'
+  >
 ): {
   dirX: 1 | -1;
   dirY: 1 | -1;
   topYards: number;
   bottomYards: number;
   viewOffsetY: number;
+  fieldSpanYards: number;
 } {
-  const dirX: 1 | -1 = diagram.primarySide === 'offense' ? 1 : -1;
-  const baseDirY: 1 | -1 = diagram.primarySide === 'offense' ? 1 : -1;
+  const dirX: 1 | -1 = diagram.primarySide === 'defense' ? -1 : 1;
+  const baseDirY: 1 | -1 = diagram.primarySide === 'defense' ? -1 : 1;
   const dirY: 1 | -1 = diagram.flipVertical ? (baseDirY === 1 ? -1 : 1) : baseDirY;
 
   const zoneBounds = resolveFieldZoneBounds(diagram);
-  // Standard-Modus: 18 yd Downfield, 10 yd Backfield.
-  // Redzone/Goalline: Downfield deckt automatisch die komplette Endzone + 1 yd Puffer ab.
-  const downfieldSpan = zoneBounds
-    ? zoneBounds.fieldZone === 'goalline'
-      ? Math.max(15, Math.abs(zoneBounds.endzoneBackY) + 2)
-      : Math.max(18, Math.abs(zoneBounds.endzoneBackY) + 1)
-    : 18;
-  const backfieldSpan = zoneBounds?.fieldZone === 'redzone' ? 9 : 10;
+  const effectiveSpan = clampFieldSpanYards(diagram.fieldSpanYards) ?? DEFAULT_FIELD_SPAN_YARDS;
+
+  let downfieldSpan: number;
+  let backfieldSpan: number;
+  if (zoneBounds) {
+    downfieldSpan =
+      zoneBounds.fieldZone === 'goalline'
+        ? Math.max(15, Math.abs(zoneBounds.endzoneBackY) + 2)
+        : Math.max(18, Math.abs(zoneBounds.endzoneBackY) + 1);
+    backfieldSpan =
+      effectiveSpan > DEFAULT_FIELD_SPAN_YARDS
+        ? Math.max(10, effectiveSpan - downfieldSpan)
+        : zoneBounds.fieldZone === 'redzone'
+          ? 9
+          : 10;
+  } else if (effectiveSpan === DEFAULT_FIELD_SPAN_YARDS) {
+    // Exaktes Standard-Fenster: 18 yd Downfield, 10 yd Backfield
+    downfieldSpan = 18;
+    backfieldSpan = 10;
+  } else {
+    // Vergrößertes Fenster (z. B. Special Teams): 44 % Backfield (Returner/Punter), 56 % Downfield
+    backfieldSpan = Math.round(effectiveSpan * 0.44);
+    downfieldSpan = effectiveSpan - backfieldSpan;
+  }
 
   const baseTop = dirY === 1 ? -downfieldSpan : -backfieldSpan;
   const baseBottom = dirY === 1 ? backfieldSpan : downfieldSpan;
@@ -533,6 +779,7 @@ export function computeFieldViewport(
     topYards: baseTop + viewOffsetY,
     bottomYards: baseBottom + viewOffsetY,
     viewOffsetY,
+    fieldSpanYards: downfieldSpan + backfieldSpan,
   };
 }
 
