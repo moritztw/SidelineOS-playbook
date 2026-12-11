@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   PluginAnsichtProps,
   PluginManifest,
@@ -59,36 +59,72 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
   const readOnly = !canWrite;
   const activeView = ctx.activeView || 'playbooks';
 
+  const apiFetchRef = useRef(ctx.apiFetch);
+  apiFetchRef.current = ctx.apiFetch;
+
+  const navStorageKey = `sidelineos_playbook_nav:${scopeKey}`;
+  const readStoredNav = (key: string): { playbookId: string | null; playId: string | null } => {
+    try {
+      const raw = globalThis.sessionStorage?.getItem(key);
+      if (!raw) return { playbookId: null, playId: null };
+      const parsed = JSON.parse(raw) as { playbookId?: unknown; playId?: unknown };
+      return {
+        playbookId: typeof parsed.playbookId === 'string' ? parsed.playbookId : null,
+        playId: typeof parsed.playId === 'string' ? parsed.playId : null,
+      };
+    } catch {
+      return { playbookId: null, playId: null };
+    }
+  };
+  const writeStoredNav = (key: string, playbookId: string | null, playId: string | null) => {
+    try {
+      globalThis.sessionStorage?.setItem(key, JSON.stringify({ playbookId, playId }));
+    } catch {
+      // sessionStorage im restriktiven Browser/SSR optional
+    }
+  };
+
+  const initialNav = readStoredNav(navStorageKey);
+
   const currentYear = String(new Date().getFullYear());
   const [seasons, setSeasons] = useState<string[]>([currentYear]);
   const [selectedSeason, setSelectedSeason] = useState<string>('ALL');
 
   const [workspaces, setWorkspaces] = useState<WorkspaceTarget[]>([]);
   const [playbooks, setPlaybooks] = useState<PlaybookRecord[]>([]);
-  const [activePlaybookId, setActivePlaybookId] = useState<string | null>(null);
+  const [activePlaybookId, setActivePlaybookId] = useState<string | null>(initialNav.playbookId);
   const [plays, setPlays] = useState<PlayRecord[]>([]);
   const [formations, setFormations] = useState<FormationRecord[]>([]);
-  const [activePlayId, setActivePlayId] = useState<string | null>(null);
+  const [activePlayId, setActivePlayId] = useState<string | null>(initialNav.playId);
   const [loading, setLoading] = useState(true);
+  const [playsLoading, setPlaysLoading] = useState(Boolean(initialNav.playbookId));
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [printTargets, setPrintTargets] = useState<{
     playbook: PlaybookRecord | null;
     plays: PlayRecord[];
   }>({ playbook: null, plays: [] });
 
+  const prevScopeKeyRef = useRef(scopeKey);
+
+  useEffect(() => {
+    if (prevScopeKeyRef.current !== scopeKey) return;
+    writeStoredNav(navStorageKey, activePlaybookId, activePlayId);
+  }, [navStorageKey, scopeKey, activePlaybookId, activePlayId]);
+
   const loadPlaybooksAndFormations = useCallback(async () => {
     if (!scopeId) return;
     setLoading(true);
     setErrorMsg(null);
     try {
+      const fetcher = apiFetchRef.current;
       const [wsInfo, seasonInfo, pbList, formList] = await Promise.all([
-        playbookApi.listWorkspaces(ctx.apiFetch).catch(() => ({
+        playbookApi.listWorkspaces(fetcher).catch(() => ({
           currentScope: { scopeType, scopeId },
           workspaces: [] as WorkspaceTarget[],
         })),
-        playbookApi.listSeasons(ctx.apiFetch),
-        playbookApi.listPlaybooks(ctx.apiFetch, selectedSeason),
-        playbookApi.listFormations(ctx.apiFetch),
+        playbookApi.listSeasons(fetcher),
+        playbookApi.listPlaybooks(fetcher, selectedSeason),
+        playbookApi.listFormations(fetcher),
       ]);
       setWorkspaces(wsInfo.workspaces);
       setSeasons(seasonInfo.seasons);
@@ -103,31 +139,36 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
     } finally {
       setLoading(false);
     }
-  }, [ctx.apiFetch, scopeType, scopeId, selectedSeason]);
+  }, [scopeType, scopeId, selectedSeason]);
+
+  const userGroupsKey = (ctx.userGroups ?? []).join(',');
 
   useEffect(() => {
-    setActivePlayId(null);
+    if (prevScopeKeyRef.current !== scopeKey) {
+      prevScopeKeyRef.current = scopeKey;
+      setActivePlayId(null);
+      setActivePlaybookId(null);
+      setPlays([]);
+    }
     void loadPlaybooksAndFormations();
-  }, [loadPlaybooksAndFormations, scopeKey, ctx.effektiveTeamRolle, ctx.userGroups.join(',')]);
+  }, [loadPlaybooksAndFormations, scopeKey, ctx.effektiveTeamRolle, userGroupsKey]);
 
-  const loadPlaysForPlaybook = useCallback(
-    async (playbookId: string | null) => {
-      if (!playbookId) {
-        setPlays([]);
-        return;
-      }
-      setLoading(true);
-      try {
-        const res = await playbookApi.listPlays(ctx.apiFetch, playbookId);
-        setPlays(res.plays);
-      } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : 'Plays konnten nicht geladen werden.');
-      } finally {
-        setLoading(false);
-      }
-    },
-    [ctx.apiFetch]
-  );
+  const loadPlaysForPlaybook = useCallback(async (playbookId: string | null) => {
+    if (!playbookId) {
+      setPlays([]);
+      setPlaysLoading(false);
+      return;
+    }
+    setPlaysLoading(true);
+    try {
+      const res = await playbookApi.listPlays(apiFetchRef.current, playbookId);
+      setPlays(res.plays);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Plays konnten nicht geladen werden.');
+    } finally {
+      setPlaysLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     void loadPlaysForPlaybook(activePlaybookId);
@@ -235,6 +276,7 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
       )
     );
     setActivePlayId(created.id);
+    writeStoredNav(navStorageKey, activePlaybookId, created.id);
     ctx.navigateToView('editor');
   };
 
@@ -253,6 +295,7 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
       )
     );
     setActivePlayId(mirrored.id);
+    writeStoredNav(navStorageKey, mirrored.playbookId, mirrored.id);
     ctx.navigateToView('editor');
   };
 
@@ -292,6 +335,7 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
       )
     );
     setActivePlayId(created.id);
+    writeStoredNav(navStorageKey, playbookId, created.id);
     ctx.navigateToView('editor');
   };
 
@@ -355,15 +399,16 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
       });
       setPlaybooks((prev) => [targetPb!, ...prev]);
     }
-    setActivePlaybookId(targetPb.id);
     const created = await playbookApi.createPlay(ctx.apiFetch, targetPb.id, {
       name: `${formation.name} Play`,
       side: formation.side,
       formationName: formation.name,
       ballHash: 'middle',
     });
-    setPlays((prev) => [created, ...prev]);
+    setActivePlaybookId(targetPb.id);
+    setPlays((prev) => [created, ...prev.filter((p) => p.id !== created.id)]);
     setActivePlayId(created.id);
+    writeStoredNav(navStorageKey, targetPb.id, created.id);
     ctx.navigateToView('editor');
   };
 
@@ -430,6 +475,10 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
               onPrintSingle={(p) => triggerPrint(activePlaybook, [p])}
               onDownloadPlayFile={handleDownloadPlayFile}
             />
+          ) : activePlayId && (loading || playsLoading) ? (
+            <section className="rounded-xl border border-sl-border bg-sl-surface p-10 text-center text-sm text-sl-muted">
+              Play wird geladen…
+            </section>
           ) : (
             <section className="rounded-xl border border-sl-border bg-sl-surface p-10 text-center space-y-3">
               <h2 className="text-base font-semibold text-sl-heading">{t('noPlaySelected')}</h2>
@@ -462,7 +511,7 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
             formations={formations}
             seasons={seasons}
             selectedSeason={selectedSeason}
-            loading={loading}
+            loading={loading || playsLoading}
             readOnly={readOnly}
             locale={ctx.locale}
             t={t}
@@ -476,6 +525,7 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
             }}
             onOpenPlay={(play) => {
               setActivePlayId(play.id);
+              writeStoredNav(navStorageKey, play.playbookId ?? activePlaybookId, play.id);
               ctx.navigateToView('editor');
             }}
             onCreatePlaybook={handleCreatePlaybook}
