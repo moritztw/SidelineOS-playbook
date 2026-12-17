@@ -8,12 +8,15 @@
  * 3. Deterministischer ```play-diagram``` JSON-Codeblock für verlustfreies Maschinen-Parsing & Git-Diffs
  */
 
+import { renderBlocksToMarkdown, sanitizeBlocks } from './blocks.ts';
 import { isValidFormat } from './formations.ts';
 import { sanitizeDiagram } from './share.ts';
 import { parseTags } from './tags.ts';
 import {
   PLAY_FILE_SCHEMA,
+  PLAY_FILE_SCHEMA_V2,
   type BallHash,
+  type BoardBlock,
   type FormationRecord,
   type PlayAssignment,
   type PlayDiagram,
@@ -26,6 +29,7 @@ import {
 const MAX_PLAY_FILE_BYTES = 256 * 1024;
 const VALID_SIDES = new Set<PlaySide>(['offense', 'defense', 'special_teams']);
 const VALID_HASHES = new Set<BallHash>(['left', 'middle', 'right']);
+const SUPPORTED_SCHEMAS = new Set<string>([PLAY_FILE_SCHEMA, PLAY_FILE_SCHEMA_V2]);
 
 export function slugifySegment(raw: string, fallback = 'item'): string {
   const slug = raw
@@ -123,7 +127,8 @@ function yamlQuote(value: string): string {
 
 /**
  * Serialisiert ein Play in das kanonische `.play.md`-Format (Markdown + YAML-Frontmatter + JSON-Diagramm).
- * Ausgabe ist deterministisch für saubere Git-Diffs und stabile SHA-256-Prüfsummen.
+ * Schreibt `sidelineos-play/v2` sobald erweiterte Features (Textmodule oder Surface) genutzt werden,
+ * und bleibt für klassische Plays 100 % abwärtskompatibel zu `sidelineos-play/v1`.
  */
 export function serializePlayMarkdown(play: {
   id: string;
@@ -137,15 +142,26 @@ export function serializePlayMarkdown(play: {
   diagram: PlayDiagram;
   notes: string;
   assignments: PlayAssignment[];
+  blocks?: BoardBlock[];
+  surfaceId?: string;
 }): string {
+  const cleanBlocks = sanitizeBlocks(play.blocks ?? []);
+  const hasExtendedBlocks = cleanBlocks.length > 0;
+  const customSurface =
+    typeof play.surfaceId === 'string' && play.surfaceId.trim().length > 0
+      ? play.surfaceId.trim().slice(0, 48)
+      : undefined;
+  const useV2 = hasExtendedBlocks || Boolean(customSurface);
+
   const lines: string[] = [
     '---',
-    `schema: ${PLAY_FILE_SCHEMA}`,
+    `schema: ${useV2 ? PLAY_FILE_SCHEMA_V2 : PLAY_FILE_SCHEMA}`,
     `id: ${yamlQuote(play.id)}`,
     `name: ${yamlQuote(play.name)}`,
     `season: ${JSON.stringify(play.season)}`,
     `side: ${play.side}`,
     `format: ${yamlQuote(play.diagram.format)}`,
+    ...(customSurface ? [`surface: ${yamlQuote(customSurface)}`] : []),
     `formation: ${yamlQuote(play.formationName)}`,
     `playType: ${yamlQuote(play.playType ?? '')}`,
     `ballHash: ${play.ballHash}`,
@@ -179,21 +195,35 @@ export function serializePlayMarkdown(play: {
     lines.push('_Keine individuellen Assignments hinterlegt._');
   }
 
-  lines.push('', '```play-diagram', JSON.stringify(play.diagram, null, 2), '```', '');
+  const blockMdLines = renderBlocksToMarkdown(cleanBlocks);
+  if (blockMdLines.length > 0) {
+    lines.push('', '## Text Modules', '', ...blockMdLines);
+  }
+
+  lines.push('', '```play-diagram', JSON.stringify(play.diagram, null, 2), '```');
+
+  if (hasExtendedBlocks) {
+    lines.push('', '```play-blocks', JSON.stringify(cleanBlocks, null, 2), '```');
+  }
+
+  lines.push('');
   return lines.join('\n');
 }
 
 export interface ParsedPlayMarkdown {
+  schemaVersion: 1 | 2;
   name: string;
   season?: string;
   side: PlaySide;
   format: PlayFormatKey;
+  surfaceId?: string;
   formationName: string;
   playType: string;
   ballHash: BallHash;
   tags: string[];
   notes: string;
   assignments: PlayAssignment[];
+  blocks: BoardBlock[];
   diagram: PlayDiagram;
 }
 
@@ -272,9 +302,10 @@ export function parsePlayMarkdown(
     meta[key] = parseYamlValue(val);
   }
 
-  if (meta.schema && meta.schema !== PLAY_FILE_SCHEMA) {
+  if (meta.schema && !SUPPORTED_SCHEMAS.has(meta.schema)) {
     throw new Error(`Nicht unterstütztes Play-Dateischema: "${meta.schema}".`);
   }
+  const schemaVersion: 1 | 2 = meta.schema === PLAY_FILE_SCHEMA_V2 ? 2 : 1;
 
   const body = normalized.slice(fmMatch[0].length);
 
@@ -297,13 +328,24 @@ export function parsePlayMarkdown(
     throw new Error('Diagrammdaten in der .play.md-Datei sind ungültig.');
   }
 
-  // 3. Coaching Notes extrahieren
+  // 3. Optionale Textmodule (sidelineos-play/v2) extrahieren
+  let blocks: BoardBlock[] = [];
+  const blocksMatch = body.match(/```play-blocks\s*\n([\s\S]*?)\n```/);
+  if (blocksMatch) {
+    try {
+      blocks = sanitizeBlocks(JSON.parse(blocksMatch[1]));
+    } catch {
+      throw new Error('Ungültiges JSON im ```play-blocks```-Block.');
+    }
+  }
+
+  // 4. Coaching Notes extrahieren
   const notesMatch = body.match(/## Coaching Notes\n([\s\S]*?)(?=\n## |\n```play-diagram|$)/);
   const rawNotes = notesMatch ? notesMatch[1].trim() : '';
   const notes =
     rawNotes === '_Keine Notizen hinterlegt._' ? '' : rawNotes.slice(0, 2000);
 
-  // 4. Assignments extrahieren
+  // 5. Assignments extrahieren
   const assignments: PlayAssignment[] = [];
   const assignMatch = body.match(/## Assignments\n([\s\S]*?)(?=\n## |\n```play-diagram|$)/);
   if (assignMatch) {
@@ -324,7 +366,7 @@ export function parsePlayMarkdown(
     }
   }
 
-  // 5. Metadaten validieren
+  // 6. Metadaten validieren
   const h1Match = body.match(/^#\s+(.+)$/m);
   const name = (meta.name || h1Match?.[1] || 'Importiertes Play').trim().slice(0, 100);
   const side: PlaySide = VALID_SIDES.has(meta.side as PlaySide)
@@ -335,19 +377,23 @@ export function parsePlayMarkdown(
     : diagram.ballHash;
   const formationName = (meta.formation || 'Custom').trim().slice(0, 80);
   const playType = (meta.playType || '').trim().slice(0, 40);
+  const surfaceId = meta.surface ? meta.surface.trim().slice(0, 48) : undefined;
   const tags = parseTags(tagsList.join(','));
 
   return {
+    schemaVersion,
     name,
     ...(meta.season ? { season: meta.season.slice(0, 20) } : {}),
     side,
     format: diagram.format,
+    ...(surfaceId ? { surfaceId } : {}),
     formationName,
     playType,
     ballHash,
     tags,
     notes,
     assignments,
+    blocks,
     diagram,
   };
 }

@@ -1,9 +1,13 @@
 /**
- * Zentrale Datenmodelle für das SidelineOS Playbook Plugin (SDK v2.0).
+ * Zentrale Datenmodelle für das SidelineOS Playbook Plugin (SDK v3.0).
  * Koordinatensystem in Offense-relativen Yards:
  * - x = 0 ist Feldmitte (+x = rechts aus Sicht der Offense)
  * - y = 0 ist die Line of Scrimmage (+y = Offense-Backfield, -y = Downfield/Defense)
  */
+
+import type { BoardBlock, BoardBlockKind } from './blocks.ts';
+
+export type { BoardBlock, BoardBlockKind };
 
 export type PlayFormatKey = '11-man tackle' | '9-man tackle' | '5v5 flag';
 export type PlaySide = 'offense' | 'defense' | 'special_teams';
@@ -27,6 +31,7 @@ export const MAX_ZONE_RADIUS_Y = 14;
 export const ENDZONE_DEPTH_YARDS = 10;
 
 export const PLAY_FILE_SCHEMA = 'sidelineos-play/v1';
+export const PLAY_FILE_SCHEMA_V2 = 'sidelineos-play/v2';
 
 export type PlayerTuple = [label: string, x: number, depth: number];
 export type FormationMap = Record<string, PlayerTuple[]>;
@@ -189,6 +194,10 @@ export interface PlayRecord {
   diagram: PlayDiagram;
   notes: string;
   assignments: PlayAssignment[];
+  /** Optionale modulare Text-Blöcke (Freitext, Tabelle, Live-Assignments, Checkliste, Steckbrief) */
+  blocks?: BoardBlock[];
+  /** Spielfeld-/Surface-Kennung (Standard: football-11 / football-9 / football-flag) */
+  surfaceId?: string;
   storageKey?: string | null;
   contentSha256?: string | null;
   storageSyncedAt?: string | null;
@@ -225,5 +234,7 @@ export interface PlaybookExportBundle {
     diagram: PlayDiagram;
     notes: string;
     assignments: PlayAssignment[];
+    blocks?: BoardBlock[];
+    surfaceId?: string;
   }>;
 }

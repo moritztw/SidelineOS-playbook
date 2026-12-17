@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  createDefaultBlock,
+  formatBlocksPlainText,
+  MAX_BOARD_BLOCKS,
+  renderBlocksToMarkdown,
+  resolveVisibleBlocks,
+  sanitizeBlocks,
+} from '../src/domain/blocks.ts';
+import {
   buildPlayExportRecord,
   buildSinglePlayJsonPayload,
   buildStoreZip,
@@ -54,6 +62,7 @@ import {
 } from '../src/domain/formations.ts';
 import {
   mirrorAssignments,
+  mirrorBlocks,
   mirrorDiagram,
   mirroredName,
   swapSides,
@@ -1237,6 +1246,179 @@ test('GitHub-Client: AES-256-GCM Token-Verschlüsselung, Public-Browse & atomare
   assert.equal(pushRes.updatedBlobShas['2026/offense/plays/mesh.play.md'], 'blob-1');
   assert.equal(calls.filter((c) => c.startsWith('POST ') && c.endsWith('/git/commits')).length, 1);
 });
+
+test('Paket 2: Modulare Text-Blöcke, sidelineos-play/v2 Roundtrip, v1-Kompatibilität, Spiegelung & Export', () => {
+  // v1-Fallback liefert standardmäßig den Assignments-Block
+  const fallback = resolveVisibleBlocks(undefined, 'de');
+  assert.equal(fallback.length, 1);
+  assert.equal(fallback[0].kind, 'assignments');
+
+  // Sanitization bereinigt Steuerzeichen, doppelte IDs, ungültige Typen und begrenzt Blockanzahl
+  const oversized = Array.from({ length: MAX_BOARD_BLOCKS + 5 }, (_, idx) => ({
+    id: idx === 1 ? 'dup' : idx === 0 ? 'dup' : `blk_${idx}`,
+    kind: 'richtext',
+    title: `Block\u0000 ${idx}`,
+    content: `Text\u0007 Zeile 1\r\nZeile 2`,
+  }));
+  const sanitizedOversized = sanitizeBlocks([{ kind: 'unknown' }, ...oversized]);
+  assert.equal(sanitizedOversized.length, MAX_BOARD_BLOCKS);
+  assert.equal(sanitizedOversized[0].title, 'Block 0');
+  assert.equal(sanitizedOversized[0].content, 'Text Zeile 1\nZeile 2');
+  assert.notEqual(sanitizedOversized[0].id, sanitizedOversized[1].id);
+
+  // Alle 5 Blocktypen aufbauen
+  const blocks = [
+    createDefaultBlock('assignments', 'de'),
+    {
+      id: 'blk_notes',
+      kind: 'richtext',
+      title: 'Progression Links',
+      content: 'Erst X links lesen, dann Checkdown rechts.',
+    },
+    {
+      id: 'blk_tbl',
+      kind: 'table',
+      title: 'Read-Tabelle',
+      columns: ['Coverage', 'Option Links'],
+      rows: [['Cover 2', 'Corner links attackieren']],
+    },
+    {
+      id: 'blk_chk',
+      kind: 'checklist',
+      title: 'Aufbau',
+      items: [
+        { id: 'c1', text: '4 Hütchen links aufstellen', done: true },
+        { id: 'c2', text: '2 Bälle bereitlegen', done: false },
+      ],
+    },
+    {
+      id: 'blk_meta',
+      kind: 'meta',
+      title: 'Steckbrief',
+      entries: [
+        { key: 'Dauer', value: '12 Min.' },
+        { key: 'Richtung', value: 'Links' },
+      ],
+    },
+  ];
+
+  // Spiegelung spiegelt Links/Rechts in allen Textmodulen konsistent
+  const mirrored = mirrorBlocks(blocks);
+  assert.equal(mirrored[1].title, 'Progression Rechts');
+  assert.equal(mirrored[1].content, 'Erst X rechts lesen, dann Checkdown links.');
+  assert.equal(mirrored[2].columns[1], 'Option Rechts');
+  assert.equal(mirrored[2].rows[0][1], 'Corner rechts attackieren');
+  assert.equal(mirrored[3].items[0].text, '4 Hütchen rechts aufstellen');
+  assert.equal(mirrored[4].entries[1].value, 'Rechts');
+
+  // Markdown-Rendering & Plain-Text-Export
+  const mdLines = renderBlocksToMarkdown(blocks);
+  assert.ok(mdLines.some((l) => l.includes('### Read-Tabelle')));
+  assert.ok(mdLines.some((l) => l.includes('- [x] 4 Hütchen links aufstellen')));
+  const plain = formatBlocksPlainText(blocks);
+  assert.match(plain, /Progression Links/);
+  assert.match(plain, /Coverage: Cover 2 \| Option Links: Corner links attackieren/);
+  assert.match(plain, /\[x\] 4 Hütchen links aufstellen/);
+  assert.match(plain, /Dauer: 12 Min\./);
+
+  // sidelineos-play/v2 Roundtrip mit blocks + surfaceId
+  const { diagram, assignments } = buildInitialDiagram({
+    format: '5v5 flag',
+    primarySide: 'offense',
+    primaryPlayers: FORMATS['5v5 flag'].offense['Spread 2x1'],
+    ballHash: 'middle',
+  });
+  const mdV2 = serializePlayMarkdown({
+    id: 'pl_v2_test',
+    name: 'Drill Mesh',
+    season: '2026',
+    side: 'offense',
+    formationName: 'Spread 2x1',
+    ballHash: 'middle',
+    tags: ['drill'],
+    diagram,
+    notes: '',
+    assignments,
+    blocks,
+    surfaceId: 'football:5v5-flag',
+  });
+  assert.match(mdV2, /schema: sidelineos-play\/v2/);
+  assert.match(mdV2, /surface: "football:5v5-flag"/);
+  assert.match(mdV2, /```play-blocks/);
+
+  const parsedV2 = parsePlayMarkdown(mdV2, '5v5 flag');
+  assert.equal(parsedV2.schemaVersion, 2);
+  assert.equal(parsedV2.surfaceId, 'football:5v5-flag');
+  assert.equal(parsedV2.blocks?.length, 5);
+  assert.equal(parsedV2.blocks?.[2].kind, 'table');
+  assert.equal(parsedV2.blocks?.[3].kind, 'checklist');
+  assert.equal(parsedV2.blocks?.[3].items[0].done, true);
+
+  // Export-Mapper füllt textModules & nutzt Fallback für coachingPoints bei leeren notes
+  const rec = buildPlayExportRecord({
+    play: {
+      id: 'pl_v2_test',
+      playbookId: 'pb1',
+      name: 'Drill Mesh',
+      side: 'offense',
+      formationName: 'Spread 2x1',
+      ballHash: 'middle',
+      tags: ['drill'],
+      diagram,
+      notes: '',
+      assignments,
+      blocks,
+      surfaceId: 'football:5v5-flag',
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    },
+    playbook: null,
+    teamName: 'Test Team',
+    season: '2026',
+    locale: 'de',
+  });
+  assert.match(rec.textModules, /Progression Links/);
+  assert.equal(rec.coachingPoints, rec.textModules);
+
+  // Playbook-Bundle Roundtrip erhält blocks & surfaceId
+  const now = '2026-01-01T00:00:00.000Z';
+  const bundle = createPlaybookBundle({
+    playbook: {
+      id: 'pb1',
+      season: '2026',
+      name: 'Drillbook',
+      format: '5v5 flag',
+      unit: 'OFFENSE',
+      description: '',
+      createdAt: now,
+      updatedAt: now,
+    },
+    plays: [
+      {
+        id: 'pl_v2_test',
+        playbookId: 'pb1',
+        season: '2026',
+        name: 'Drill Mesh',
+        side: 'offense',
+        formationName: 'Spread 2x1',
+        ballHash: 'middle',
+        tags: ['drill'],
+        diagram,
+        notes: '',
+        assignments,
+        blocks,
+        surfaceId: 'football:5v5-flag',
+        createdAt: now,
+        updatedAt: now,
+      },
+    ],
+    customFormations: [],
+  });
+  const parsedBundle = parsePlaybookBundle(JSON.stringify(bundle));
+  assert.equal(parsedBundle.bundle.plays[0].blocks?.length, 5);
+  assert.equal(parsedBundle.bundle.plays[0].surfaceId, 'football:5v5-flag');
+});
+
 
 
 

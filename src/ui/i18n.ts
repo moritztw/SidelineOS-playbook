@@ -39,7 +39,29 @@ export type PlaybookTextKey =
   | 'sidebarTools'
   | 'sidebarPlayerRoute'
   | 'sidebarAssignments'
+  | 'sidebarText'
   | 'sidebarDetails'
+  | 'addTextModule'
+  | 'textModulesEmpty'
+  | 'blockTitleLabel'
+  | 'blockKindAssignments'
+  | 'blockKindRichtext'
+  | 'blockKindTable'
+  | 'blockKindChecklist'
+  | 'blockKindMeta'
+  | 'blockRichtextPlaceholder'
+  | 'checklistItemPlaceholder'
+  | 'metaKeyPlaceholder'
+  | 'metaValuePlaceholder'
+  | 'addRow'
+  | 'removeRow'
+  | 'addColumn'
+  | 'removeColumn'
+  | 'addChecklistItem'
+  | 'addMetaField'
+  | 'moveBlockUp'
+  | 'moveBlockDown'
+  | 'deleteBlock'
   | 'selectedPlayerLabel'
   | 'routeChoiceTitle'
   | 'undo'
@@ -237,7 +259,29 @@ export const PLAYBOOK_WOERTERBUCH: Record<UnterstuetzteSprache, Record<PlaybookT
     sidebarTools: 'Werkzeuge',
     sidebarPlayerRoute: 'Spieler & Route',
     sidebarAssignments: 'Aufgaben',
+    sidebarText: 'Text',
     sidebarDetails: 'Details',
+    addTextModule: 'Textmodul hinzufügen',
+    textModulesEmpty: 'Keine Textmodule vorhanden.',
+    blockTitleLabel: 'Modultitel',
+    blockKindAssignments: 'Assignments',
+    blockKindRichtext: 'Freitext',
+    blockKindTable: 'Tabelle',
+    blockKindChecklist: 'Checkliste',
+    blockKindMeta: 'Steckbrief',
+    blockRichtextPlaceholder: 'Coaching-Punkte, Progression, Variationen…',
+    checklistItemPlaceholder: 'Punkt / Material…',
+    metaKeyPlaceholder: 'Feld',
+    metaValuePlaceholder: 'Wert',
+    addRow: 'Zeile',
+    removeRow: 'Zeile entfernen',
+    addColumn: 'Spalte',
+    removeColumn: '− Spalte',
+    addChecklistItem: 'Punkt',
+    addMetaField: 'Feld',
+    moveBlockUp: 'Nach oben',
+    moveBlockDown: 'Nach unten',
+    deleteBlock: 'Entfernen',
     selectedPlayerLabel: 'Ausgewählt',
     routeChoiceTitle: 'Route-Wahl',
     undo: 'Rückgängig',
@@ -434,7 +478,29 @@ export const PLAYBOOK_WOERTERBUCH: Record<UnterstuetzteSprache, Record<PlaybookT
     sidebarTools: 'Tools',
     sidebarPlayerRoute: 'Player & Route',
     sidebarAssignments: 'Assignments',
+    sidebarText: 'Text',
     sidebarDetails: 'Details',
+    addTextModule: 'Add text module',
+    textModulesEmpty: 'No text modules yet.',
+    blockTitleLabel: 'Module title',
+    blockKindAssignments: 'Assignments',
+    blockKindRichtext: 'Free text',
+    blockKindTable: 'Table',
+    blockKindChecklist: 'Checklist',
+    blockKindMeta: 'Quick facts',
+    blockRichtextPlaceholder: 'Coaching points, progression, variations…',
+    checklistItemPlaceholder: 'Item / equipment…',
+    metaKeyPlaceholder: 'Field',
+    metaValuePlaceholder: 'Value',
+    addRow: 'Row',
+    removeRow: 'Remove row',
+    addColumn: 'Column',
+    removeColumn: '− Column',
+    addChecklistItem: 'Item',
+    addMetaField: 'Field',
+    moveBlockUp: 'Move up',
+    moveBlockDown: 'Move down',
+    deleteBlock: 'Remove',
     selectedPlayerLabel: 'Selected',
     routeChoiceTitle: 'Route Selection',
     undo: 'Undo',

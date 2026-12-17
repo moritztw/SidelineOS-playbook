@@ -1,9 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {
-  createInMemoryPlaybookDb,
-  createInMemoryStorageScope,
-} from '../src/preview/inMemoryDb.ts';
+import { createInMemoryPlaybookDb } from '../src/preview/inMemoryDb.ts';
 import backendPlugin from '../src/server.ts';
 
 function makeSpace(id, overrides = {}) {
@@ -101,12 +98,7 @@ function req(method, path, body = undefined, query = {}, scope = 'space') {
 
 test('STAFF kann Playbook & Play erstellen, spiegeln, als .play.md exportieren, importieren und löschen (SDK v3.0 Space)', async () => {
   const db = createInMemoryPlaybookDb();
-  const storageHandle = createInMemoryStorageScope('spaces/space-a/playbook');
-  const staffCtx = makeCtx(db, {
-    effectiveRole: 'STAFF',
-    storage: storageHandle.scope,
-    extraPermissions: ['storage:space-rw'],
-  });
+  const staffCtx = makeCtx(db, { effectiveRole: 'STAFF' });
 
   const pbRes = await backendPlugin.handleRequest(
     req('POST', '/playbooks', {
@@ -145,37 +137,10 @@ test('STAFF kann Playbook & Play erstellen, spiegeln, als .play.md exportieren, 
   assert.ok(play.storageKey?.endsWith('.play.md'));
   assert.match(play.contentSha256, /^[a-f0-9]{64}$/);
 
-  // Optionaler Storage Upload-Flow bei freigeschalteter storage:space-rw Permission
-  const presignRes = await backendPlugin.handleRequest(
-    req('POST', `/plays/${play.id}/storage/presign-upload`, {}),
-    staffCtx
-  );
-  assert.equal(presignRes.status, 200);
-  assert.equal(presignRes.body.available, true);
-  assert.ok(presignRes.body.uploadUrl);
-  assert.match(presignRes.body.markdown, /schema: sidelineos-play\/v1/);
-
-  const putRes = storageHandle.handleSignedFetch(presignRes.body.uploadUrl, {
-    method: 'PUT',
-    body: presignRes.body.markdown,
-  });
-  assert.equal(putRes?.status, 200);
-  assert.equal(storageHandle.objects.size, 1);
-
-  const confirmRes = await backendPlugin.handleRequest(
-    req('POST', `/plays/${play.id}/storage/confirm`, {
-      storageKey: presignRes.body.storageKey,
-      contentSha256: presignRes.body.contentSha256,
-    }),
-    staffCtx
-  );
-  assert.equal(confirmRes.status, 200);
-  assert.ok(confirmRes.body.play.storageSyncedAt);
-
-  // Datei abrufen
+  // Kanonische .play.md-Datei wird direkt aus der DB geliefert (DB-First ohne Storage-Provider)
   const fileRes = await backendPlugin.handleRequest(req('GET', `/plays/${play.id}/file`), staffCtx);
   assert.equal(fileRes.status, 200);
-  assert.ok(fileRes.body.downloadUrl);
+  assert.match(fileRes.body.markdown, /schema: sidelineos-play\/v1/);
   assert.match(fileRes.body.markdown, /# Mesh Right/);
 
   // Einzelne .play.md wieder importieren
@@ -197,10 +162,9 @@ test('STAFF kann Playbook & Play erstellen, spiegeln, als .play.md exportieren, 
   assert.equal(mirrorRes.body.play.name, 'Mesh Left');
   assert.equal(mirrorRes.body.play.ballHash, 'left');
 
-  // Löschen räumt auch Storage-Objekt auf
+  // Löschen
   const delRes = await backendPlugin.handleRequest(req('DELETE', `/plays/${play.id}`), staffCtx);
   assert.equal(delRes.status, 200);
-  assert.equal(storageHandle.objects.size, 0);
 
   // Export & Mandanten-Isolation (Space B)
   const exportRes = await backendPlugin.handleRequest(
@@ -228,32 +192,122 @@ test('STAFF kann Playbook & Play erstellen, spiegeln, als .play.md exportieren, 
   assert.equal(crossDelete.status, 404);
 });
 
-test('DB-First ohne Storage-Permission: Playbook arbeitet vollständig autonom ohne Storage-Provider', async () => {
+test('DB-First 1-Request & sidelineos-play/v2: Textmodule speichern, spiegeln, exportieren/importieren und klonen', async () => {
   const db = createInMemoryPlaybookDb();
-  const noStorageCtx = makeCtx(db, { effectiveRole: 'STAFF' });
+  const staffCtx = makeCtx(db, {
+    effectiveRole: 'STAFF',
+    memberSpaces: [
+      {
+        spaceId: 'space-b',
+        parentSpaceId: null,
+        rootSpaceId: 'space-b',
+        depth: 0,
+        slug: 'space-b',
+        name: 'Space B',
+        kind: 'team',
+        accentColor: '#f59e0b',
+        status: 'ACTIVE',
+        effectiveRole: 'STAFF',
+        tags: [],
+      },
+    ],
+  });
 
   const pbRes = await backendPlugin.handleRequest(
     req('POST', '/playbooks', { name: 'DB First PB', format: '5v5 flag', unit: 'OFFENSE' }),
-    noStorageCtx
+    staffCtx
   );
   assert.equal(pbRes.status, 201);
+  const pbId = pbRes.body.playbook.id;
+
   const playRes = await backendPlugin.handleRequest(
-    req('POST', `/playbooks/${pbRes.body.playbook.id}/plays`, {
-      name: 'Quick Slants',
+    req('POST', `/playbooks/${pbId}/plays`, {
+      name: 'Quick Slants Right',
       side: 'offense',
       formationName: 'Spread 2x1',
     }),
-    noStorageCtx
+    staffCtx
   );
   assert.equal(playRes.status, 201);
+  const playId = playRes.body.play.id;
 
-  const presignRes = await backendPlugin.handleRequest(
-    req('POST', `/plays/${playRes.body.play.id}/storage/presign-upload`, {}),
-    noStorageCtx
+  // 1-Request-Update mit allen 5 Textmodul-Arten + surfaceId
+  const blocks = [
+    { id: 'b1', kind: 'assignments', title: 'Spieler-Assignments' },
+    { id: 'b2', kind: 'richtext', title: 'Reads Rechts', content: 'Erst rechts lesen, dann links.' },
+    {
+      id: 'b3',
+      kind: 'table',
+      title: 'Optionen',
+      columns: ['Look', 'Antwort Rechts'],
+      rows: [['Man', 'Slant rechts werfen']],
+    },
+    {
+      id: 'b4',
+      kind: 'checklist',
+      title: 'Material',
+      items: [{ id: 'i1', text: '2 Hütchen rechts', done: true }],
+    },
+    {
+      id: 'b5',
+      kind: 'meta',
+      title: 'Steckbrief',
+      entries: [{ key: 'Dauer', value: '10 Min.' }],
+    },
+  ];
+  const putRes = await backendPlugin.handleRequest(
+    req('PUT', `/plays/${playId}`, {
+      blocks,
+      surfaceId: 'football:5v5-flag',
+    }),
+    staffCtx
   );
-  assert.equal(presignRes.status, 200);
-  assert.equal(presignRes.body.available, false);
-  assert.match(presignRes.body.markdown, /# Quick Slants/);
+  assert.equal(putRes.status, 200);
+  assert.equal(putRes.body.play.blocks?.length, 5);
+  assert.equal(putRes.body.play.surfaceId, 'football:5v5-flag');
+
+  // Kanonische .play.md liegt atomar in der DB im v2-Format vor
+  const fileRes = await backendPlugin.handleRequest(req('GET', `/plays/${playId}/file`), staffCtx);
+  assert.equal(fileRes.status, 200);
+  assert.match(fileRes.body.markdown, /schema: sidelineos-play\/v2/);
+  assert.match(fileRes.body.markdown, /surface: "football:5v5-flag"/);
+  assert.match(fileRes.body.markdown, /```play-blocks/);
+
+  // Re-Import der v2 .play.md stellt alle Textmodule verlustfrei wieder her
+  const reimportRes = await backendPlugin.handleRequest(
+    req('POST', `/playbooks/${pbId}/plays/import-file`, { rawMarkdown: fileRes.body.markdown }),
+    staffCtx
+  );
+  assert.equal(reimportRes.status, 201);
+  assert.equal(reimportRes.body.play.blocks?.length, 5);
+  assert.equal(reimportRes.body.play.surfaceId, 'football:5v5-flag');
+
+  // Spiegeln spiegelt auch die Inhalte der Textmodule
+  const mirroredRes = await backendPlugin.handleRequest(
+    req('POST', `/plays/${playId}/mirror`, {}),
+    staffCtx
+  );
+  assert.equal(mirroredRes.status, 201);
+  assert.equal(mirroredRes.body.play.blocks?.[1].title, 'Reads Links');
+  assert.equal(mirroredRes.body.play.blocks?.[1].content, 'Erst links lesen, dann rechts.');
+
+  // Klonen in einen anderen Space überträgt blocks & surfaceId mit
+  const cloneRes = await backendPlugin.handleRequest(
+    req('POST', `/playbooks/${pbId}/clone`, {
+      targetScopeType: 'space',
+      targetScopeId: 'space-b',
+      name: 'Geklontes Buch',
+    }),
+    staffCtx
+  );
+  assert.equal(cloneRes.status, 201);
+  const spaceBCtx = makeCtx(db, { spaceId: 'space-b', effectiveRole: 'STAFF' });
+  const clonedPlays = await backendPlugin.handleRequest(
+    req('GET', `/playbooks/${cloneRes.body.playbook.id}/plays`),
+    spaceBCtx
+  );
+  assert.equal(clonedPlays.status, 200);
+  assert.ok(clonedPlays.body.plays.some((p) => p.blocks?.length === 5 && p.surfaceId === 'football:5v5-flag'));
 });
 
 test('SDK v3.0 RBAC & Schreibschutz: MEMBER/GUEST (403), userTags-Filter, ARCHIVED (409) und LOCKED (423)', async () => {

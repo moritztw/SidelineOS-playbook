@@ -3,6 +3,7 @@
  * Schützt vor fehlerhaften/manipulierten Dateien, übergroßen Payloads und unsicheren Strings.
  */
 
+import { sanitizeBlocks } from './blocks.ts';
 import {
   clampFieldSpanYards,
   clampLosYardLine,
@@ -210,6 +211,8 @@ export function createPlaybookBundle(params: {
       diagram: p.diagram,
       notes: p.notes,
       assignments: p.assignments,
+      ...(p.blocks && p.blocks.length > 0 ? { blocks: p.blocks } : {}),
+      ...(p.surfaceId ? { surfaceId: p.surfaceId } : {}),
     })),
   };
 }
@@ -324,6 +327,9 @@ export function parsePlaybookBundle(
             .filter((x): x is PlayAssignment => x !== null)
         : [];
 
+      const blocks = sanitizeBlocks(p.blocks);
+      const surfaceId = cleanText(p.surfaceId, 48) || undefined;
+
       plays.push({
         name: pName,
         side,
@@ -334,6 +340,8 @@ export function parsePlaybookBundle(
         diagram,
         notes,
         assignments,
+        ...(blocks.length > 0 ? { blocks } : {}),
+        ...(surfaceId ? { surfaceId } : {}),
       });
     }
   }

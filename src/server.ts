@@ -13,6 +13,7 @@ import sql003PlaybookMultiscope from '../migrations/003_playbook_multiscope.sql'
 import sql004GithubSync from '../migrations/004_github_sync.sql';
 import sql005SdkV3SpacesAndBoards from '../migrations/005_sdk_v3_spaces_and_boards.sql';
 import { handleGitHubRoutes } from './services/githubRoutes.ts';
+import { sanitizeBlocks } from './domain/blocks.ts';
 import {
   buildInitialDiagram,
   FORMATS,
@@ -23,6 +24,7 @@ import {
 } from './domain/formations.ts';
 import {
   mirrorAssignments,
+  mirrorBlocks,
   mirrorDiagram,
   mirroredName,
   swapSides,
@@ -45,6 +47,7 @@ import {
 import { parseTags } from './domain/tags.ts';
 import type {
   BallHash,
+  BoardBlock,
   FormationRecord,
   PlayAssignment,
   PlayDiagram,
@@ -111,6 +114,9 @@ interface PlayRow {
   diagram_json: string;
   notes: string;
   assignments_json: string;
+  surface_id?: string | null;
+  blocks_json?: string | null;
+  document_md?: string | null;
   storage_key?: string | null;
   content_sha256?: string | null;
   storage_synced_at?: string | null;
@@ -259,9 +265,10 @@ function pruefeSchreibzugriff(
   return null;
 }
 
-function hasStoragePermission(ctx: PluginBackendKontext, scope: ResolvedScope): boolean {
-  if (scope.scopeType === 'user') return ctx.hasPermission('storage:user-rw');
-  return ctx.hasPermission('storage:space-rw');
+function defaultSurfaceForFormat(format: PlayFormatKey): string {
+  if (format === '9-man tackle') return 'football-9';
+  if (format === '5v5 flag') return 'football-flag';
+  return 'football-11';
 }
 
 function getWorkspaceTargets(
@@ -517,6 +524,12 @@ function mapPlay(row: PlayRow): PlayRecord {
   });
   const scopeType: PlaybookScopeType = normalizeScopeType(row.scope_type);
   const scopeId = row.scope_id || row.team_id;
+  const blocks = sanitizeBlocks(parseJsonSafe<BoardBlock[]>(row.blocks_json, []));
+  const surfaceId =
+    typeof row.surface_id === 'string' && row.surface_id.trim().length > 0
+      ? row.surface_id.trim()
+      : defaultSurfaceForFormat(diagram.format);
+
   return {
     id: row.id,
     playbookId: row.playbook_id,
@@ -533,6 +546,8 @@ function mapPlay(row: PlayRow): PlayRecord {
     diagram,
     notes: row.notes ?? '',
     assignments: parseJsonSafe<PlayAssignment[]>(row.assignments_json, []),
+    ...(blocks.length > 0 ? { blocks } : {}),
+    surfaceId,
     storageKey: row.storage_key ?? null,
     contentSha256: row.content_sha256 ?? null,
     storageSyncedAt: row.storage_synced_at ? String(row.storage_synced_at) : null,
@@ -610,18 +625,7 @@ function validierePlayerTuples(raw: unknown): PlayerTuple[] | null {
   return ergebnis;
 }
 
-async function deleteStorageObjectSafe(
-  ctx: PluginBackendKontext,
-  scope: ResolvedScope,
-  storageKey?: string | null
-): Promise<void> {
-  if (!storageKey || !ctx.storage || !hasStoragePermission(ctx, scope)) return;
-  try {
-    await ctx.storage.deleteObject(storageKey);
-  } catch {
-    // Nicht-blockierend: DB-Löschung darf nicht an fehlender Storage-Datei scheitern
-  }
-}
+
 
 function viewerCanAccessProfilePlaybook(
   pb: PlaybookRecord,
@@ -942,6 +946,8 @@ const backendPlugin: SidelineBackendPlugin = {
       for (const play of bundle.plays) {
         const playId = neueId('pl');
         const storageKey = buildPlayStoragePath(pbRecord, { id: playId, name: play.name });
+        const playBlocks = sanitizeBlocks(play.blocks);
+        const surfaceId = play.surfaceId || defaultSurfaceForFormat(play.diagram.format);
         const md = serializePlayMarkdown({
           id: playId,
           name: play.name,
@@ -954,13 +960,15 @@ const backendPlugin: SidelineBackendPlugin = {
           diagram: play.diagram,
           notes: play.notes,
           assignments: play.assignments,
+          blocks: playBlocks,
+          surfaceId: play.surfaceId,
         });
         const sha = await computeSha256Hex(md);
 
         await ctx.db.query(
           `INSERT INTO mod_playbook_plays
-            (id, playbook_id, team_id, scope_type, scope_id, season, name, side, formation_name, play_type, ball_hash, tags_json, diagram_json, notes, assignments_json, storage_key, content_sha256, created_by, created_at, updated_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)`,
+            (id, playbook_id, team_id, scope_type, scope_id, season, name, side, formation_name, play_type, ball_hash, tags_json, diagram_json, notes, assignments_json, surface_id, blocks_json, document_md, storage_key, content_sha256, created_by, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)`,
           [
             playId,
             pbId,
@@ -977,6 +985,9 @@ const backendPlugin: SidelineBackendPlugin = {
             JSON.stringify(play.diagram),
             play.notes,
             JSON.stringify(play.assignments),
+            surfaceId,
+            JSON.stringify(playBlocks),
+            md,
             storageKey,
             sha,
             ctx.user.uuid,
@@ -1161,6 +1172,8 @@ const backendPlugin: SidelineBackendPlugin = {
       for (const p of srcPlays) {
         const newPlayId = neueId('pl');
         const storageKey = buildPlayStoragePath(clonedPlaybook, { id: newPlayId, name: p.name });
+        const playBlocks = sanitizeBlocks(p.blocks);
+        const surfaceId = p.surfaceId || defaultSurfaceForFormat(p.diagram.format);
         const md = serializePlayMarkdown({
           id: newPlayId,
           name: p.name,
@@ -1173,13 +1186,15 @@ const backendPlugin: SidelineBackendPlugin = {
           diagram: p.diagram,
           notes: p.notes,
           assignments: p.assignments,
+          blocks: playBlocks,
+          surfaceId: p.surfaceId && p.surfaceId !== defaultSurfaceForFormat(p.diagram.format) ? p.surfaceId : undefined,
         });
         const sha = await computeSha256Hex(md);
 
         await ctx.db.query(
           `INSERT INTO mod_playbook_plays
-            (id, playbook_id, team_id, scope_type, scope_id, season, name, side, formation_name, play_type, ball_hash, tags_json, diagram_json, notes, assignments_json, storage_key, content_sha256, created_by, created_at, updated_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)`,
+            (id, playbook_id, team_id, scope_type, scope_id, season, name, side, formation_name, play_type, ball_hash, tags_json, diagram_json, notes, assignments_json, surface_id, blocks_json, document_md, storage_key, content_sha256, created_by, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)`,
           [
             newPlayId,
             newPbId,
@@ -1196,6 +1211,9 @@ const backendPlugin: SidelineBackendPlugin = {
             JSON.stringify(p.diagram),
             p.notes,
             JSON.stringify(p.assignments),
+            surfaceId,
+            JSON.stringify(playBlocks),
+            md,
             storageKey,
             sha,
             ctx.user.uuid,
@@ -1249,55 +1267,7 @@ const backendPlugin: SidelineBackendPlugin = {
     }
 
     // ------------------------------------------------------------------
-    // Match /playbooks/:id/storage/presign-upload (playbook.json)
-    // ------------------------------------------------------------------
-    const pbPresignMatch = path.match(/^\/playbooks\/([^/]+)\/storage\/presign-upload$/);
-    if (method === 'POST' && pbPresignMatch) {
-      const denied = pruefeSchreibzugriff(ctx, scope);
-      if (denied) return denied;
-
-      const pbId = pbPresignMatch[1];
-      const pbRes = await ctx.db.query<PlaybookRow>(
-        `SELECT * FROM mod_playbook_playbooks WHERE id = $1 AND scope_type = $2 AND scope_id = $3`,
-        [pbId, scopeType, scopeId]
-      );
-      if (pbRes.rows.length === 0) {
-        return { status: 404, body: { fehler: 'Playbook nicht gefunden.' } };
-      }
-      const playbook = mapPlaybook(pbRes.rows[0]);
-      const storageKey = playbook.storageKey || buildPlaybookStoragePath(playbook);
-      const jsonContent = serializePlaybookMetaJson(playbook);
-      const contentSha256 = await computeSha256Hex(jsonContent);
-      const byteLength = new TextEncoder().encode(jsonContent).byteLength;
-
-      if (!ctx.storage || !hasStoragePermission(ctx, scope)) {
-        return {
-          status: 200,
-          body: { available: false, storageKey, contentSha256, content: jsonContent, byteLength },
-        };
-      }
-
-      const signed = await ctx.storage.getSignedUploadUrl({
-        objectPath: storageKey,
-        contentType: 'application/json; charset=utf-8',
-        fileSizeBytes: byteLength,
-      });
-      return {
-        status: 200,
-        body: {
-          available: true,
-          uploadUrl: signed.url,
-          key: signed.key,
-          storageKey,
-          contentSha256,
-          content: jsonContent,
-          byteLength,
-        },
-      };
-    }
-
-    // ------------------------------------------------------------------
-    // Match /playbooks/:id/plays/import-file — Einzelne .play.md importieren
+    // Match /playbooks/:id/plays/import-file — Einzelne .play.md (v1/v2) direkt in DB importieren
     // ------------------------------------------------------------------
     const importPlayFileMatch = path.match(/^\/playbooks\/([^/]+)\/plays\/import-file$/);
     if (method === 'POST' && importPlayFileMatch) {
@@ -1328,6 +1298,8 @@ const backendPlugin: SidelineBackendPlugin = {
       const playId = neueId('pl');
       const now = new Date().toISOString();
       const storageKey = buildPlayStoragePath(playbook, { id: playId, name: parsedPlay.name });
+      const surfaceId = parsedPlay.surfaceId || defaultSurfaceForFormat(parsedPlay.diagram.format);
+      const blocks = sanitizeBlocks(parsedPlay.blocks);
       const canonicalMd = serializePlayMarkdown({
         id: playId,
         name: parsedPlay.name,
@@ -1340,13 +1312,15 @@ const backendPlugin: SidelineBackendPlugin = {
         diagram: parsedPlay.diagram,
         notes: parsedPlay.notes,
         assignments: parsedPlay.assignments,
+        blocks,
+        surfaceId: parsedPlay.surfaceId,
       });
       const contentSha256 = await computeSha256Hex(canonicalMd);
 
       await ctx.db.query(
         `INSERT INTO mod_playbook_plays
-          (id, playbook_id, team_id, scope_type, scope_id, season, name, side, formation_name, play_type, ball_hash, tags_json, diagram_json, notes, assignments_json, storage_key, content_sha256, created_by, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)`,
+          (id, playbook_id, team_id, scope_type, scope_id, season, name, side, formation_name, play_type, ball_hash, tags_json, diagram_json, notes, assignments_json, surface_id, blocks_json, document_md, storage_key, content_sha256, created_by, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)`,
         [
           playId,
           pbId,
@@ -1363,6 +1337,9 @@ const backendPlugin: SidelineBackendPlugin = {
           JSON.stringify(parsedPlay.diagram),
           parsedPlay.notes,
           JSON.stringify(parsedPlay.assignments),
+          surfaceId,
+          JSON.stringify(blocks),
+          canonicalMd,
           storageKey,
           contentSha256,
           ctx.user.uuid,
@@ -1392,6 +1369,8 @@ const backendPlugin: SidelineBackendPlugin = {
         diagram: parsedPlay.diagram,
         notes: parsedPlay.notes,
         assignments: parsedPlay.assignments,
+        ...(blocks.length > 0 ? { blocks } : {}),
+        surfaceId,
         storageKey,
         contentSha256,
         storageSyncedAt: null,
@@ -1503,6 +1482,9 @@ const backendPlugin: SidelineBackendPlugin = {
         const playId = neueId('pl');
         const now = new Date().toISOString();
         const storageKey = buildPlayStoragePath(playbook, { id: playId, name });
+        const blocks = sanitizeBlocks(body.blocks);
+        const requestedSurface = leseStringFeld(body, 'surfaceId', 48);
+        const surfaceId = requestedSurface || defaultSurfaceForFormat(diagram.format);
         const canonicalMd = serializePlayMarkdown({
           id: playId,
           name,
@@ -1515,13 +1497,15 @@ const backendPlugin: SidelineBackendPlugin = {
           diagram,
           notes,
           assignments,
+          blocks,
+          surfaceId: requestedSurface || undefined,
         });
         const contentSha256 = await computeSha256Hex(canonicalMd);
 
         await ctx.db.query(
           `INSERT INTO mod_playbook_plays
-            (id, playbook_id, team_id, scope_type, scope_id, season, name, side, formation_name, play_type, ball_hash, tags_json, diagram_json, notes, assignments_json, storage_key, content_sha256, created_by, created_at, updated_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)`,
+            (id, playbook_id, team_id, scope_type, scope_id, season, name, side, formation_name, play_type, ball_hash, tags_json, diagram_json, notes, assignments_json, surface_id, blocks_json, document_md, storage_key, content_sha256, created_by, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)`,
           [
             playId,
             pbId,
@@ -1538,6 +1522,9 @@ const backendPlugin: SidelineBackendPlugin = {
             JSON.stringify(diagram),
             notes,
             JSON.stringify(assignments),
+            surfaceId,
+            JSON.stringify(blocks),
+            canonicalMd,
             storageKey,
             contentSha256,
             ctx.user.uuid,
@@ -1567,6 +1554,8 @@ const backendPlugin: SidelineBackendPlugin = {
           diagram,
           notes,
           assignments,
+          ...(blocks.length > 0 ? { blocks } : {}),
+          surfaceId,
           storageKey,
           contentSha256,
           storageSyncedAt: null,
@@ -1595,15 +1584,6 @@ const backendPlugin: SidelineBackendPlugin = {
         if (pbExisting.rows.length === 0) {
           return { status: 404, body: { fehler: 'Playbook nicht gefunden.' } };
         }
-        const playsExisting = await ctx.db.query<PlayRow>(
-          `SELECT * FROM mod_playbook_plays WHERE playbook_id = $1 AND scope_type = $2 AND scope_id = $3`,
-          [pbId, scopeType, scopeId]
-        );
-        for (const row of playsExisting.rows) {
-          await deleteStorageObjectSafe(ctx, scope, row.storage_key);
-        }
-        await deleteStorageObjectSafe(ctx, scope, pbExisting.rows[0].storage_key);
-
         await ctx.db.query(
           `DELETE FROM mod_playbook_playbooks WHERE id = $1 AND scope_type = $2 AND scope_id = $3`,
           [pbId, scopeType, scopeId]
@@ -1761,6 +1741,8 @@ const backendPlugin: SidelineBackendPlugin = {
       const newName = leseStringFeld(body, 'name', 100) || srcPlay.name;
       const now = new Date().toISOString();
       const storageKey = buildPlayStoragePath(targetPb, { id: newPlayId, name: newName });
+      const blocks = sanitizeBlocks(srcPlay.blocks);
+      const surfaceId = srcPlay.surfaceId || defaultSurfaceForFormat(srcPlay.diagram.format);
       const md = serializePlayMarkdown({
         id: newPlayId,
         name: newName,
@@ -1773,13 +1755,18 @@ const backendPlugin: SidelineBackendPlugin = {
         diagram: srcPlay.diagram,
         notes: srcPlay.notes,
         assignments: srcPlay.assignments,
+        blocks,
+        surfaceId:
+          srcPlay.surfaceId && srcPlay.surfaceId !== defaultSurfaceForFormat(srcPlay.diagram.format)
+            ? srcPlay.surfaceId
+            : undefined,
       });
       const contentSha256 = await computeSha256Hex(md);
 
       await ctx.db.query(
         `INSERT INTO mod_playbook_plays
-          (id, playbook_id, team_id, scope_type, scope_id, season, name, side, formation_name, play_type, ball_hash, tags_json, diagram_json, notes, assignments_json, storage_key, content_sha256, created_by, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)`,
+          (id, playbook_id, team_id, scope_type, scope_id, season, name, side, formation_name, play_type, ball_hash, tags_json, diagram_json, notes, assignments_json, surface_id, blocks_json, document_md, storage_key, content_sha256, created_by, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)`,
         [
           newPlayId,
           targetPb.id,
@@ -1796,6 +1783,9 @@ const backendPlugin: SidelineBackendPlugin = {
           JSON.stringify(srcPlay.diagram),
           srcPlay.notes,
           JSON.stringify(srcPlay.assignments),
+          surfaceId,
+          JSON.stringify(blocks),
+          md,
           storageKey,
           contentSha256,
           ctx.user.uuid,
@@ -1818,6 +1808,8 @@ const backendPlugin: SidelineBackendPlugin = {
         scopeId: targetScopeId,
         season: targetPb.season,
         name: newName,
+        ...(blocks.length > 0 ? { blocks } : {}),
+        surfaceId,
         storageKey,
         contentSha256,
         storageSyncedAt: null,
@@ -1829,110 +1821,7 @@ const backendPlugin: SidelineBackendPlugin = {
     }
 
     // ------------------------------------------------------------------
-    // Match /plays/:id/storage/presign-upload — Presigned Upload-URL für .play.md (Option B)
-    // ------------------------------------------------------------------
-    const playPresignMatch = path.match(/^\/plays\/([^/]+)\/storage\/presign-upload$/);
-    if (method === 'POST' && playPresignMatch) {
-      const denied = pruefeSchreibzugriff(ctx, scope);
-      if (denied) return denied;
-
-      const playId = playPresignMatch[1];
-      const existing = await ctx.db.query<PlayRow>(
-        `SELECT * FROM mod_playbook_plays WHERE id = $1 AND scope_type = $2 AND scope_id = $3`,
-        [playId, scopeType, scopeId]
-      );
-      if (existing.rows.length === 0) {
-        return { status: 404, body: { fehler: 'Play nicht gefunden.' } };
-      }
-      const play = mapPlay(existing.rows[0]);
-      const pbRes = await ctx.db.query<PlaybookRow>(
-        `SELECT * FROM mod_playbook_playbooks WHERE id = $1 AND scope_type = $2 AND scope_id = $3`,
-        [play.playbookId, scopeType, scopeId]
-      );
-      const playbook = pbRes.rows[0]
-        ? mapPlaybook(pbRes.rows[0])
-        : { id: play.playbookId, season: play.season, name: 'playbook' };
-
-      const storageKey = play.storageKey || buildPlayStoragePath(playbook, play);
-      const markdown = serializePlayMarkdown(play);
-      const contentSha256 = await computeSha256Hex(markdown);
-      const byteLength = new TextEncoder().encode(markdown).byteLength;
-
-      if (!ctx.storage || !hasStoragePermission(ctx, scope)) {
-        return {
-          status: 200,
-          body: {
-            available: false,
-            storageKey,
-            contentSha256,
-            markdown,
-            byteLength,
-          },
-        };
-      }
-
-      const signed = await ctx.storage.getSignedUploadUrl({
-        objectPath: storageKey,
-        contentType: 'text/markdown; charset=utf-8',
-        fileSizeBytes: byteLength,
-      });
-
-      return {
-        status: 200,
-        body: {
-          available: true,
-          uploadUrl: signed.url,
-          key: signed.key,
-          expiresIn: signed.expiresIn,
-          storageKey,
-          contentSha256,
-          markdown,
-          byteLength,
-        },
-      };
-    }
-
-    // ------------------------------------------------------------------
-    // Match /plays/:id/storage/confirm — Erfolgreichen Storage-Upload bestätigen
-    // ------------------------------------------------------------------
-    const playConfirmMatch = path.match(/^\/plays\/([^/]+)\/storage\/confirm$/);
-    if (method === 'POST' && playConfirmMatch) {
-      const denied = pruefeSchreibzugriff(ctx, scope);
-      if (denied) return denied;
-
-      const playId = playConfirmMatch[1];
-      const existing = await ctx.db.query<PlayRow>(
-        `SELECT * FROM mod_playbook_plays WHERE id = $1 AND scope_type = $2 AND scope_id = $3`,
-        [playId, scopeType, scopeId]
-      );
-      if (existing.rows.length === 0) {
-        return { status: 404, body: { fehler: 'Play nicht gefunden.' } };
-      }
-      const prev = mapPlay(existing.rows[0]);
-      const storageKey = leseStringFeld(body, 'storageKey', 240) || prev.storageKey || '';
-      const contentSha256 = leseStringFeld(body, 'contentSha256', 128) || prev.contentSha256 || '';
-      const syncedAt = new Date().toISOString();
-
-      await ctx.db.query(
-        `UPDATE mod_playbook_plays SET storage_key = $1, content_sha256 = $2, storage_synced_at = $3 WHERE id = $4 AND scope_type = $5 AND scope_id = $6`,
-        [storageKey, contentSha256, syncedAt, playId, scopeType, scopeId]
-      );
-
-      return {
-        status: 200,
-        body: {
-          play: {
-            ...prev,
-            storageKey,
-            contentSha256,
-            storageSyncedAt: syncedAt,
-          },
-        },
-      };
-    }
-
-    // ------------------------------------------------------------------
-    // Match /plays/:id/file — Kanonische .play.md-Datei (+ optional Signed Download-URL)
+    // Match /plays/:id/file — Kanonische .play.md-Datei direkt aus der DB (DB-First)
     // ------------------------------------------------------------------
     const playFileMatch = path.match(/^\/plays\/([^/]+)\/file$/);
     if (method === 'GET' && playFileMatch) {
@@ -1944,7 +1833,8 @@ const backendPlugin: SidelineBackendPlugin = {
       if (existing.rows.length === 0) {
         return { status: 404, body: { fehler: 'Play nicht gefunden.' } };
       }
-      const play = mapPlay(existing.rows[0]);
+      const row = existing.rows[0];
+      const play = mapPlay(row);
       const pbRes = await ctx.db.query<PlaybookRow>(
         `SELECT * FROM mod_playbook_playbooks WHERE id = $1 AND scope_type = $2 AND scope_id = $3`,
         [play.playbookId, scopeType, scopeId]
@@ -1958,18 +1848,17 @@ const backendPlugin: SidelineBackendPlugin = {
 
       const storageKey = play.storageKey || buildPlayStoragePath(playbook, play);
       const filename = storageKey.split('/').pop() || `${play.id}.play.md`;
-      const markdown = serializePlayMarkdown(play);
-      const contentSha256 = await computeSha256Hex(markdown);
-
-      let downloadUrl: string | undefined;
-      if (ctx.storage && hasStoragePermission(ctx, scope) && play.storageSyncedAt) {
-        try {
-          const signed = await ctx.storage.getSignedDownloadUrl({ objectPath: storageKey });
-          downloadUrl = signed.url;
-        } catch {
-          // Optionaler Download-Link, kanonisches Markdown wird immer mitgeliefert
-        }
-      }
+      const markdown =
+        typeof row.document_md === 'string' && row.document_md.trim().length > 0
+          ? row.document_md
+          : serializePlayMarkdown({
+              ...play,
+              surfaceId:
+                play.surfaceId && play.surfaceId !== defaultSurfaceForFormat(play.diagram.format)
+                  ? play.surfaceId
+                  : undefined,
+            });
+      const contentSha256 = row.content_sha256 || (await computeSha256Hex(markdown));
 
       return {
         status: 200,
@@ -1977,9 +1866,7 @@ const backendPlugin: SidelineBackendPlugin = {
           filename,
           storageKey,
           contentSha256,
-          syncedAt: play.storageSyncedAt ?? null,
           markdown,
-          ...(downloadUrl ? { downloadUrl } : {}),
         },
       };
     }
@@ -2014,6 +1901,8 @@ const backendPlugin: SidelineBackendPlugin = {
       const newFormation = swapSides(src.formationName);
       const newNotes = swapSides(src.notes);
       const newAssignments = mirrorAssignments(src.assignments);
+      const newBlocks = mirrorBlocks(src.blocks ?? []);
+      const surfaceId = src.surfaceId || defaultSurfaceForFormat(newDiagram.format);
       const newId = neueId('pl');
       const now = new Date().toISOString();
       const storageKey = buildPlayStoragePath(playbook, { id: newId, name: newName });
@@ -2029,13 +1918,18 @@ const backendPlugin: SidelineBackendPlugin = {
         diagram: newDiagram,
         notes: newNotes,
         assignments: newAssignments,
+        blocks: newBlocks,
+        surfaceId:
+          src.surfaceId && src.surfaceId !== defaultSurfaceForFormat(newDiagram.format)
+            ? src.surfaceId
+            : undefined,
       });
       const contentSha256 = await computeSha256Hex(md);
 
       await ctx.db.query(
         `INSERT INTO mod_playbook_plays
-          (id, playbook_id, team_id, scope_type, scope_id, season, name, side, formation_name, play_type, ball_hash, tags_json, diagram_json, notes, assignments_json, storage_key, content_sha256, created_by, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)`,
+          (id, playbook_id, team_id, scope_type, scope_id, season, name, side, formation_name, play_type, ball_hash, tags_json, diagram_json, notes, assignments_json, surface_id, blocks_json, document_md, storage_key, content_sha256, created_by, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)`,
         [
           newId,
           src.playbookId,
@@ -2052,6 +1946,9 @@ const backendPlugin: SidelineBackendPlugin = {
           JSON.stringify(newDiagram),
           newNotes,
           JSON.stringify(newAssignments),
+          surfaceId,
+          JSON.stringify(newBlocks),
+          md,
           storageKey,
           contentSha256,
           ctx.user.uuid,
@@ -2069,6 +1966,8 @@ const backendPlugin: SidelineBackendPlugin = {
         diagram: newDiagram,
         notes: newNotes,
         assignments: newAssignments,
+        ...(newBlocks.length > 0 ? { blocks: newBlocks } : {}),
+        surfaceId,
         storageKey,
         contentSha256,
         storageSyncedAt: null,
@@ -2080,7 +1979,7 @@ const backendPlugin: SidelineBackendPlugin = {
     }
 
     // ------------------------------------------------------------------
-    // Match /plays/:id (PUT / DELETE)
+    // Match /plays/:id (PUT / DELETE) — DB-First 1-Request-Speicherung
     // ------------------------------------------------------------------
     const playMatch = path.match(/^\/plays\/([^/]+)$/);
     if (playMatch) {
@@ -2096,7 +1995,6 @@ const backendPlugin: SidelineBackendPlugin = {
         if (existingRes.rows.length === 0) {
           return { status: 404, body: { fehler: 'Play nicht gefunden.' } };
         }
-        await deleteStorageObjectSafe(ctx, scope, existingRes.rows[0].storage_key);
         await ctx.db.query(
           `DELETE FROM mod_playbook_plays WHERE id = $1 AND scope_type = $2 AND scope_id = $3`,
           [playId, scopeType, scopeId]
@@ -2155,6 +2053,14 @@ const backendPlugin: SidelineBackendPlugin = {
               .filter((x): x is PlayAssignment => x !== null)
           : prev.assignments;
 
+        const blocks: BoardBlock[] =
+          body.blocks !== undefined ? sanitizeBlocks(body.blocks) : prev.blocks ?? [];
+        const requestedSurface =
+          typeof body.surfaceId === 'string' && body.surfaceId.trim().length > 0
+            ? body.surfaceId.trim().slice(0, 48)
+            : undefined;
+        const surfaceId = requestedSurface ?? prev.surfaceId ?? defaultSurfaceForFormat(diagram.format);
+
         const now = new Date().toISOString();
         const storageKey = prev.storageKey || buildPlayStoragePath(playbook, { id: playId, name });
         const md = serializePlayMarkdown({
@@ -2169,6 +2075,9 @@ const backendPlugin: SidelineBackendPlugin = {
           diagram,
           notes,
           assignments,
+          blocks,
+          surfaceId:
+            surfaceId !== defaultSurfaceForFormat(diagram.format) ? surfaceId : undefined,
         });
         const contentSha256 = await computeSha256Hex(md);
 
@@ -2176,8 +2085,9 @@ const backendPlugin: SidelineBackendPlugin = {
           `UPDATE mod_playbook_plays
              SET name = $1, formation_name = $2, play_type = $3, ball_hash = $4, tags_json = $5,
                  diagram_json = $6, notes = $7, assignments_json = $8,
-                 storage_key = $9, content_sha256 = $10, storage_synced_at = NULL, updated_at = $11
-           WHERE id = $12 AND scope_type = $13 AND scope_id = $14`,
+                 surface_id = $9, blocks_json = $10, document_md = $11,
+                 storage_key = $12, content_sha256 = $13, updated_at = $14
+           WHERE id = $15 AND scope_type = $16 AND scope_id = $17`,
           [
             name,
             formationName,
@@ -2187,6 +2097,9 @@ const backendPlugin: SidelineBackendPlugin = {
             JSON.stringify(diagram),
             notes,
             JSON.stringify(assignments),
+            surfaceId,
+            JSON.stringify(blocks),
+            md,
             storageKey,
             contentSha256,
             now,
@@ -2206,9 +2119,10 @@ const backendPlugin: SidelineBackendPlugin = {
           diagram,
           notes,
           assignments,
+          ...(blocks.length > 0 ? { blocks } : { blocks: undefined }),
+          surfaceId,
           storageKey,
           contentSha256,
-          storageSyncedAt: null,
           updatedAt: now,
         };
         return { status: 200, body: { play: updated } };
@@ -2387,7 +2301,6 @@ const backendPlugin: SidelineBackendPlugin = {
         if (existing.rows.length === 0) {
           return { status: 404, body: { fehler: 'Eigene Formation nicht gefunden.' } };
         }
-        await deleteStorageObjectSafe(ctx, scope, existing.rows[0].storage_key);
         await ctx.db.query(
           `DELETE FROM mod_playbook_formations WHERE id = $1 AND scope_type = $2 AND scope_id = $3`,
           [fId, scopeType, scopeId]

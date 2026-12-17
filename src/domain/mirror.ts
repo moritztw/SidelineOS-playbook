@@ -4,7 +4,7 @@
  * Quelle: https://github.com/AdrianMelendez/obsidian-football-playbook
  */
 
-import type { BallHash, DiagramRoute, PlayAssignment, PlayDiagram } from './types.ts';
+import type { BallHash, BoardBlock, DiagramRoute, PlayAssignment, PlayDiagram } from './types.ts';
 
 const SWAP: Record<string, string> = {
   right: 'left',
@@ -90,4 +90,38 @@ export function mirrorAssignments(assignments: readonly PlayAssignment[]): PlayA
     position: swapSides(a.position),
     text: swapSides(a.text),
   }));
+}
+
+export function mirrorBlocks(blocks: readonly BoardBlock[]): BoardBlock[] {
+  return blocks.map((block): BoardBlock => {
+    if (block.kind === 'richtext') {
+      return { ...block, title: swapSides(block.title), content: swapSides(block.content) };
+    }
+    if (block.kind === 'table') {
+      return {
+        ...block,
+        title: swapSides(block.title),
+        columns: block.columns.map(swapSides),
+        rows: block.rows.map((row) => row.map(swapSides)),
+      };
+    }
+    if (block.kind === 'checklist') {
+      return {
+        ...block,
+        title: swapSides(block.title),
+        items: block.items.map((item) => ({ ...item, text: swapSides(item.text) })),
+      };
+    }
+    if (block.kind === 'meta') {
+      return {
+        ...block,
+        title: swapSides(block.title),
+        entries: block.entries.map((entry) => ({
+          key: swapSides(entry.key),
+          value: swapSides(entry.value),
+        })),
+      };
+    }
+    return { ...block, title: swapSides(block.title) };
+  });
 }

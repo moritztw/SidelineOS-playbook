@@ -5,9 +5,7 @@ import {
   ArrowUp,
   BookmarkPlus,
   Check,
-  CloudCheck,
   Copy,
-  Database,
   Eraser,
   FlipHorizontal2,
   FlipVertical2,
@@ -40,8 +38,10 @@ import {
   playerNames,
   resolveFieldGeometry,
 } from '../domain/formations.ts';
+import { resolveVisibleBlocks, type BoardBlock } from '../domain/blocks.ts';
 import {
   mirrorAssignments,
+  mirrorBlocks,
   mirrorDiagram,
   mirroredName,
   swapSides,
@@ -80,6 +80,7 @@ import {
   type PlayerTuple,
   type RouteKind,
 } from '../domain/types.ts';
+import { BlockEditor } from './BlockEditor.tsx';
 import { FieldSvg, type ZoneUpdatePatch } from './FieldSvg.tsx';
 import { RouteToolPanel, type DrawModeOption } from './RouteToolPanel.tsx';
 
@@ -104,6 +105,7 @@ interface FieldEditorProps {
     diagram: PlayDiagram;
     notes: string;
     assignments: PlayAssignment[];
+    blocks?: BoardBlock[];
   }) => Promise<void>;
   onMirrorCopy: () => Promise<void>;
   onDelete: () => Promise<void>;
@@ -139,7 +141,14 @@ export function FieldEditor({
   const [diagram, setDiagram] = useState<PlayDiagram>(play.diagram);
   const [historyPast, setHistoryPast] = useState<PlayDiagram[]>([]);
   const [historyFuture, setHistoryFuture] = useState<PlayDiagram[]>([]);
+  const effectiveLocale: 'de' | 'en' = locale === 'en' ? 'en' : 'de';
   const [assignments, setAssignments] = useState<PlayAssignment[]>(play.assignments);
+  const [blocks, setBlocks] = useState<BoardBlock[]>(() =>
+    resolveVisibleBlocks(play.blocks, effectiveLocale)
+  );
+  const [blocksExplicit, setBlocksExplicit] = useState<boolean>(
+    Boolean(play.blocks && play.blocks.length > 0)
+  );
   const [selectedPlayerId, setSelectedPlayerId] = useState<string | null>(
     play.diagram.players.find((p) => p.side === play.diagram.primarySide)?.id ?? null
   );
@@ -179,6 +188,8 @@ export function FieldEditor({
     setHistoryPast([]);
     setHistoryFuture([]);
     setAssignments(play.assignments);
+    setBlocks(resolveVisibleBlocks(play.blocks, effectiveLocale));
+    setBlocksExplicit(Boolean(play.blocks && play.blocks.length > 0));
     setSelectedPlayerId(
       play.diagram.players.find((p) => p.side === play.diagram.primarySide)?.id ?? null
     );
@@ -829,6 +840,7 @@ export function FieldEditor({
     setFormationName((prev) => swapSides(prev));
     setNotes((prev) => swapSides(prev));
     setAssignments((prev) => mirrorAssignments(prev));
+    setBlocks((prev) => mirrorBlocks(prev));
   };
 
   const handleToggleFlipVertical = () => {
@@ -888,6 +900,7 @@ export function FieldEditor({
         diagram,
         notes,
         assignments,
+        blocks: blocksExplicit ? blocks : play.blocks,
       });
       setDirty(false);
       setFeedback(t('saved'));
@@ -927,6 +940,7 @@ export function FieldEditor({
     diagram,
     notes,
     assignments,
+    blocks: blocksExplicit ? blocks : play.blocks,
   };
 
   const drawModeOptions: DrawModeOption[] = isSpecialTeams
@@ -1645,25 +1659,6 @@ export function FieldEditor({
                 className="w-full rounded-lg border border-sl-border bg-sl-canvas px-3 py-2 text-xs text-sl-primary focus:border-sl-accent focus:outline-none disabled:opacity-70"
               />
             </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-sl-border pt-2.5 text-[11px] text-sl-muted">
-              <div className="inline-flex items-center gap-1.5">
-                {play.storageSyncedAt ? (
-                  <>
-                    <CloudCheck className="h-3.5 w-3.5 text-sl-success-text shrink-0" />
-                    <span>{t('storageSynced')}</span>
-                  </>
-                ) : (
-                  <>
-                    <Database className="h-3.5 w-3.5 shrink-0" />
-                    <span>{t('storageLocalOnly')}</span>
-                  </>
-                )}
-              </div>
-              {play.storageKey && (
-                <span className="font-mono text-[10px] truncate max-w-md">{play.storageKey}</span>
-              )}
-            </div>
           </section>
         </div>
 
@@ -1691,12 +1686,12 @@ export function FieldEditor({
                     : 'text-sl-muted hover:text-sl-primary border border-transparent'
                 }`}
               >
-                {t('sidebarAssignments')}
+                {t('sidebarText')}
               </button>
             </div>
           ) : (
             <div className="border-b border-sl-border px-3 py-2 shrink-0">
-              <h3 className="text-xs font-semibold text-sl-heading">{t('assignments')}</h3>
+              <h3 className="text-xs font-semibold text-sl-heading">{t('sidebarText')}</h3>
             </div>
           )}
 
@@ -1754,49 +1749,23 @@ export function FieldEditor({
                 onRemoveOpposingDummy={handleRemoveOpposingDummy}
               />
             ) : (
-              <div className="divide-y divide-sl-border">
-                {primaryPlayers.map((player) => {
-                  const entry = assignments.find((a) => a.playerId === player.id);
-                  const isSelected = player.id === selectedPlayerId;
-                  const routeLabelParts: string[] = [];
-                  if (player.preSnapMotion?.name) {
-                    routeLabelParts.push(player.preSnapMotion.name);
-                  }
-                  const formattedRoute = formatRouteLabel(player);
-                  if (formattedRoute) {
-                    routeLabelParts.push(formattedRoute);
-                  }
-                  const autoSummary = routeLabelParts.join(' → ');
-                  return (
-                    <div
-                      key={player.id}
-                      onClick={() => setSelectedPlayerId(player.id)}
-                      className={`flex items-center gap-2 py-2 cursor-pointer transition-colors ${
-                        isSelected ? 'bg-sl-elevated/60 -mx-2 px-2 rounded-lg' : ''
-                      }`}
-                    >
-                      <span className="w-16 shrink-0 font-mono text-xs font-semibold text-sl-heading truncate">
-                        {player.assignmentKey}
-                      </span>
-                      {readOnly ? (
-                        <span className="text-xs text-sl-primary flex-1">
-                          {entry?.text || autoSummary || '—'}
-                        </span>
-                      ) : (
-                        <input
-                          type="text"
-                          value={entry?.text ?? ''}
-                          onChange={(e) =>
-                            handleUpdateAssignment(player.id, player.assignmentKey, e.target.value)
-                          }
-                          placeholder={autoSummary ? `${autoSummary}…` : 'Aufgabe…'}
-                          className="flex-1 min-w-0 rounded-md border border-transparent bg-transparent px-2 py-1 text-xs text-sl-primary hover:border-sl-border focus:border-sl-accent focus:bg-sl-canvas focus:outline-none"
-                        />
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
+              <BlockEditor
+                blocks={blocks}
+                primaryPlayers={primaryPlayers}
+                assignments={assignments}
+                selectedPlayerId={selectedPlayerId}
+                readOnly={readOnly}
+                locale={effectiveLocale}
+                t={t}
+                formatRouteLabel={formatRouteLabel}
+                onSelectPlayer={setSelectedPlayerId}
+                onUpdateAssignment={handleUpdateAssignment}
+                onChangeBlocks={(next) => {
+                  setBlocks(next);
+                  setBlocksExplicit(true);
+                  markDirty();
+                }}
+              />
             )}
           </div>
         </aside>

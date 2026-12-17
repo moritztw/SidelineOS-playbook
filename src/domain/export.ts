@@ -1,3 +1,4 @@
+import { formatBlocksPlainText } from './blocks.ts';
 import { FORMATS, formatYardLineLabel, resolveLosYardLine } from './formations.ts';
 import { playTypeLabel } from './playTypes.ts';
 import { tagLabel } from './tags.ts';
@@ -23,6 +24,7 @@ export interface PlayExportDataRecord extends Record<string, unknown> {
   tags: string;
   coachingPoints: string;
   notes: string;
+  textModules: string;
   assignments: string[][];
   assignmentsText: string;
   diagramImage?: string;
@@ -202,6 +204,7 @@ export function buildPlayExportRecord(params: {
     goalline: 'Goalline',
   };
 
+  const textModules = formatBlocksPlainText(play.blocks);
   const record: PlayExportDataRecord = {
     playName: play.name,
     playbookName: playbook?.name ?? 'Playbook',
@@ -217,8 +220,9 @@ export function buildPlayExportRecord(params: {
     losYardLine: losLabel,
     fieldZone: zoneLabels[play.diagram.fieldZone ?? 'open'] ?? 'Open Field',
     tags: play.tags.map(tagLabel).join(', '),
-    coachingPoints: play.notes || '',
+    coachingPoints: play.notes || textModules,
     notes: play.notes || '',
+    textModules,
     assignments: assignmentRows,
     assignmentsText,
   };

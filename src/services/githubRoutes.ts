@@ -475,6 +475,13 @@ export async function handleGitHubRoutes(
 
           const newPlayId = deps.newId('pl');
           const storageKey = buildPlayStoragePath(targetPb, { id: newPlayId, name: parsedPlay.name });
+          const surfaceId =
+            parsedPlay.surfaceId ||
+            (parsedPlay.diagram.format === '9-man tackle'
+              ? 'football-9'
+              : parsedPlay.diagram.format === '5v5 flag'
+                ? 'football-flag'
+                : 'football-11');
           const md = serializePlayMarkdown({
             id: newPlayId,
             name: parsedPlay.name,
@@ -487,13 +494,15 @@ export async function handleGitHubRoutes(
             diagram: parsedPlay.diagram,
             notes: parsedPlay.notes,
             assignments: parsedPlay.assignments,
+            blocks: parsedPlay.blocks,
+            surfaceId: parsedPlay.surfaceId,
           });
           const sha = await computeSha256Hex(md);
 
           await ctx.db.query(
             `INSERT INTO mod_playbook_plays
-              (id, playbook_id, team_id, scope_type, scope_id, season, name, side, formation_name, play_type, ball_hash, tags_json, diagram_json, notes, assignments_json, storage_key, content_sha256, created_by, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)`,
+              (id, playbook_id, team_id, scope_type, scope_id, season, name, side, formation_name, play_type, ball_hash, tags_json, diagram_json, notes, assignments_json, surface_id, blocks_json, document_md, storage_key, content_sha256, created_by, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)`,
             [
               newPlayId,
               targetPb.id,
@@ -510,6 +519,9 @@ export async function handleGitHubRoutes(
               JSON.stringify(parsedPlay.diagram),
               parsedPlay.notes,
               JSON.stringify(parsedPlay.assignments),
+              surfaceId,
+              JSON.stringify(parsedPlay.blocks),
+              md,
               storageKey,
               sha,
               ctx.user.uuid,
@@ -534,6 +546,8 @@ export async function handleGitHubRoutes(
             diagram: parsedPlay.diagram,
             notes: parsedPlay.notes,
             assignments: parsedPlay.assignments,
+            ...(parsedPlay.blocks.length > 0 ? { blocks: parsedPlay.blocks } : {}),
+            surfaceId,
             storageKey,
             contentSha256: sha,
             createdBy: ctx.user.uuid,
@@ -978,13 +992,22 @@ export async function handleGitHubRoutes(
               continue;
             }
 
+            const pullSurfaceId =
+              parsedPlay.surfaceId ||
+              (parsedPlay.diagram.format === '9-man tackle'
+                ? 'football-9'
+                : parsedPlay.diagram.format === '5v5 flag'
+                  ? 'football-flag'
+                  : 'football-11');
+
             if (item.strategy === 'take_remote' && item.entityId) {
               await ctx.db.query(
                 `UPDATE mod_playbook_plays
                     SET name = $1, side = $2, formation_name = $3, play_type = $4, ball_hash = $5,
                         tags_json = $6, diagram_json = $7, notes = $8, assignments_json = $9,
-                        storage_key = $10, content_sha256 = $11, updated_at = $12
-                  WHERE id = $13 AND scope_type = $14 AND scope_id = $15`,
+                        surface_id = $10, blocks_json = $11, document_md = $12,
+                        storage_key = $13, content_sha256 = $14, updated_at = $15
+                  WHERE id = $16 AND scope_type = $17 AND scope_id = $18`,
                 [
                   parsedPlay.name,
                   parsedPlay.side,
@@ -995,6 +1018,9 @@ export async function handleGitHubRoutes(
                   JSON.stringify(parsedPlay.diagram),
                   parsedPlay.notes,
                   JSON.stringify(parsedPlay.assignments),
+                  pullSurfaceId,
+                  JSON.stringify(parsedPlay.blocks),
+                  fetched.content,
                   item.path,
                   fetched.sha256,
                   now,
@@ -1082,8 +1108,8 @@ export async function handleGitHubRoutes(
 
               await ctx.db.query(
                 `INSERT INTO mod_playbook_plays
-                  (id, playbook_id, team_id, scope_type, scope_id, season, name, side, formation_name, play_type, ball_hash, tags_json, diagram_json, notes, assignments_json, storage_key, content_sha256, created_by, created_at, updated_at)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)`,
+                  (id, playbook_id, team_id, scope_type, scope_id, season, name, side, formation_name, play_type, ball_hash, tags_json, diagram_json, notes, assignments_json, surface_id, blocks_json, document_md, storage_key, content_sha256, created_by, created_at, updated_at)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)`,
                 [
                   newPlayId,
                   targetPb.id,
@@ -1100,6 +1126,9 @@ export async function handleGitHubRoutes(
                   JSON.stringify(parsedPlay.diagram),
                   parsedPlay.notes,
                   JSON.stringify(parsedPlay.assignments),
+                  pullSurfaceId,
+                  JSON.stringify(parsedPlay.blocks),
+                  fetched.content,
                   storageKey,
                   fetched.sha256,
                   ctx.user.uuid,

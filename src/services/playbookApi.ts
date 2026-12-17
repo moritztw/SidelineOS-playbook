@@ -1,5 +1,6 @@
 import type {
   BallHash,
+  BoardBlock,
   FormationRecord,
   PlayAssignment,
   PlayDiagram,
@@ -43,82 +44,6 @@ async function requestJson<T>(
   return payload;
 }
 
-/**
- * Lädt die kanonische `.play.md`-Datei eines Plays per Presigned URL in den
- * internen SidelineOS-Storage hoch (Option B: Hybrid SQL + Storage).
- * Bei nicht konfiguriertem Storage-Provider wird still und verlustfrei übersprungen.
- */
-async function syncPlayFileToStorage(
-  apiFetch: PluginApiFetch,
-  playId: string
-): Promise<PlayRecord | null> {
-  try {
-    const presign = await requestJson<{
-      available: boolean;
-      uploadUrl?: string;
-      storageKey: string;
-      contentSha256: string;
-      markdown: string;
-    }>(apiFetch, `/plays/${encodeURIComponent(playId)}/storage/presign-upload`, {
-      method: 'POST',
-      body: JSON.stringify({}),
-    });
-
-    if (!presign.available || !presign.uploadUrl) {
-      return null;
-    }
-
-    const putRes = await fetch(presign.uploadUrl, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'text/markdown; charset=utf-8' },
-      body: presign.markdown,
-    });
-    if (!putRes.ok) {
-      return null;
-    }
-
-    const confirmed = await requestJson<{ play: PlayRecord }>(
-      apiFetch,
-      `/plays/${encodeURIComponent(playId)}/storage/confirm`,
-      {
-        method: 'POST',
-        body: JSON.stringify({
-          storageKey: presign.storageKey,
-          contentSha256: presign.contentSha256,
-        }),
-      }
-    );
-    return confirmed.play;
-  } catch {
-    // Graceful Degradation: SQL-Speicherung bleibt vollständig erhalten
-    return null;
-  }
-}
-
-async function syncPlaybookMetaToStorage(
-  apiFetch: PluginApiFetch,
-  playbookId: string
-): Promise<void> {
-  try {
-    const presign = await requestJson<{
-      available: boolean;
-      uploadUrl?: string;
-      content: string;
-    }>(apiFetch, `/playbooks/${encodeURIComponent(playbookId)}/storage/presign-upload`, {
-      method: 'POST',
-      body: JSON.stringify({}),
-    });
-    if (!presign.available || !presign.uploadUrl) return;
-    await fetch(presign.uploadUrl, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json; charset=utf-8' },
-      body: presign.content,
-    });
-  } catch {
-    // Nicht-blockierend
-  }
-}
-
 export const playbookApi = {
   async listWorkspaces(apiFetch: PluginApiFetch): Promise<{
     currentScope: { scopeType: PlaybookScopeType; scopeId: string };
@@ -153,7 +78,6 @@ export const playbookApi = {
       method: 'POST',
       body: JSON.stringify(data),
     });
-    void syncPlaybookMetaToStorage(apiFetch, res.playbook.id);
     return res.playbook;
   },
 
@@ -175,7 +99,6 @@ export const playbookApi = {
         body: JSON.stringify(data),
       }
     );
-    void syncPlaybookMetaToStorage(apiFetch, playbookId);
     return res.playbook;
   },
 
@@ -266,6 +189,8 @@ export const playbookApi = {
       ballHash: BallHash;
       tags?: string[];
       notes?: string;
+      blocks?: BoardBlock[];
+      surfaceId?: string;
     }
   ): Promise<PlayRecord> {
     const res = await requestJson<{ play: PlayRecord }>(
@@ -273,8 +198,7 @@ export const playbookApi = {
       `/playbooks/${encodeURIComponent(playbookId)}/plays`,
       { method: 'POST', body: JSON.stringify(data) }
     );
-    const synced = await syncPlayFileToStorage(apiFetch, res.play.id);
-    return synced ?? res.play;
+    return res.play;
   },
 
   async updatePlay(
@@ -289,6 +213,8 @@ export const playbookApi = {
       diagram: PlayDiagram;
       notes: string;
       assignments: PlayAssignment[];
+      blocks?: BoardBlock[];
+      surfaceId?: string;
     }
   ): Promise<PlayRecord> {
     const res = await requestJson<{ play: PlayRecord }>(
@@ -296,8 +222,7 @@ export const playbookApi = {
       `/plays/${encodeURIComponent(playId)}`,
       { method: 'PUT', body: JSON.stringify(data) }
     );
-    const synced = await syncPlayFileToStorage(apiFetch, res.play.id);
-    return synced ?? res.play;
+    return res.play;
   },
 
   async mirrorPlay(apiFetch: PluginApiFetch, playId: string, name?: string): Promise<PlayRecord> {
@@ -306,8 +231,7 @@ export const playbookApi = {
       `/plays/${encodeURIComponent(playId)}/mirror`,
       { method: 'POST', body: JSON.stringify(name ? { name } : {}) }
     );
-    const synced = await syncPlayFileToStorage(apiFetch, res.play.id);
-    return synced ?? res.play;
+    return res.play;
   },
 
   async deletePlay(apiFetch: PluginApiFetch, playId: string): Promise<void> {
@@ -323,9 +247,7 @@ export const playbookApi = {
     filename: string;
     storageKey: string;
     contentSha256: string;
-    syncedAt: string | null;
     markdown: string;
-    downloadUrl?: string;
   }> {
     return requestJson(apiFetch, `/plays/${encodeURIComponent(playId)}/file`);
   },
@@ -340,8 +262,7 @@ export const playbookApi = {
       `/playbooks/${encodeURIComponent(playbookId)}/plays/import-file`,
       { method: 'POST', body: JSON.stringify({ rawMarkdown }) }
     );
-    const synced = await syncPlayFileToStorage(apiFetch, res.play.id);
-    return synced ?? res.play;
+    return res.play;
   },
 
   async listFormations(apiFetch: PluginApiFetch, format?: PlayFormatKey): Promise<FormationRecord[]> {
@@ -412,7 +333,7 @@ export const playbookApi = {
     importedFormations: number;
     skipped: number;
   }> {
-    const res = await requestJson<{
+    return requestJson<{
       playbookId: string;
       importedPlays: number;
       importedPlayIds?: string[];
@@ -422,13 +343,6 @@ export const playbookApi = {
       method: 'POST',
       body: JSON.stringify({ rawJson, season }),
     });
-    void syncPlaybookMetaToStorage(apiFetch, res.playbookId);
-    if (Array.isArray(res.importedPlayIds)) {
-      for (const playId of res.importedPlayIds) {
-        void syncPlayFileToStorage(apiFetch, playId);
-      }
-    }
-    return res;
   },
 
   async browsePublicGitHubRepo(

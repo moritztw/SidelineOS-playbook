@@ -61,6 +61,9 @@ interface StoredPlay {
   diagram_json: string;
   notes: string;
   assignments_json: string;
+  surface_id?: string;
+  blocks_json?: string;
+  document_md?: string | null;
   storage_key: string | null;
   content_sha256: string | null;
   storage_synced_at: string | null;
@@ -874,46 +877,87 @@ export function createInMemoryPlaybookDb(options?: {
         return { rows: rows as unknown as T[], rowCount: rows.length };
       }
       if (s.startsWith('INSERT INTO mod_playbook_plays')) {
-        state.plays.push({
-          id: String(params[0]),
-          playbook_id: String(params[1]),
-          team_id: String(params[2]),
-          scope_type: String(params[3]),
-          scope_id: String(params[4]),
-          season: String(params[5]),
-          name: String(params[6]),
-          side: String(params[7]),
-          formation_name: String(params[8]),
-          play_type: String(params[9] ?? ''),
-          ball_hash: String(params[10]),
-          tags_json: String(params[11]),
-          diagram_json: String(params[12]),
-          notes: String(params[13] ?? ''),
-          assignments_json: String(params[14]),
-          storage_key: params[15] ? String(params[15]) : null,
-          content_sha256: params[16] ? String(params[16]) : null,
-          storage_synced_at: null,
-          created_by: String(params[17]),
-          created_at: String(params[18]),
-          updated_at: String(params[19]),
-        });
+        const hasV3Cols = s.includes('surface_id, blocks_json, document_md');
+        state.plays.push(
+          hasV3Cols
+            ? {
+                id: String(params[0]),
+                playbook_id: String(params[1]),
+                team_id: String(params[2]),
+                scope_type: String(params[3]),
+                scope_id: String(params[4]),
+                season: String(params[5]),
+                name: String(params[6]),
+                side: String(params[7]),
+                formation_name: String(params[8]),
+                play_type: String(params[9] ?? ''),
+                ball_hash: String(params[10]),
+                tags_json: String(params[11]),
+                diagram_json: String(params[12]),
+                notes: String(params[13] ?? ''),
+                assignments_json: String(params[14]),
+                surface_id: String(params[15] ?? 'football-11'),
+                blocks_json: String(params[16] ?? '[]'),
+                document_md: params[17] ? String(params[17]) : null,
+                storage_key: params[18] ? String(params[18]) : null,
+                content_sha256: params[19] ? String(params[19]) : null,
+                storage_synced_at: null,
+                created_by: String(params[20]),
+                created_at: String(params[21]),
+                updated_at: String(params[22]),
+              }
+            : {
+                id: String(params[0]),
+                playbook_id: String(params[1]),
+                team_id: String(params[2]),
+                scope_type: String(params[3]),
+                scope_id: String(params[4]),
+                season: String(params[5]),
+                name: String(params[6]),
+                side: String(params[7]),
+                formation_name: String(params[8]),
+                play_type: String(params[9] ?? ''),
+                ball_hash: String(params[10]),
+                tags_json: String(params[11]),
+                diagram_json: String(params[12]),
+                notes: String(params[13] ?? ''),
+                assignments_json: String(params[14]),
+                surface_id: 'football-11',
+                blocks_json: '[]',
+                document_md: null,
+                storage_key: params[15] ? String(params[15]) : null,
+                content_sha256: params[16] ? String(params[16]) : null,
+                storage_synced_at: null,
+                created_by: String(params[17]),
+                created_at: String(params[18]),
+                updated_at: String(params[19]),
+              }
+        );
         persist();
         return { rows: [], rowCount: 1 };
       }
-      if (
-        s.startsWith(
-          'UPDATE mod_playbook_plays SET storage_key = $1, content_sha256 = $2, storage_synced_at = $3'
-        )
-      ) {
+      if (s.startsWith('UPDATE mod_playbook_plays SET name = $1, side = $2')) {
         let count = 0;
         state.plays = state.plays.map((p) => {
-          if (p.id === params[3] && p.scope_type === params[4] && p.scope_id === params[5]) {
+          if (p.id === params[15] && p.scope_type === params[16] && p.scope_id === params[17]) {
             count += 1;
             return {
               ...p,
-              storage_key: params[0] ? String(params[0]) : p.storage_key,
-              content_sha256: params[1] ? String(params[1]) : p.content_sha256,
-              storage_synced_at: params[2] ? String(params[2]) : null,
+              name: String(params[0]),
+              side: String(params[1]),
+              formation_name: String(params[2]),
+              play_type: String(params[3] ?? ''),
+              ball_hash: String(params[4]),
+              tags_json: String(params[5]),
+              diagram_json: String(params[6]),
+              notes: String(params[7]),
+              assignments_json: String(params[8]),
+              surface_id: String(params[9] ?? p.surface_id ?? 'football-11'),
+              blocks_json: String(params[10] ?? '[]'),
+              document_md: params[11] ? String(params[11]) : p.document_md ?? null,
+              storage_key: params[12] ? String(params[12]) : p.storage_key,
+              content_sha256: params[13] ? String(params[13]) : p.content_sha256,
+              updated_at: String(params[14]),
             };
           }
           return p;
@@ -922,25 +966,45 @@ export function createInMemoryPlaybookDb(options?: {
         return { rows: [], rowCount: count };
       }
       if (s.startsWith('UPDATE mod_playbook_plays SET name = $1')) {
+        const hasV3Cols = s.includes('surface_id = $9');
         let count = 0;
         state.plays = state.plays.map((p) => {
-          if (p.id === params[11] && p.scope_type === params[12] && p.scope_id === params[13]) {
+          const idIdx = hasV3Cols ? 14 : 11;
+          if (p.id === params[idIdx] && p.scope_type === params[idIdx + 1] && p.scope_id === params[idIdx + 2]) {
             count += 1;
-            return {
-              ...p,
-              name: String(params[0]),
-              formation_name: String(params[1]),
-              play_type: String(params[2] ?? ''),
-              ball_hash: String(params[3]),
-              tags_json: String(params[4]),
-              diagram_json: String(params[5]),
-              notes: String(params[6]),
-              assignments_json: String(params[7]),
-              storage_key: params[8] ? String(params[8]) : p.storage_key,
-              content_sha256: params[9] ? String(params[9]) : p.content_sha256,
-              storage_synced_at: null,
-              updated_at: String(params[10]),
-            };
+            return hasV3Cols
+              ? {
+                  ...p,
+                  name: String(params[0]),
+                  formation_name: String(params[1]),
+                  play_type: String(params[2] ?? ''),
+                  ball_hash: String(params[3]),
+                  tags_json: String(params[4]),
+                  diagram_json: String(params[5]),
+                  notes: String(params[6]),
+                  assignments_json: String(params[7]),
+                  surface_id: String(params[8] ?? p.surface_id ?? 'football-11'),
+                  blocks_json: String(params[9] ?? '[]'),
+                  document_md: params[10] ? String(params[10]) : p.document_md ?? null,
+                  storage_key: params[11] ? String(params[11]) : p.storage_key,
+                  content_sha256: params[12] ? String(params[12]) : p.content_sha256,
+                  updated_at: String(params[13]),
+                }
+              : {
+                  ...p,
+                  name: String(params[0]),
+                  formation_name: String(params[1]),
+                  play_type: String(params[2] ?? ''),
+                  ball_hash: String(params[3]),
+                  tags_json: String(params[4]),
+                  diagram_json: String(params[5]),
+                  notes: String(params[6]),
+                  assignments_json: String(params[7]),
+                  storage_key: params[8] ? String(params[8]) : p.storage_key,
+                  content_sha256: params[9] ? String(params[9]) : p.content_sha256,
+                  storage_synced_at: null,
+                  updated_at: String(params[10]),
+                };
           }
           return p;
         });
