@@ -1051,3 +1051,108 @@ test('GitHub-Sync & Public Base-Plays: RBAC, Token-Schutz, Public-Import, Push &
     globalThis.fetch = originalFetch;
   }
 });
+
+test('Paket 4: Multi-Sport-Bücher (Drillbook & Fußball-Taktikbuch), Equipment-Boards, Surface-Wechsel & Klonen', async () => {
+  const db = createInMemoryPlaybookDb();
+  const staffCtx = makeCtx(db, { effectiveRole: 'STAFF' });
+
+  // 1. Drillbook erstellen (bookType: drillbook, sport: universal, defaultSurface: drill-grid)
+  const drillBookRes = await backendPlugin.handleRequest(
+    req('POST', '/playbooks', {
+      name: 'Agility Drillbook',
+      bookType: 'drillbook',
+      sport: 'universal',
+      defaultSurface: 'drill-grid',
+      season: '2026',
+    }),
+    staffCtx
+  );
+  assert.equal(drillBookRes.status, 201);
+  assert.equal(drillBookRes.body.playbook.bookType, 'drillbook');
+  assert.equal(drillBookRes.body.playbook.sport, 'universal');
+  assert.equal(drillBookRes.body.playbook.defaultSurface, 'drill-grid');
+
+  // 2. Drill-Board anlegen -> initialisiert automatisch Drill-Raster, Starter-Hütchen & Drill-Blöcke
+  const drillPlayRes = await backendPlugin.handleRequest(
+    req('POST', `/playbooks/${drillBookRes.body.playbook.id}/plays`, {
+      name: '3-Cone Shuttle',
+      formationName: 'Footwork',
+      ballHash: 'middle',
+    }),
+    staffCtx
+  );
+  assert.equal(drillPlayRes.status, 201);
+  assert.equal(drillPlayRes.body.play.surfaceId, 'drill-grid');
+  assert.equal(drillPlayRes.body.play.diagram.surfaceId, 'drill-grid');
+  assert.ok((drillPlayRes.body.play.diagram.annotations?.length ?? 0) >= 3);
+  assert.ok(drillPlayRes.body.play.blocks?.some((b) => b.kind === 'checklist'));
+
+  // 3. Fußball-Taktikbuch erstellen & 4-3-3-Board anlegen
+  const soccerBookRes = await backendPlugin.handleRequest(
+    req('POST', '/playbooks', {
+      name: 'Herren Taktik 2026',
+      bookType: 'tactics',
+      sport: 'soccer',
+      defaultSurface: 'soccer-full',
+      season: '2026',
+    }),
+    staffCtx
+  );
+  assert.equal(soccerBookRes.status, 201);
+  assert.equal(soccerBookRes.body.playbook.bookType, 'tactics');
+  assert.equal(soccerBookRes.body.playbook.sport, 'soccer');
+  assert.equal(soccerBookRes.body.playbook.defaultSurface, 'soccer-full');
+
+  const soccerPlayRes = await backendPlugin.handleRequest(
+    req('POST', `/playbooks/${soccerBookRes.body.playbook.id}/plays`, {
+      name: 'Gegenpressing 4-3-3',
+      formationName: '4-3-3 (11v11)',
+      surfaceId: 'soccer-full',
+    }),
+    staffCtx
+  );
+  assert.equal(soccerPlayRes.status, 201);
+  assert.equal(soccerPlayRes.body.play.surfaceId, 'soccer-full');
+  assert.equal(soccerPlayRes.body.play.diagram.players.length, 11);
+
+  // 4. Surface im Editor auf soccer-half wechseln + Equipment (ball + goal) speichern
+  const updatedSoccer = await backendPlugin.handleRequest(
+    req('PUT', `/plays/${soccerPlayRes.body.play.id}`, {
+      name: 'Gegenpressing Halbfeld',
+      formationName: '4-3-3 (11v11)',
+      ballHash: 'middle',
+      surfaceId: 'soccer-half',
+      diagram: {
+        ...soccerPlayRes.body.play.diagram,
+        surfaceId: 'soccer-half',
+        annotations: [
+          { id: 'eq_ball', kind: 'equipment', equipment: 'ball', x: 0, y: 2 },
+          { id: 'eq_goal', kind: 'equipment', equipment: 'goal', x: 0, y: -15 },
+        ],
+      },
+      assignments: soccerPlayRes.body.play.assignments,
+      blocks: soccerPlayRes.body.play.blocks,
+    }),
+    staffCtx
+  );
+  assert.equal(updatedSoccer.status, 200);
+  assert.equal(updatedSoccer.body.play.surfaceId, 'soccer-half');
+  assert.equal(updatedSoccer.body.play.diagram.surfaceId, 'soccer-half');
+  assert.equal(updatedSoccer.body.play.diagram.annotations?.length, 2);
+
+  // 5. Klonen übernimmt bookType, sport & defaultSurface
+  const cloneRes = await backendPlugin.handleRequest(
+    req('POST', `/playbooks/${soccerBookRes.body.playbook.id}/clone`, {
+      targetScopeType: 'space',
+      targetScopeId: staffCtx.space.id,
+      name: 'Kopie Taktik',
+    }),
+    staffCtx
+  );
+  assert.equal(cloneRes.status, 201);
+  assert.equal(cloneRes.body.playbook.bookType, 'tactics');
+  assert.equal(cloneRes.body.playbook.sport, 'soccer');
+  assert.equal(cloneRes.body.playbook.defaultSurface, 'soccer-full');
+  assert.equal(cloneRes.body.clonedPlays, 1);
+});
+

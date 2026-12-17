@@ -10,7 +10,13 @@
 export type AnnotationStrokeStyle = 'solid' | 'dashed' | 'wavy';
 export type AnnotationPathKind = 'arrow' | 'line' | 'tbar';
 export type AnnotationShapeKind = 'rect' | 'triangle' | 'ellipse';
-export type AnnotationKind = AnnotationPathKind | AnnotationShapeKind | 'text' | 'badge';
+export type EquipmentKind = 'cone' | 'ball' | 'dummy' | 'goal' | 'fieldgoal' | 'bags';
+export type AnnotationKind =
+  | AnnotationPathKind
+  | AnnotationShapeKind
+  | 'text'
+  | 'badge'
+  | 'equipment';
 
 export interface AnnotationAnchor {
   /** Zieltyp des Ursprungs-Gelenks: allgemeine Linie oder Spieler-Route */
@@ -67,11 +73,26 @@ export interface ShapeAnnotation {
   filled?: boolean;
 }
 
+export interface EquipmentAnnotation {
+  id: string;
+  kind: 'equipment';
+  equipment: EquipmentKind;
+  x: number;
+  y: number;
+  /** Optionale Größe (0.6 bis 2.4, Default 1) */
+  scale?: number;
+  /** Optionale Drehung in Grad (-180 bis 180) */
+  rotation?: number;
+  color?: string;
+  label?: string;
+}
+
 export type DiagramAnnotation =
   | PathAnnotation
   | TextAnnotation
   | BadgeAnnotation
-  | ShapeAnnotation;
+  | ShapeAnnotation
+  | EquipmentAnnotation;
 
 export const MAX_DIAGRAM_ANNOTATIONS = 60;
 export const DEFAULT_ANNOTATION_COLOR = '#f59e0b';
@@ -90,6 +111,14 @@ export const ANNOTATION_COLOR_PALETTE: ReadonlyArray<{ value: string; labelDe: s
 const VALID_STROKE_STYLES = new Set<AnnotationStrokeStyle>(['solid', 'dashed', 'wavy']);
 const VALID_PATH_KINDS = new Set<AnnotationPathKind>(['arrow', 'line', 'tbar']);
 const VALID_SHAPE_KINDS = new Set<AnnotationShapeKind>(['rect', 'triangle', 'ellipse']);
+const VALID_EQUIPMENT_KINDS = new Set<EquipmentKind>([
+  'cone',
+  'ball',
+  'dummy',
+  'goal',
+  'fieldgoal',
+  'bags',
+]);
 const SAFE_HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 
 function round2(v: number): number {
@@ -271,6 +300,31 @@ export function sanitizeAnnotations(raw: unknown): DiagramAnnotation[] {
         ...(strokeWidth !== undefined ? { strokeWidth } : {}),
         ...(rec.filled === true ? { filled: true } : {}),
       });
+      continue;
+    }
+
+    if (kind === 'equipment') {
+      const equipment = rec.equipment as EquipmentKind;
+      if (!VALID_EQUIPMENT_KINDS.has(equipment)) continue;
+      const x = finiteInRange(rec.x, -60, 60);
+      const y = finiteInRange(rec.y, -120, 120);
+      if (x === null || y === null) continue;
+      const rawScale = finiteInRange(rec.scale, 0.6, 2.4);
+      const scale = rawScale !== null && rawScale !== 1 ? Math.round(rawScale * 10) / 10 : undefined;
+      const rawRot = finiteInRange(rec.rotation, -180, 180);
+      const rotation = rawRot !== null && rawRot !== 0 ? Math.round(rawRot) : undefined;
+      const label = cleanAnnotationText(rec.label, 16) || undefined;
+      out.push({
+        id,
+        kind: 'equipment',
+        equipment,
+        x,
+        y,
+        ...(scale !== undefined ? { scale } : {}),
+        ...(rotation !== undefined ? { rotation } : {}),
+        ...(color ? { color } : {}),
+        ...(label ? { label } : {}),
+      });
     }
   }
 
@@ -280,6 +334,11 @@ export function sanitizeAnnotations(raw: unknown): DiagramAnnotation[] {
 /** Type-Guard für pfadbasierte Annotationen (Pfeil, Linie, T-Linie). */
 export function isPathAnnotation(ann: DiagramAnnotation): ann is PathAnnotation {
   return ann.kind === 'arrow' || ann.kind === 'line' || ann.kind === 'tbar';
+}
+
+/** Type-Guard für Trainings-Equipment (Hütchen, Ball, Dummy, Tor, Fieldgoal, Bags). */
+export function isEquipmentAnnotation(ann: DiagramAnnotation): ann is EquipmentAnnotation {
+  return ann.kind === 'equipment';
 }
 
 /** Spiegelt alle Annotationen an der Feldmitte (x = 0) inkl. Links/Rechts-Texten. */
@@ -301,6 +360,20 @@ export function mirrorAnnotations(
         ...ann,
         x: flipX(ann.x),
         text: swapText(ann.text),
+      };
+    }
+    if (ann.kind === 'equipment') {
+      const mirroredRotation =
+        typeof ann.rotation === 'number'
+          ? Math.abs(ann.rotation) === 180
+            ? 180
+            : round2(-ann.rotation)
+          : undefined;
+      return {
+        ...ann,
+        x: flipX(ann.x),
+        ...(mirroredRotation !== undefined ? { rotation: mirroredRotation } : {}),
+        ...(ann.label ? { label: swapText(ann.label) } : {}),
       };
     }
     return {

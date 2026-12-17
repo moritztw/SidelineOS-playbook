@@ -44,10 +44,21 @@ import {
   parsePlaybookBundle,
   sanitizeDiagram,
 } from './domain/share.ts';
+import {
+  buildDefaultBlocksForBook,
+  buildNonFootballDiagram,
+  defaultSurfaceForBook,
+  isNonFootballSurface,
+  isValidSurfaceId,
+  normalizeBookType,
+  normalizeSportId,
+  resolveSurface,
+} from './domain/sportPacks.ts';
 import { parseTags } from './domain/tags.ts';
 import type {
   BallHash,
   BoardBlock,
+  BookType,
   FormationRecord,
   PlayAssignment,
   PlayDiagram,
@@ -59,6 +70,7 @@ import type {
   PlaybookScopeType,
   PlaybookVisibility,
   PlayerTuple,
+  SportId,
   WorkspaceTarget,
 } from './domain/types.ts';
 
@@ -69,6 +81,9 @@ interface PlaybookRow {
   scope_id?: string | null;
   season: string;
   name: string;
+  book_type?: string | null;
+  sport?: string | null;
+  default_surface?: string | null;
   format: string;
   unit: string;
   description: string;
@@ -491,6 +506,13 @@ function mapPlaybook(
     ? undefined
     : parseJsonSafe<string[]>(row.shared_with_json, []);
 
+  const format = (isValidFormat(row.format) ? row.format : '11-man tackle') as PlayFormatKey;
+  const bookType: BookType = normalizeBookType(row.book_type);
+  const sport: SportId = normalizeSportId(row.sport);
+  const defaultSurface = isValidSurfaceId(row.default_surface)
+    ? row.default_surface
+    : defaultSurfaceForBook(sport, bookType, format);
+
   return {
     id: row.id,
     teamId: row.team_id,
@@ -498,7 +520,10 @@ function mapPlaybook(
     scopeId,
     season: row.season,
     name: row.name,
-    format: (isValidFormat(row.format) ? row.format : '11-man tackle') as PlayFormatKey,
+    bookType,
+    sport,
+    defaultSurface,
+    format,
     unit: (VALID_UNITS.has(row.unit as PlayUnit) ? row.unit : 'OFFENSE') as PlayUnit,
     description: row.description ?? '',
     visibility,
@@ -516,7 +541,7 @@ function mapPlaybook(
 
 function mapPlay(row: PlayRow): PlayRecord {
   const formatFallback: PlayFormatKey = '11-man tackle';
-  const diagram = parseJsonSafe<PlayDiagram>(row.diagram_json, {
+  const rawDiagram = parseJsonSafe<PlayDiagram>(row.diagram_json, {
     format: formatFallback,
     primarySide: 'offense',
     ballHash: 'middle',
@@ -528,7 +553,11 @@ function mapPlay(row: PlayRow): PlayRecord {
   const surfaceId =
     typeof row.surface_id === 'string' && row.surface_id.trim().length > 0
       ? row.surface_id.trim()
-      : defaultSurfaceForFormat(diagram.format);
+      : rawDiagram.surfaceId || defaultSurfaceForFormat(rawDiagram.format);
+  const diagram: PlayDiagram =
+    isNonFootballSurface(surfaceId) && !rawDiagram.surfaceId
+      ? { ...rawDiagram, surfaceId }
+      : rawDiagram;
 
   return {
     id: row.id,
@@ -746,7 +775,13 @@ const backendPlugin: SidelineBackendPlugin = {
       if (denied) return denied;
 
       const name = leseStringFeld(body, 'name', 100);
-      const format = body.format;
+      const bookType: BookType = normalizeBookType(body.bookType);
+      const sport: SportId = normalizeSportId(body.sport);
+      const format: PlayFormatKey = isValidFormat(body.format)
+        ? body.format
+        : sport !== 'football'
+          ? '11-man tackle'
+          : (body.format as PlayFormatKey);
       const unit = VALID_UNITS.has(body.unit as PlayUnit) ? (body.unit as PlayUnit) : 'OFFENSE';
       const description = leseStringFeld(body, 'description', 600);
       const season = leseStringFeld(body, 'season', 20) || defaultSeason();
@@ -768,6 +803,10 @@ const backendPlugin: SidelineBackendPlugin = {
         return { status: 400, body: { fehler: 'Ungültiges Football-Format.' } };
       }
 
+      const defaultSurface = isValidSurfaceId(body.defaultSurface)
+        ? body.defaultSurface
+        : defaultSurfaceForBook(sport, bookType, format);
+
       const id = neueId('pb');
       const now = new Date().toISOString();
       const storageKey = buildPlaybookStoragePath({ id, season, name });
@@ -778,6 +817,9 @@ const backendPlugin: SidelineBackendPlugin = {
         scopeId,
         season,
         name,
+        bookType,
+        sport,
+        defaultSurface,
         format,
         unit,
         description,
@@ -797,8 +839,8 @@ const backendPlugin: SidelineBackendPlugin = {
 
       await ctx.db.query(
         `INSERT INTO mod_playbook_playbooks
-          (id, team_id, scope_type, scope_id, season, name, format, unit, description, visibility, shared_with_json, cloned_from_id, owner_username, storage_key, content_sha256, created_by, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
+          (id, team_id, scope_type, scope_id, season, name, book_type, sport, default_surface, format, unit, description, visibility, shared_with_json, cloned_from_id, owner_username, storage_key, content_sha256, created_by, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)`,
         [
           id,
           legacyTeamKey,
@@ -806,6 +848,9 @@ const backendPlugin: SidelineBackendPlugin = {
           scopeId,
           season,
           name,
+          bookType,
+          sport,
+          defaultSurface,
           format,
           unit,
           description,
@@ -849,6 +894,11 @@ const backendPlugin: SidelineBackendPlugin = {
       const pbStorageKey = buildPlaybookStoragePath({ id: pbId, season, name: bundle.playbook.name });
       const ownerUsername =
         scopeType === 'user' ? (ctx.user.benutzername || '').trim().toLowerCase() : '';
+      const impBookType = normalizeBookType(bundle.playbook.bookType);
+      const impSport = normalizeSportId(bundle.playbook.sport);
+      const impDefaultSurface = isValidSurfaceId(bundle.playbook.defaultSurface)
+        ? bundle.playbook.defaultSurface
+        : defaultSurfaceForBook(impSport, impBookType, bundle.playbook.format);
       const pbRecord: PlaybookRecord = {
         id: pbId,
         teamId: legacyTeamKey,
@@ -856,6 +906,9 @@ const backendPlugin: SidelineBackendPlugin = {
         scopeId,
         season,
         name: bundle.playbook.name,
+        bookType: impBookType,
+        sport: impSport,
+        defaultSurface: impDefaultSurface,
         format: bundle.playbook.format,
         unit: bundle.playbook.unit,
         description: bundle.playbook.description,
@@ -872,8 +925,8 @@ const backendPlugin: SidelineBackendPlugin = {
 
       await ctx.db.query(
         `INSERT INTO mod_playbook_playbooks
-          (id, team_id, scope_type, scope_id, season, name, format, unit, description, visibility, shared_with_json, cloned_from_id, owner_username, storage_key, content_sha256, created_by, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
+          (id, team_id, scope_type, scope_id, season, name, book_type, sport, default_surface, format, unit, description, visibility, shared_with_json, cloned_from_id, owner_username, storage_key, content_sha256, created_by, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)`,
         [
           pbId,
           legacyTeamKey,
@@ -881,6 +934,9 @@ const backendPlugin: SidelineBackendPlugin = {
           scopeId,
           season,
           bundle.playbook.name,
+          impBookType,
+          impSport,
+          impDefaultSurface,
           bundle.playbook.format,
           bundle.playbook.unit,
           bundle.playbook.description,
@@ -1082,6 +1138,11 @@ const backendPlugin: SidelineBackendPlugin = {
         scopeId: targetScopeId,
         season: newSeason,
         name: newName,
+        bookType: srcPb.bookType ?? 'playbook',
+        sport: srcPb.sport ?? 'football',
+        defaultSurface:
+          srcPb.defaultSurface ??
+          defaultSurfaceForBook(srcPb.sport ?? 'football', srcPb.bookType ?? 'playbook', srcPb.format),
         format: srcPb.format,
         unit: srcPb.unit,
         description: srcPb.description,
@@ -1101,8 +1162,8 @@ const backendPlugin: SidelineBackendPlugin = {
 
       await ctx.db.query(
         `INSERT INTO mod_playbook_playbooks
-          (id, team_id, scope_type, scope_id, season, name, format, unit, description, visibility, shared_with_json, cloned_from_id, owner_username, storage_key, content_sha256, created_by, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
+          (id, team_id, scope_type, scope_id, season, name, book_type, sport, default_surface, format, unit, description, visibility, shared_with_json, cloned_from_id, owner_username, storage_key, content_sha256, created_by, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)`,
         [
           newPbId,
           targetLegacyKey,
@@ -1110,6 +1171,9 @@ const backendPlugin: SidelineBackendPlugin = {
           targetScopeId,
           newSeason,
           newName,
+          clonedPlaybook.bookType ?? 'playbook',
+          clonedPlaybook.sport ?? 'football',
+          clonedPlaybook.defaultSurface ?? defaultSurfaceForFormat(srcPb.format),
           srcPb.format,
           srcPb.unit,
           srcPb.description,
@@ -1426,8 +1490,16 @@ const backendPlugin: SidelineBackendPlugin = {
           ? (body.ballHash as BallHash)
           : 'middle';
         const formatDef = FORMATS[playbook.format];
-        const formationName =
-          leseStringFeld(body, 'formationName', 80) || Object.keys(formatDef[side])[0];
+        const requestedSurface = leseStringFeld(body, 'surfaceId', 48);
+        const targetSurface = resolveSurface(
+          requestedSurface || playbook.defaultSurface,
+          playbook.format
+        );
+        const nonFootball = targetSurface.renderer !== 'football';
+
+        let formationName =
+          leseStringFeld(body, 'formationName', 80) ||
+          (nonFootball ? '' : Object.keys(formatDef[side])[0]);
         const playType = leseStringFeld(body, 'playType', 40);
         const opposingFormation = leseStringFeld(body, 'opposingFormation', 80) || undefined;
         const notes = leseStringFeld(body, 'notes', 2000);
@@ -1442,7 +1514,16 @@ const backendPlugin: SidelineBackendPlugin = {
           ? (body.assignments as PlayAssignment[])
           : [];
 
-        if (!diagram) {
+        if (!diagram && nonFootball) {
+          const nonFbInit = buildNonFootballDiagram({
+            surfaceId: targetSurface.id,
+            formationName: formationName || undefined,
+            formatFallback: playbook.format,
+          });
+          diagram = nonFbInit.diagram;
+          assignments = nonFbInit.assignments;
+          formationName = nonFbInit.formationName;
+        } else if (!diagram) {
           const customRes = await ctx.db.query<FormationRow>(
             `SELECT * FROM mod_playbook_formations WHERE scope_type = $1 AND scope_id = $2 AND format = $3 AND side = $4 AND name = $5`,
             [scopeType, scopeId, playbook.format, side, formationName]
@@ -1482,9 +1563,17 @@ const backendPlugin: SidelineBackendPlugin = {
         const playId = neueId('pl');
         const now = new Date().toISOString();
         const storageKey = buildPlayStoragePath(playbook, { id: playId, name });
-        const blocks = sanitizeBlocks(body.blocks);
-        const requestedSurface = leseStringFeld(body, 'surfaceId', 48);
-        const surfaceId = requestedSurface || defaultSurfaceForFormat(diagram.format);
+        const explicitBlocks = sanitizeBlocks(body.blocks);
+        const blocks =
+          explicitBlocks.length > 0
+            ? explicitBlocks
+            : nonFootball || playbook.bookType === 'drillbook' || playbook.bookType === 'tactics'
+              ? buildDefaultBlocksForBook(playbook.bookType, playbook.sport, 'de')
+              : [];
+        const surfaceId = requestedSurface || diagram.surfaceId || targetSurface.id;
+        if (isNonFootballSurface(surfaceId) && diagram.surfaceId !== surfaceId) {
+          diagram = { ...diagram, surfaceId };
+        }
         const canonicalMd = serializePlayMarkdown({
           id: playId,
           name,
@@ -1498,7 +1587,8 @@ const backendPlugin: SidelineBackendPlugin = {
           notes,
           assignments,
           blocks,
-          surfaceId: requestedSurface || undefined,
+          surfaceId:
+            surfaceId !== defaultSurfaceForFormat(diagram.format) ? surfaceId : undefined,
         });
         const contentSha256 = await computeSha256Hex(canonicalMd);
 
@@ -2059,7 +2149,16 @@ const backendPlugin: SidelineBackendPlugin = {
           typeof body.surfaceId === 'string' && body.surfaceId.trim().length > 0
             ? body.surfaceId.trim().slice(0, 48)
             : undefined;
-        const surfaceId = requestedSurface ?? prev.surfaceId ?? defaultSurfaceForFormat(diagram.format);
+        const surfaceId =
+          requestedSurface ?? diagram.surfaceId ?? prev.surfaceId ?? defaultSurfaceForFormat(diagram.format);
+        const syncedDiagram: PlayDiagram = isNonFootballSurface(surfaceId)
+          ? { ...diagram, surfaceId }
+          : (() => {
+              const { surfaceId: _removed, ...rest } = diagram;
+              return surfaceId !== defaultSurfaceForFormat(diagram.format)
+                ? { ...rest, surfaceId }
+                : rest;
+            })();
 
         const now = new Date().toISOString();
         const storageKey = prev.storageKey || buildPlayStoragePath(playbook, { id: playId, name });
@@ -2072,12 +2171,12 @@ const backendPlugin: SidelineBackendPlugin = {
           playType,
           ballHash,
           tags,
-          diagram,
+          diagram: syncedDiagram,
           notes,
           assignments,
           blocks,
           surfaceId:
-            surfaceId !== defaultSurfaceForFormat(diagram.format) ? surfaceId : undefined,
+            surfaceId !== defaultSurfaceForFormat(syncedDiagram.format) ? surfaceId : undefined,
         });
         const contentSha256 = await computeSha256Hex(md);
 
@@ -2094,7 +2193,7 @@ const backendPlugin: SidelineBackendPlugin = {
             playType,
             ballHash,
             JSON.stringify(tags),
-            JSON.stringify(diagram),
+            JSON.stringify(syncedDiagram),
             notes,
             JSON.stringify(assignments),
             surfaceId,
@@ -2116,7 +2215,7 @@ const backendPlugin: SidelineBackendPlugin = {
           playType,
           ballHash,
           tags,
-          diagram,
+          diagram: syncedDiagram,
           notes,
           assignments,
           ...(blocks.length > 0 ? { blocks } : { blocks: undefined }),

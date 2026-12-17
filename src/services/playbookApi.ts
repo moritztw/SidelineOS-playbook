@@ -1,6 +1,7 @@
 import type {
   BallHash,
   BoardBlock,
+  BookType,
   FormationRecord,
   PlayAssignment,
   PlayDiagram,
@@ -13,6 +14,7 @@ import type {
   PlaybookScopeType,
   PlaybookVisibility,
   PlayerTuple,
+  SportId,
   WorkspaceTarget,
 } from '../domain/types.ts';
 import type {
@@ -66,6 +68,9 @@ export const playbookApi = {
     apiFetch: PluginApiFetch,
     data: {
       name: string;
+      bookType?: BookType;
+      sport?: SportId;
+      defaultSurface?: string;
       format: PlayFormatKey;
       unit: PlayUnit;
       season: string;

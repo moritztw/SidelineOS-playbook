@@ -261,7 +261,27 @@ export type PlaybookTextKey =
   | 'transferReasonSelectBook'
   | 'transferReasonReadOnly'
   | 'transferReasonNoTargetWorkspace'
-  | 'transferReasonPersonalOnly';
+  | 'transferReasonPersonalOnly'
+  | 'bookTypeLabel'
+  | 'sportLabel'
+  | 'surfaceLabel'
+  | 'newBookTitle'
+  | 'newBoard'
+  | 'packSwitcherTitle'
+  | 'drillEquipmentTitle'
+  | 'placeEquipmentHint'
+  | 'equipmentScale'
+  | 'equipmentRotation'
+  | 'equipmentLabelPlaceholder'
+  | 'addBoardPlayer'
+  | 'addBoardOpponent'
+  | 'soccerFormationsTitle'
+  | 'soccerActionsTitle'
+  | 'soccerActionRun'
+  | 'soccerActionPass'
+  | 'soccerActionDribble'
+  | 'soccerActionPress'
+  | 'removePlayer';
 
 export const PLAYBOOK_WOERTERBUCH: Record<UnterstuetzteSprache, Record<PlaybookTextKey, string>> = {
   de: {
@@ -526,6 +546,26 @@ export const PLAYBOOK_WOERTERBUCH: Record<UnterstuetzteSprache, Record<PlaybookT
     transferReasonReadOnly: 'Schreibschutz aktiv',
     transferReasonNoTargetWorkspace: 'Kein Ziel-Workspace',
     transferReasonPersonalOnly: 'Nur im pers. Workspace',
+    bookTypeLabel: 'Buch-Typ',
+    sportLabel: 'Sportart',
+    surfaceLabel: 'Spielfeld',
+    newBookTitle: 'Neues Buch',
+    newBoard: 'Neues Board',
+    packSwitcherTitle: 'Werkzeug-Pack',
+    drillEquipmentTitle: 'Equipment',
+    placeEquipmentHint: 'Klicke aufs Feld zum Platzieren (mehrfach möglich · Esc beendet)',
+    equipmentScale: 'Größe',
+    equipmentRotation: 'Drehung',
+    equipmentLabelPlaceholder: 'Beschriftung (optional)…',
+    addBoardPlayer: 'Spieler',
+    addBoardOpponent: 'Gegner',
+    soccerFormationsTitle: 'Formationen (1-Klick)',
+    soccerActionsTitle: 'Aktionen',
+    soccerActionRun: 'Laufweg',
+    soccerActionPass: 'Pass',
+    soccerActionDribble: 'Dribbling',
+    soccerActionPress: 'Pressing',
+    removePlayer: 'Spieler entfernen',
   },
   en: {
     tabPlaybooks: 'Playbooks',
@@ -789,6 +829,26 @@ export const PLAYBOOK_WOERTERBUCH: Record<UnterstuetzteSprache, Record<PlaybookT
     transferReasonReadOnly: 'Read-only',
     transferReasonNoTargetWorkspace: 'No writable workspace',
     transferReasonPersonalOnly: 'Personal workspace only',
+    bookTypeLabel: 'Book Type',
+    sportLabel: 'Sport',
+    surfaceLabel: 'Pitch / Surface',
+    newBookTitle: 'New Book',
+    newBoard: 'New Board',
+    packSwitcherTitle: 'Tool Pack',
+    drillEquipmentTitle: 'Equipment',
+    placeEquipmentHint: 'Click on the field to place (multi-place active · Esc to stop)',
+    equipmentScale: 'Size',
+    equipmentRotation: 'Rotation',
+    equipmentLabelPlaceholder: 'Label (optional)…',
+    addBoardPlayer: 'Player',
+    addBoardOpponent: 'Opponent',
+    soccerFormationsTitle: 'Formations (1-Click)',
+    soccerActionsTitle: 'Actions',
+    soccerActionRun: 'Run',
+    soccerActionPass: 'Pass',
+    soccerActionDribble: 'Dribble',
+    soccerActionPress: 'Pressing',
+    removePlayer: 'Remove player',
   },
 };
 

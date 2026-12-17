@@ -15,6 +15,9 @@ interface StoredPlaybook {
   scope_id: string;
   season: string;
   name: string;
+  book_type?: string;
+  sport?: string;
+  default_surface?: string;
   format: string;
   unit: string;
   description: string;
@@ -748,26 +751,56 @@ export function createInMemoryPlaybookDb(options?: {
         return { rows: rows as unknown as T[], rowCount: rows.length };
       }
       if (s.startsWith('INSERT INTO mod_playbook_playbooks')) {
-        state.playbooks.push({
-          id: String(params[0]),
-          team_id: String(params[1]),
-          scope_type: String(params[2]),
-          scope_id: String(params[3]),
-          season: String(params[4]),
-          name: String(params[5]),
-          format: String(params[6]),
-          unit: String(params[7]),
-          description: String(params[8] ?? ''),
-          visibility: String(params[9] ?? 'private'),
-          shared_with_json: String(params[10] ?? '[]'),
-          cloned_from_id: params[11] ? String(params[11]) : null,
-          owner_username: String(params[12] ?? ''),
-          storage_key: params[13] ? String(params[13]) : null,
-          content_sha256: params[14] ? String(params[14]) : null,
-          created_by: String(params[15]),
-          created_at: String(params[16]),
-          updated_at: String(params[17]),
-        });
+        const hasV4Cols = s.includes('book_type, sport, default_surface');
+        if (hasV4Cols) {
+          state.playbooks.push({
+            id: String(params[0]),
+            team_id: String(params[1]),
+            scope_type: String(params[2]),
+            scope_id: String(params[3]),
+            season: String(params[4]),
+            name: String(params[5]),
+            book_type: String(params[6] ?? 'playbook'),
+            sport: String(params[7] ?? 'football'),
+            default_surface: String(params[8] ?? 'football-11'),
+            format: String(params[9]),
+            unit: String(params[10]),
+            description: String(params[11] ?? ''),
+            visibility: String(params[12] ?? 'private'),
+            shared_with_json: String(params[13] ?? '[]'),
+            cloned_from_id: params[14] ? String(params[14]) : null,
+            owner_username: String(params[15] ?? ''),
+            storage_key: params[16] ? String(params[16]) : null,
+            content_sha256: params[17] ? String(params[17]) : null,
+            created_by: String(params[18]),
+            created_at: String(params[19]),
+            updated_at: String(params[20]),
+          });
+        } else {
+          state.playbooks.push({
+            id: String(params[0]),
+            team_id: String(params[1]),
+            scope_type: String(params[2]),
+            scope_id: String(params[3]),
+            season: String(params[4]),
+            name: String(params[5]),
+            book_type: 'playbook',
+            sport: 'football',
+            default_surface: 'football-11',
+            format: String(params[6]),
+            unit: String(params[7]),
+            description: String(params[8] ?? ''),
+            visibility: String(params[9] ?? 'private'),
+            shared_with_json: String(params[10] ?? '[]'),
+            cloned_from_id: params[11] ? String(params[11]) : null,
+            owner_username: String(params[12] ?? ''),
+            storage_key: params[13] ? String(params[13]) : null,
+            content_sha256: params[14] ? String(params[14]) : null,
+            created_by: String(params[15]),
+            created_at: String(params[16]),
+            updated_at: String(params[17]),
+          });
+        }
         persist();
         return { rows: [], rowCount: 1 };
       }

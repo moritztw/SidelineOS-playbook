@@ -378,15 +378,16 @@ export function parsePlayMarkdown(
     : diagram.ballHash;
   const formationName = (meta.formation || 'Custom').trim().slice(0, 80);
   const playType = (meta.playType || '').trim().slice(0, 40);
-  const surfaceId = meta.surface ? meta.surface.trim().slice(0, 48) : undefined;
+  const surfaceId = meta.surface ? meta.surface.trim().slice(0, 48) : diagram.surfaceId;
   const tags = parseTags(tagsList.join(','));
+  const finalDiagram = surfaceId && !diagram.surfaceId ? { ...diagram, surfaceId } : diagram;
 
   return {
     schemaVersion,
     name,
     ...(meta.season ? { season: meta.season.slice(0, 20) } : {}),
     side,
-    format: diagram.format,
+    format: finalDiagram.format,
     ...(surfaceId ? { surfaceId } : {}),
     formationName,
     playType,
@@ -395,7 +396,7 @@ export function parsePlayMarkdown(
     notes,
     assignments,
     blocks,
-    diagram,
+    diagram: finalDiagram,
   };
 }
 

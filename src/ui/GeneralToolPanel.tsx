@@ -138,7 +138,7 @@ export function GeneralToolPanel({
     onChangeStrokeStyle(nextStyle);
     if (selectedAnnotation && (selectedIsPath || selectedIsShape)) {
       onUpdateAnnotation(selectedAnnotation.id, (ann) => {
-        if (ann.kind === 'text' || ann.kind === 'badge') return ann;
+        if (ann.kind === 'text' || ann.kind === 'badge' || ann.kind === 'equipment') return ann;
         return {
           ...ann,
           strokeStyle: nextStyle === 'solid' ? undefined : nextStyle,
@@ -161,7 +161,7 @@ export function GeneralToolPanel({
     onChangeStrokeWidth(nextWidth);
     if (selectedAnnotation && (selectedIsPath || selectedIsShape)) {
       onUpdateAnnotation(selectedAnnotation.id, (ann) => {
-        if (ann.kind === 'text' || ann.kind === 'badge') return ann;
+        if (ann.kind === 'text' || ann.kind === 'badge' || ann.kind === 'equipment') return ann;
         return {
           ...ann,
           strokeWidth: nextWidth === DEFAULT_ANNOTATION_STROKE_WIDTH ? undefined : nextWidth,

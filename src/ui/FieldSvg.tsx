@@ -9,6 +9,7 @@ import {
   type AnnotationPathKind,
   type AnnotationStrokeStyle,
   type DiagramAnnotation,
+  type EquipmentAnnotation,
   type ShapeAnnotation,
 } from '../domain/annotations.ts';
 import {
@@ -19,6 +20,7 @@ import {
   resolveFieldGeometry,
 } from '../domain/formations.ts';
 import { getRouteOrigin, getZoneRadii } from '../domain/routes.ts';
+import { resolveSurface } from '../domain/sportPacks.ts';
 import {
   DEFAULT_ROUTE_STROKE_WIDTH,
   MAX_ZONE_RADIUS_X,
@@ -217,18 +219,20 @@ export function FieldSvg({
   } | null>(null);
   const suppressClickRef = useRef(false);
 
+  const surface = resolveSurface(diagram.surfaceId, diagram.format);
+  const isFootballSurface = surface.renderer === 'football';
   const formatDef = FORMATS[diagram.format] ?? FORMATS['11-man tackle'];
-  const halfW = formatDef.width / 2;
+  const activeFieldWidth = isFootballSurface ? formatDef.width : surface.width;
+  const halfW = activeFieldWidth / 2;
   const fieldGeom = resolveFieldGeometry(diagram);
-  const {
-    dirX,
-    dirY,
-    topYards,
-    bottomYards,
-    viewOffsetY,
-    minViewOffsetY,
-    maxViewOffsetY,
-  } = computeFieldViewport(diagram);
+  const footballVp = computeFieldViewport(diagram);
+  const dirX = isFootballSurface ? footballVp.dirX : 1;
+  const dirY = isFootballSurface ? footballVp.dirY : diagram.flipVertical ? -1 : 1;
+  const topYards = isFootballSurface ? footballVp.topYards : surface.minY - 1.8;
+  const bottomYards = isFootballSurface ? footballVp.bottomYards : surface.maxY + 1.8;
+  const viewOffsetY = isFootballSurface ? footballVp.viewOffsetY : 0;
+  const minViewOffsetY = isFootballSurface ? footballVp.minViewOffsetY : 0;
+  const maxViewOffsetY = isFootballSurface ? footballVp.maxViewOffsetY : 0;
   const spanYards = bottomYards - topYards;
 
   // Offense-relative Yards -> SVG-Koordinaten
@@ -244,7 +248,7 @@ export function FieldSvg({
   ];
 
   const minX = -(halfW + PAD_X_YARDS) * SCALE;
-  const widthSvg = (formatDef.width + PAD_X_YARDS * 2) * SCALE;
+  const widthSvg = (activeFieldWidth + PAD_X_YARDS * 2) * SCALE;
   const minY = topYards * SCALE;
   const heightSvg = spanYards * SCALE;
 
@@ -264,6 +268,11 @@ export function FieldSvg({
   };
 
   const clampYardY = (rawYardY: number, margin: number): number => {
+    if (!isFootballSurface) {
+      return roundHalfYard(
+        Math.max(surface.minY + margin, Math.min(surface.maxY - margin, rawYardY))
+      );
+    }
     // Spieler bleibt stets innerhalb beider Endzonen-Rücklinien des realen Felds
     const clampedFieldOffY = Math.max(
       fieldGeom.oppEndzoneBackY + 0.5,
@@ -803,6 +812,268 @@ export function FieldSvg({
 
   const losDisplayLabel = formatYardLineLabel(losYardLine, fieldLen);
 
+  const renderSoccerEnd = (goalYards: number, inwardSign: 1 | -1, keyPrefix: string) => {
+    const goalSvgY = goalYards * dirY * SCALE;
+    const inSign = (inwardSign * dirY) as 1 | -1;
+    const goalHalfW = 3.7 * SCALE;
+    const goalDepth = 1.25 * SCALE;
+    const goalRectY = inSign > 0 ? goalSvgY - goalDepth : goalSvgY;
+    const box6HalfW = 7 * SCALE;
+    const box6Depth = 4.2 * SCALE;
+    const box16HalfW = 14 * SCALE;
+    const box16Depth = 11.5 * SCALE;
+    const penSpotY = goalSvgY + inSign * 8 * SCALE;
+    const penArcR = 6 * SCALE;
+    const penBoxEdgeY = goalSvgY + inSign * box16Depth;
+    const penArcDx = Math.sqrt(6 * 6 - 3.5 * 3.5) * SCALE;
+    const penArcSweep = inSign > 0 ? 0 : 1;
+    const cornerR = 1.25 * SCALE;
+    const leftX = -halfW * SCALE;
+    const rightX = halfW * SCALE;
+
+    return (
+      <g key={`soccer-end-${keyPrefix}`} pointerEvents="none">
+        {/* Torrahmen außerhalb der Torlinie */}
+        <rect
+          x={-goalHalfW}
+          y={goalRectY}
+          width={goalHalfW * 2}
+          height={goalDepth}
+          fill={printMode ? 'rgba(15, 23, 42, 0.06)' : 'rgba(255, 255, 255, 0.08)'}
+          stroke={goalLineColor}
+          strokeWidth={2.4}
+        />
+        {/* 16m-Strafraum */}
+        <rect
+          x={-box16HalfW}
+          y={inSign > 0 ? goalSvgY : goalSvgY - box16Depth}
+          width={box16HalfW * 2}
+          height={box16Depth}
+          fill="none"
+          stroke={goalLineColor}
+          strokeOpacity={printMode ? 0.85 : 0.6}
+          strokeWidth={1.8}
+        />
+        {/* 5m-Torraum */}
+        <rect
+          x={-box6HalfW}
+          y={inSign > 0 ? goalSvgY : goalSvgY - box6Depth}
+          width={box6HalfW * 2}
+          height={box6Depth}
+          fill="none"
+          stroke={goalLineColor}
+          strokeOpacity={printMode ? 0.8 : 0.55}
+          strokeWidth={1.6}
+        />
+        {/* Elfmeterpunkt */}
+        <circle
+          cx={0}
+          cy={penSpotY}
+          r={2.8}
+          fill={goalLineColor}
+          fillOpacity={printMode ? 0.9 : 0.72}
+        />
+        {/* Strafraum-Teilkreis */}
+        <path
+          d={`M ${(-penArcDx).toFixed(1)} ${penBoxEdgeY.toFixed(1)} A ${penArcR.toFixed(1)} ${penArcR.toFixed(1)} 0 0 ${penArcSweep} ${penArcDx.toFixed(1)} ${penBoxEdgeY.toFixed(1)}`}
+          fill="none"
+          stroke={goalLineColor}
+          strokeOpacity={printMode ? 0.8 : 0.58}
+          strokeWidth={1.6}
+        />
+        {/* Eck-Viertelkreise */}
+        <path
+          d={`M ${(leftX + cornerR).toFixed(1)} ${goalSvgY.toFixed(1)} A ${cornerR.toFixed(1)} ${cornerR.toFixed(1)} 0 0 ${inSign > 0 ? 1 : 0} ${leftX.toFixed(1)} ${(goalSvgY + inSign * cornerR).toFixed(1)}`}
+          fill="none"
+          stroke={goalLineColor}
+          strokeOpacity={printMode ? 0.75 : 0.52}
+          strokeWidth={1.4}
+        />
+        <path
+          d={`M ${(rightX - cornerR).toFixed(1)} ${goalSvgY.toFixed(1)} A ${cornerR.toFixed(1)} ${cornerR.toFixed(1)} 0 0 ${inSign > 0 ? 0 : 1} ${rightX.toFixed(1)} ${(goalSvgY + inSign * cornerR).toFixed(1)}`}
+          fill="none"
+          stroke={goalLineColor}
+          strokeOpacity={printMode ? 0.75 : 0.52}
+          strokeWidth={1.4}
+        />
+      </g>
+    );
+  };
+
+  const renderNonFootballPitch = () => {
+    const pitchY1 = surface.minY * dirY * SCALE;
+    const pitchY2 = surface.maxY * dirY * SCALE;
+    const pitchTop = Math.min(pitchY1, pitchY2);
+    const pitchHeight = Math.abs(pitchY2 - pitchY1);
+    const pitchWidth = surface.width * SCALE;
+
+    if (surface.renderer === 'drill_grid') {
+      const vLines: number[] = [];
+      for (let x = -Math.floor(halfW / 5) * 5; x <= Math.floor(halfW / 5) * 5; x += 5) {
+        vLines.push(x);
+      }
+      const hLines: number[] = [];
+      for (let y = Math.ceil(surface.minY / 5) * 5; y <= Math.floor(surface.maxY / 5) * 5; y += 5) {
+        hLines.push(y);
+      }
+      return (
+        <g pointerEvents="none">
+          <rect
+            x={-halfW * SCALE}
+            y={pitchTop}
+            width={pitchWidth}
+            height={pitchHeight}
+            fill={fieldSurface}
+            stroke={goalLineColor}
+            strokeOpacity={printMode ? 0.85 : 0.55}
+            strokeWidth={2.2}
+            rx={4}
+          />
+          {vLines.map((x) => (
+            <line
+              key={`dg-v-${x}`}
+              x1={x * SCALE}
+              y1={pitchTop}
+              x2={x * SCALE}
+              y2={pitchTop + pitchHeight}
+              stroke={x === 0 ? goalLineColor : lineColor}
+              strokeWidth={x === 0 ? 1.5 : 1}
+              strokeDasharray={x === 0 ? '6 4' : undefined}
+              strokeOpacity={x === 0 ? (printMode ? 0.6 : 0.38) : printMode ? 0.55 : 0.35}
+            />
+          ))}
+          {hLines.map((y) => (
+            <line
+              key={`dg-h-${y}`}
+              x1={-halfW * SCALE}
+              y1={y * dirY * SCALE}
+              x2={halfW * SCALE}
+              y2={y * dirY * SCALE}
+              stroke={y === 0 ? goalLineColor : lineColor}
+              strokeWidth={y === 0 ? 1.5 : 1}
+              strokeDasharray={y === 0 ? '6 4' : undefined}
+              strokeOpacity={y === 0 ? (printMode ? 0.6 : 0.38) : printMode ? 0.55 : 0.35}
+            />
+          ))}
+          {/* Mittelkreuz */}
+          <circle
+            cx={0}
+            cy={0}
+            r={4}
+            fill="none"
+            stroke={goalLineColor}
+            strokeOpacity={printMode ? 0.65 : 0.45}
+            strokeWidth={1.4}
+          />
+          {!compact && (
+            <text
+              x={-halfW * SCALE + 10}
+              y={pitchTop + 16}
+              fill={numberColor}
+              fillOpacity={0.65}
+              fontSize={10}
+              fontWeight={700}
+              fontFamily="var(--font-mono)"
+            >
+              5-YD RASTER
+            </text>
+          )}
+        </g>
+      );
+    }
+
+    if (surface.renderer === 'soccer_half') {
+      const halfwaySvgY = surface.maxY * dirY * SCALE;
+      const centerR = 6 * SCALE;
+      // Halbkreis zeigt nach innen ins Halbfeld (-dirY)
+      const semiSweep = dirY > 0 ? 1 : 0;
+      return (
+        <g pointerEvents="none">
+          <rect
+            x={-halfW * SCALE}
+            y={pitchTop}
+            width={pitchWidth}
+            height={pitchHeight}
+            fill={fieldSurface}
+            stroke={goalLineColor}
+            strokeOpacity={printMode ? 0.9 : 0.65}
+            strokeWidth={2.2}
+          />
+          {renderSoccerEnd(surface.minY, 1, 'half-top')}
+          {/* Mittellinie & Anstoß-Halbkreis */}
+          <line
+            x1={-halfW * SCALE}
+            y1={halfwaySvgY}
+            x2={halfW * SCALE}
+            y2={halfwaySvgY}
+            stroke={goalLineColor}
+            strokeOpacity={printMode ? 0.9 : 0.65}
+            strokeWidth={2}
+          />
+          <path
+            d={`M ${(-centerR).toFixed(1)} ${halfwaySvgY.toFixed(1)} A ${centerR.toFixed(1)} ${centerR.toFixed(1)} 0 0 ${semiSweep} ${centerR.toFixed(1)} ${halfwaySvgY.toFixed(1)}`}
+            fill="none"
+            stroke={goalLineColor}
+            strokeOpacity={printMode ? 0.85 : 0.6}
+            strokeWidth={1.8}
+          />
+          <circle
+            cx={0}
+            cy={halfwaySvgY}
+            r={3}
+            fill={goalLineColor}
+            fillOpacity={printMode ? 0.9 : 0.72}
+          />
+        </g>
+      );
+    }
+
+    // soccer_full
+    const centerR = 6 * SCALE;
+    return (
+      <g pointerEvents="none">
+        <rect
+          x={-halfW * SCALE}
+          y={pitchTop}
+          width={pitchWidth}
+          height={pitchHeight}
+          fill={fieldSurface}
+          stroke={goalLineColor}
+          strokeOpacity={printMode ? 0.9 : 0.65}
+          strokeWidth={2.2}
+        />
+        {/* Mittellinie, Mittelkreis & Anstoßpunkt */}
+        <line
+          x1={-halfW * SCALE}
+          y1={0}
+          x2={halfW * SCALE}
+          y2={0}
+          stroke={goalLineColor}
+          strokeOpacity={printMode ? 0.85 : 0.6}
+          strokeWidth={1.8}
+        />
+        <circle
+          cx={0}
+          cy={0}
+          r={centerR}
+          fill="none"
+          stroke={goalLineColor}
+          strokeOpacity={printMode ? 0.85 : 0.6}
+          strokeWidth={1.8}
+        />
+        <circle
+          cx={0}
+          cy={0}
+          r={3.2}
+          fill={goalLineColor}
+          fillOpacity={printMode ? 0.9 : 0.72}
+        />
+        {renderSoccerEnd(surface.minY, 1, 'full-top')}
+        {renderSoccerEnd(surface.maxY, -1, 'full-bottom')}
+      </g>
+    );
+  };
+
   return (
     <svg
       ref={svgRef}
@@ -814,7 +1085,11 @@ export function FieldSvg({
       onPointerUp={handlePointerUpField}
       onPointerCancel={handlePointerUpField}
       role="img"
-      aria-label={`Football-Felddiagramm (${formatDef.labelDe}, LOS ${losDisplayLabel})`}
+      aria-label={
+        isFootballSurface
+          ? `Football-Felddiagramm (${formatDef.labelDe}, LOS ${losDisplayLabel})`
+          : `Spielfeld-Diagramm (${surface.labelDe})`
+      }
       className={`w-full h-auto block select-none ${
         interactive && (drawingMode || annotationToolActive)
           ? 'cursor-crosshair'
@@ -825,7 +1100,7 @@ export function FieldSvg({
             : ''
       } ${className}`}
     >
-      {visibleEndzones.length > 0 && (
+      {isFootballSurface && visibleEndzones.length > 0 && (
         <defs>
           <pattern
             id={`ez-hatch-${patternId}`}
@@ -840,222 +1115,230 @@ export function FieldSvg({
         </defs>
       )}
 
-      {/* Außenbereich & exakte Spielfeldfläche (inkl. beider 10-yd-Endzonen) */}
+      {/* Außenbereich */}
       <rect x={minX} y={minY} width={widthSvg} height={heightSvg} fill={fieldBg} />
-      <rect
-        x={-halfW * SCALE}
-        y={fieldOuterTopSvg}
-        width={formatDef.width * SCALE}
-        height={fieldOuterHeightSvg}
-        fill={fieldSurface}
-        stroke={goalLineColor}
-        strokeOpacity={printMode ? 0.85 : 0.45}
-        strokeWidth={2.2}
-      />
 
-      {/* Beide 10-Yard-Endzonen mit Schraffur, Goalline, End Line & Eck-Pylons (#23) */}
-      {visibleEndzones.map((ez) => (
-        <g key={`endzone-${ez.key}`}>
+      {!isFootballSurface ? (
+        renderNonFootballPitch()
+      ) : (
+        <>
+          {/* Exakte Football-Spielfeldfläche (inkl. beider 10-yd-Endzonen) */}
           <rect
             x={-halfW * SCALE}
-            y={ez.top}
+            y={fieldOuterTopSvg}
             width={formatDef.width * SCALE}
-            height={ez.height}
-            fill={`url(#ez-hatch-${patternId})`}
-          />
-
-          <text
-            x={0}
-            y={ez.top + ez.height / 2}
-            textAnchor="middle"
-            dominantBaseline="central"
-            fill={numberColor}
-            fillOpacity={printMode ? 0.45 : 0.32}
-            fontSize={compact ? 22 : formatDef.width >= 40 ? 38 : 26}
-            fontWeight={800}
-            letterSpacing="0.45em"
-            fontFamily="var(--font-display, sans-serif)"
-          >
-            ENDZONE
-          </text>
-
-          {/* Goalline */}
-          <line
-            x1={-halfW * SCALE}
-            y1={ez.goalSvgY}
-            x2={halfW * SCALE}
-            y2={ez.goalSvgY}
+            height={fieldOuterHeightSvg}
+            fill={fieldSurface}
             stroke={goalLineColor}
-            strokeWidth={3.5}
+            strokeOpacity={printMode ? 0.85 : 0.45}
+            strokeWidth={2.2}
           />
 
-          {/* End Line (Endzonen-Rücklinie) */}
-          <line
-            x1={-halfW * SCALE}
-            y1={ez.backSvgY}
-            x2={halfW * SCALE}
-            y2={ez.backSvgY}
-            stroke={goalLineColor}
-            strokeWidth={3}
-          />
+          {/* Beide 10-Yard-Endzonen mit Schraffur, Goalline, End Line & Eck-Pylons (#23) */}
+          {visibleEndzones.map((ez) => (
+            <g key={`endzone-${ez.key}`}>
+              <rect
+                x={-halfW * SCALE}
+                y={ez.top}
+                width={formatDef.width * SCALE}
+                height={ez.height}
+                fill={`url(#ez-hatch-${patternId})`}
+              />
 
-          {/* 4 orange Eck-Pylons */}
-          {[
-            [-halfW * SCALE, ez.goalSvgY],
-            [halfW * SCALE, ez.goalSvgY],
-            [-halfW * SCALE, ez.backSvgY],
-            [halfW * SCALE, ez.backSvgY],
-          ].map(([px, py], idx) => (
-            <rect
-              key={`pylon-${ez.key}-${idx}`}
-              x={px - 4.5}
-              y={py - 4.5}
-              width={9}
-              height={9}
-              rx={1.5}
-              fill="#f97316"
-              stroke={printMode ? '#111827' : '#fff7ed'}
-              strokeWidth={1.2}
+              <text
+                x={0}
+                y={ez.top + ez.height / 2}
+                textAnchor="middle"
+                dominantBaseline="central"
+                fill={numberColor}
+                fillOpacity={printMode ? 0.45 : 0.32}
+                fontSize={compact ? 22 : formatDef.width >= 40 ? 38 : 26}
+                fontWeight={800}
+                letterSpacing="0.45em"
+                fontFamily="var(--font-display, sans-serif)"
+              >
+                ENDZONE
+              </text>
+
+              {/* Goalline */}
+              <line
+                x1={-halfW * SCALE}
+                y1={ez.goalSvgY}
+                x2={halfW * SCALE}
+                y2={ez.goalSvgY}
+                stroke={goalLineColor}
+                strokeWidth={3.5}
+              />
+
+              {/* End Line (Endzonen-Rücklinie) */}
+              <line
+                x1={-halfW * SCALE}
+                y1={ez.backSvgY}
+                x2={halfW * SCALE}
+                y2={ez.backSvgY}
+                stroke={goalLineColor}
+                strokeWidth={3}
+              />
+
+              {/* 4 orange Eck-Pylons */}
+              {[
+                [-halfW * SCALE, ez.goalSvgY],
+                [halfW * SCALE, ez.goalSvgY],
+                [-halfW * SCALE, ez.backSvgY],
+                [halfW * SCALE, ez.backSvgY],
+              ].map(([px, py], idx) => (
+                <rect
+                  key={`pylon-${ez.key}-${idx}`}
+                  x={px - 4.5}
+                  y={py - 4.5}
+                  width={9}
+                  height={9}
+                  rx={1.5}
+                  fill="#f97316"
+                  stroke={printMode ? '#111827' : '#fff7ed'}
+                  strokeWidth={1.2}
+                />
+              ))}
+            </g>
+          ))}
+
+          {/* Durchgehende 5- & 10-Yard-Linien sowie Mittellinie */}
+          {yardLines.map(({ fieldYard, svgY, isTen, isMidfield }) => (
+            <line
+              key={`yl-${fieldYard}`}
+              x1={-halfW * SCALE}
+              y1={svgY}
+              x2={halfW * SCALE}
+              y2={svgY}
+              stroke={isMidfield ? goalLineColor : lineColor}
+              strokeWidth={isMidfield ? 2.2 : isTen ? 1.5 : 1}
+              strokeOpacity={
+                isMidfield
+                  ? printMode
+                    ? 0.8
+                    : 0.55
+                  : isTen
+                    ? printMode
+                      ? 0.85
+                      : 0.65
+                    : printMode
+                      ? 0.65
+                      : 0.42
+              }
             />
           ))}
-        </g>
-      ))}
 
-      {/* Durchgehende 5- & 10-Yard-Linien sowie Mittellinie */}
-      {yardLines.map(({ fieldYard, svgY, isTen, isMidfield }) => (
-        <line
-          key={`yl-${fieldYard}`}
-          x1={-halfW * SCALE}
-          y1={svgY}
-          x2={halfW * SCALE}
-          y2={svgY}
-          stroke={isMidfield ? goalLineColor : lineColor}
-          strokeWidth={isMidfield ? 2.2 : isTen ? 1.5 : 1}
-          strokeOpacity={
-            isMidfield
-              ? printMode
-                ? 0.8
-                : 0.55
-              : isTen
-                ? printMode
-                  ? 0.85
-                  : 0.65
-                : printMode
-                  ? 0.65
-                  : 0.42
-          }
-        />
-      ))}
-
-      {/* 1-Yard-Hashmarks (innen + Sideline-Ticks) als einzelner performanter SVG-Pfad */}
-      {hashPathD && (
-        <path
-          d={hashPathD}
-          fill="none"
-          stroke={lineColor}
-          strokeWidth={1.1}
-          strokeOpacity={printMode ? 0.78 : 0.52}
-        />
-      )}
-
-      {/* Echte Football-Yard-Nummern (10–50–10) beidseitig gedreht inkl. Richtungspfeil zur Goalline */}
-      {visibleYardNumbers.map(({ fieldYard, svgY, displayNum, arrowDirY }) => (
-        <g
-          key={`num-${fieldYard}`}
-          fill={numberColor}
-          fillOpacity={printMode ? 0.5 : 0.36}
-          pointerEvents="none"
-        >
-          {/* Linke Feldseite (nach rechts gedreht) */}
-          <text
-            x={0}
-            y={0}
-            transform={`translate(${(-numberOffsetX).toFixed(1)}, ${svgY.toFixed(1)}) rotate(90)`}
-            textAnchor="middle"
-            dominantBaseline="central"
-            fontSize={numberFontSize}
-            fontWeight={800}
-            letterSpacing="0.06em"
-            fontFamily="var(--font-mono)"
-          >
-            {displayNum}
-          </text>
-          {/* Rechte Feldseite (nach links gedreht) */}
-          <text
-            x={0}
-            y={0}
-            transform={`translate(${numberOffsetX.toFixed(1)}, ${svgY.toFixed(1)}) rotate(-90)`}
-            textAnchor="middle"
-            dominantBaseline="central"
-            fontSize={numberFontSize}
-            fontWeight={800}
-            letterSpacing="0.06em"
-            fontFamily="var(--font-mono)"
-          >
-            {displayNum}
-          </text>
-          {/* Richtungspfeile zur näheren Goalline */}
-          {arrowDirY !== 0 && !compact && (
-            <>
-              <polygon
-                points={
-                  arrowDirY > 0
-                    ? `0,${numberFontSize * 0.95} -5,${numberFontSize * 0.72} 5,${numberFontSize * 0.72}`
-                    : `0,${-numberFontSize * 0.95} -5,${-numberFontSize * 0.72} 5,${-numberFontSize * 0.72}`
-                }
-                transform={`translate(${(-numberOffsetX).toFixed(1)}, ${svgY.toFixed(1)})`}
-              />
-              <polygon
-                points={
-                  arrowDirY > 0
-                    ? `0,${numberFontSize * 0.95} -5,${numberFontSize * 0.72} 5,${numberFontSize * 0.72}`
-                    : `0,${-numberFontSize * 0.95} -5,${-numberFontSize * 0.72} 5,${-numberFontSize * 0.72}`
-                }
-                transform={`translate(${numberOffsetX.toFixed(1)}, ${svgY.toFixed(1)})`}
-              />
-            </>
+          {/* 1-Yard-Hashmarks (innen + Sideline-Ticks) als einzelner performanter SVG-Pfad */}
+          {hashPathD && (
+            <path
+              d={hashPathD}
+              fill="none"
+              stroke={lineColor}
+              strokeWidth={1.1}
+              strokeOpacity={printMode ? 0.78 : 0.52}
+            />
           )}
-        </g>
-      ))}
 
-      {/* Line of Scrimmage (LOS) */}
-      <line
-        x1={-halfW * SCALE}
-        y1={0}
-        x2={halfW * SCALE}
-        y2={0}
-        stroke={losColor}
-        strokeWidth={2 * Math.min(1.5, routeScale)}
-        strokeDasharray="8 5"
-        strokeOpacity={0.9}
-      />
-      {!compact && (
-        <text
-          x={-halfW * SCALE + 12}
-          y={-6 * Math.min(1.4, iconScale)}
-          fill={losColor}
-          fontSize={10 * Math.min(1.5, iconScale)}
-          fontWeight={700}
-          fontFamily="var(--font-mono)"
-          pointerEvents="none"
-        >
-          LOS · {losDisplayLabel}
-        </text>
+          {/* Echte Football-Yard-Nummern (10–50–10) beidseitig gedreht inkl. Richtungspfeil zur Goalline */}
+          {visibleYardNumbers.map(({ fieldYard, svgY, displayNum, arrowDirY }) => (
+            <g
+              key={`num-${fieldYard}`}
+              fill={numberColor}
+              fillOpacity={printMode ? 0.5 : 0.36}
+              pointerEvents="none"
+            >
+              {/* Linke Feldseite (nach rechts gedreht) */}
+              <text
+                x={0}
+                y={0}
+                transform={`translate(${(-numberOffsetX).toFixed(1)}, ${svgY.toFixed(1)}) rotate(90)`}
+                textAnchor="middle"
+                dominantBaseline="central"
+                fontSize={numberFontSize}
+                fontWeight={800}
+                letterSpacing="0.06em"
+                fontFamily="var(--font-mono)"
+              >
+                {displayNum}
+              </text>
+              {/* Rechte Feldseite (nach links gedreht) */}
+              <text
+                x={0}
+                y={0}
+                transform={`translate(${numberOffsetX.toFixed(1)}, ${svgY.toFixed(1)}) rotate(-90)`}
+                textAnchor="middle"
+                dominantBaseline="central"
+                fontSize={numberFontSize}
+                fontWeight={800}
+                letterSpacing="0.06em"
+                fontFamily="var(--font-mono)"
+              >
+                {displayNum}
+              </text>
+              {/* Richtungspfeile zur näheren Goalline */}
+              {arrowDirY !== 0 && !compact && (
+                <>
+                  <polygon
+                    points={
+                      arrowDirY > 0
+                        ? `0,${numberFontSize * 0.95} -5,${numberFontSize * 0.72} 5,${numberFontSize * 0.72}`
+                        : `0,${-numberFontSize * 0.95} -5,${-numberFontSize * 0.72} 5,${-numberFontSize * 0.72}`
+                    }
+                    transform={`translate(${(-numberOffsetX).toFixed(1)}, ${svgY.toFixed(1)})`}
+                  />
+                  <polygon
+                    points={
+                      arrowDirY > 0
+                        ? `0,${numberFontSize * 0.95} -5,${numberFontSize * 0.72} 5,${numberFontSize * 0.72}`
+                        : `0,${-numberFontSize * 0.95} -5,${-numberFontSize * 0.72} 5,${-numberFontSize * 0.72}`
+                    }
+                    transform={`translate(${numberOffsetX.toFixed(1)}, ${svgY.toFixed(1)})`}
+                  />
+                </>
+              )}
+            </g>
+          ))}
+
+          {/* Line of Scrimmage (LOS) */}
+          <line
+            x1={-halfW * SCALE}
+            y1={0}
+            x2={halfW * SCALE}
+            y2={0}
+            stroke={losColor}
+            strokeWidth={2 * Math.min(1.5, routeScale)}
+            strokeDasharray="8 5"
+            strokeOpacity={0.9}
+          />
+          {!compact && (
+            <text
+              x={-halfW * SCALE + 12}
+              y={-6 * Math.min(1.4, iconScale)}
+              fill={losColor}
+              fontSize={10 * Math.min(1.5, iconScale)}
+              fontWeight={700}
+              fontFamily="var(--font-mono)"
+              pointerEvents="none"
+            >
+              LOS · {losDisplayLabel}
+            </text>
+          )}
+
+          {/* Football an der aktiven Hash */}
+          <g transform={`translate(${ballSvgX}, ${ballSvgY}) scale(${iconScale.toFixed(2)})`}>
+            <ellipse
+              cx={0}
+              cy={0}
+              rx={7.5}
+              ry={4.5}
+              fill={printMode ? '#78350f' : '#b45309'}
+              stroke={printMode ? '#111827' : '#fde68a'}
+              strokeWidth={1.2}
+            />
+            <line x1={-3} y1={0} x2={3} y2={0} stroke="#ffffff" strokeWidth={1} />
+          </g>
+        </>
       )}
-
-      {/* Football an der aktiven Hash */}
-      <g transform={`translate(${ballSvgX}, ${ballSvgY}) scale(${iconScale.toFixed(2)})`}>
-        <ellipse
-          cx={0}
-          cy={0}
-          rx={7.5}
-          ry={4.5}
-          fill={printMode ? '#78350f' : '#b45309'}
-          stroke={printMode ? '#111827' : '#fde68a'}
-          strokeWidth={1.2}
-        />
-        <line x1={-3} y1={0} x2={3} y2={0} stroke="#ffffff" strokeWidth={1} />
-      </g>
 
       {/* Allgemeine Formen-Annotationen (Rechteck, Dreieck, Ellipse — unter Spielern) */}
       {(diagram.annotations ?? [])
@@ -1920,6 +2203,194 @@ export function FieldSvg({
                 >
                   {ann.number}
                 </text>
+              </g>
+            );
+          }
+
+          if (ann.kind === 'equipment') {
+            const eq = ann as EquipmentAnnotation;
+            const [cx, cy] = toSvg(eq.x, eq.y);
+            const sc = (eq.scale ?? 1) * (compact ? 0.78 : 1) * Math.min(1.35, iconScale);
+            const rot = eq.rotation ?? 0;
+            const eqColor = printMode ? '#111827' : eq.color ?? '#f97316';
+            const ink = printMode ? '#000000' : '#0f172a';
+            const highlight = printMode ? '#ffffff' : '#f8fafc';
+
+            const renderEquipmentShape = () => {
+              switch (eq.equipment) {
+                case 'cone':
+                  return (
+                    <>
+                      <ellipse cx={0} cy={6.5} rx={8.5} ry={3.2} fill={eqColor} stroke={ink} strokeWidth={1.3} />
+                      <polygon points="0,-11 7.5,6 -7.5,6" fill={eqColor} stroke={ink} strokeWidth={1.3} strokeLinejoin="round" />
+                      <line x1={-3.8} y1={-1.5} x2={3.8} y2={-1.5} stroke={highlight} strokeWidth={2.2} strokeLinecap="round" />
+                    </>
+                  );
+                case 'ball':
+                  if (surface.sport === 'soccer') {
+                    return (
+                      <>
+                        <circle cx={0} cy={0} r={8.5} fill={highlight} stroke={ink} strokeWidth={1.5} />
+                        <polygon points="0,-4.2 4,-1.3 2.5,3.4 -2.5,3.4 -4,-1.3" fill={ink} />
+                        <line x1={0} y1={-4.2} x2={0} y2={-8.2} stroke={ink} strokeWidth={1.1} />
+                        <line x1={4} y1={-1.3} x2={7.8} y2={-2.8} stroke={ink} strokeWidth={1.1} />
+                        <line x1={2.5} y1={3.4} x2={5.2} y2={6.8} stroke={ink} strokeWidth={1.1} />
+                        <line x1={-2.5} y1={3.4} x2={-5.2} y2={6.8} stroke={ink} strokeWidth={1.1} />
+                        <line x1={-4} y1={-1.3} x2={-7.8} y2={-2.8} stroke={ink} strokeWidth={1.1} />
+                      </>
+                    );
+                  }
+                  return (
+                    <>
+                      <ellipse cx={0} cy={0} rx={9.8} ry={5.8} fill={eqColor} stroke={ink} strokeWidth={1.4} />
+                      <line x1={-5.5} y1={-4.2} x2={-5.5} y2={4.2} stroke={highlight} strokeWidth={1.4} />
+                      <line x1={5.5} y1={-4.2} x2={5.5} y2={4.2} stroke={highlight} strokeWidth={1.4} />
+                      <line x1={-3.5} y1={0} x2={3.5} y2={0} stroke={highlight} strokeWidth={1.3} />
+                      <line x1={-2} y1={-1.6} x2={-2} y2={1.6} stroke={highlight} strokeWidth={1} />
+                      <line x1={0} y1={-1.6} x2={0} y2={1.6} stroke={highlight} strokeWidth={1} />
+                      <line x1={2} y1={-1.6} x2={2} y2={1.6} stroke={highlight} strokeWidth={1} />
+                    </>
+                  );
+                case 'dummy':
+                  return (
+                    <>
+                      <rect x={-9} y={6} width={18} height={4.5} rx={2} fill={ink} stroke={eqColor} strokeWidth={1.2} />
+                      <rect x={-6.5} y={-11.5} width={13} height={18} rx={5.5} fill={eqColor} stroke={ink} strokeWidth={1.4} />
+                      <line x1={-4} y1={-5.5} x2={4} y2={2.5} stroke={ink} strokeWidth={1.6} strokeLinecap="round" />
+                      <line x1={4} y1={-5.5} x2={-4} y2={2.5} stroke={ink} strokeWidth={1.6} strokeLinecap="round" />
+                    </>
+                  );
+                case 'goal':
+                  return (
+                    <>
+                      <rect
+                        x={-18}
+                        y={-6.5}
+                        width={36}
+                        height={11}
+                        fill={printMode ? 'rgba(15, 23, 42, 0.08)' : 'rgba(255, 255, 255, 0.14)'}
+                        stroke="none"
+                      />
+                      <path
+                        d="M -12 -6.5 V 4.5 M -6 -6.5 V 4.5 M 0 -6.5 V 4.5 M 6 -6.5 V 4.5 M 12 -6.5 V 4.5 M -18 -1 H 18"
+                        stroke={eqColor}
+                        strokeOpacity={0.5}
+                        strokeWidth={0.9}
+                      />
+                      <path
+                        d="M -18 5 V -6.5 H 18 V 5"
+                        fill="none"
+                        stroke={ink}
+                        strokeWidth={4.4}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                      <path
+                        d="M -18 5 V -6.5 H 18 V 5"
+                        fill="none"
+                        stroke={eqColor}
+                        strokeWidth={2.6}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </>
+                  );
+                case 'fieldgoal':
+                  return (
+                    <>
+                      <path
+                        d="M 0 12 V 3 M -11.5 -12 V 3 H 11.5 V -12"
+                        fill="none"
+                        stroke={ink}
+                        strokeWidth={4.6}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                      <path
+                        d="M 0 12 V 3 M -11.5 -12 V 3 H 11.5 V -12"
+                        fill="none"
+                        stroke={eqColor}
+                        strokeWidth={2.6}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </>
+                  );
+                case 'bags':
+                  return (
+                    <>
+                      {[-10, 0, 10].map((bx) => (
+                        <g key={bx}>
+                          <rect
+                            x={bx - 3.2}
+                            y={-9.5}
+                            width={6.4}
+                            height={19}
+                            rx={2.6}
+                            fill={eqColor}
+                            stroke={ink}
+                            strokeWidth={1.3}
+                          />
+                          <line
+                            x1={bx}
+                            y1={-5.5}
+                            x2={bx}
+                            y2={5.5}
+                            stroke={highlight}
+                            strokeOpacity={0.8}
+                            strokeWidth={1.1}
+                            strokeLinecap="round"
+                          />
+                        </g>
+                      ))}
+                    </>
+                  );
+              }
+            };
+
+            const ringR = eq.equipment === 'goal' ? 21 : eq.equipment === 'bags' ? 16.5 : 14;
+
+            return (
+              <g
+                key={eq.id}
+                transform={`translate(${cx.toFixed(1)}, ${cy.toFixed(1)})`}
+                onPointerDown={(e) => handlePointerDownAnnotation(e, eq)}
+                onPointerMove={(e) => handlePointerMoveAnnotation(e, eq)}
+                onPointerUp={handlePointerUpAnnotation}
+                onClick={(e) => e.stopPropagation()}
+                className={dragClass}
+              >
+                {/* Breiter Klickbereich */}
+                <circle cx={0} cy={0} r={ringR * sc} fill="transparent" />
+                {isSelected && (
+                  <circle
+                    cx={0}
+                    cy={0}
+                    r={(ringR + 3) * sc}
+                    fill="none"
+                    stroke="var(--sl-accent)"
+                    strokeWidth={1.8}
+                    strokeDasharray="4 2.5"
+                  />
+                )}
+                <g transform={`rotate(${rot}) scale(${sc.toFixed(2)})`}>
+                  {renderEquipmentShape()}
+                </g>
+                {eq.label && !compact && (
+                  <text
+                    x={0}
+                    y={(ringR + 6) * sc}
+                    textAnchor="middle"
+                    dominantBaseline="hanging"
+                    fill={printMode ? '#111827' : 'var(--sl-text-heading)'}
+                    fontSize={10}
+                    fontWeight={700}
+                    fontFamily="var(--font-mono)"
+                    pointerEvents="none"
+                  >
+                    {eq.label}
+                  </text>
+                )}
               </g>
             );
           }

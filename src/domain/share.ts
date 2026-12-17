@@ -12,6 +12,7 @@ import {
   MAX_VIEW_OFFSET_Y,
 } from './formations.ts';
 import { clampRouteDepth, clampStrokeWidth } from './routes.ts';
+import { isValidSurfaceId, normalizeBookType, normalizeSportId } from './sportPacks.ts';
 import { parseTags } from './tags.ts';
 import {
   MAX_ZONE_RADIUS_X,
@@ -116,7 +117,13 @@ export function sanitizeDiagram(raw: unknown, fallbackFormat: PlayFormatKey): Pl
   const ballHash: BallHash = VALID_HASHES.has(d.ballHash as BallHash)
     ? (d.ballHash as BallHash)
     : 'middle';
-  if (!Array.isArray(d.players) || d.players.length === 0 || d.players.length > 30) {
+  const surfaceId = isValidSurfaceId(d.surfaceId) ? d.surfaceId : undefined;
+  const annotations = sanitizeAnnotations(d.annotations);
+  if (!Array.isArray(d.players) || d.players.length > 30) {
+    return null;
+  }
+  const allowEmptyPlayers = annotations.length > 0 || Boolean(surfaceId && surfaceId.startsWith('drill-'));
+  if (d.players.length === 0 && !allowEmptyPlayers) {
     return null;
   }
   const players: DiagramPlayer[] = [];
@@ -150,7 +157,7 @@ export function sanitizeDiagram(raw: unknown, fallbackFormat: PlayFormatKey): Pl
       ...(route ? { route } : {}),
     });
   }
-  if (players.length === 0) return null;
+  if (players.length === 0 && !allowEmptyPlayers) return null;
   const opposingFormation = cleanText(d.opposingFormation, 80) || undefined;
   const rawFieldZone = VALID_FIELD_ZONES.has(d.fieldZone as FieldZoneMode)
     ? (d.fieldZone as FieldZoneMode)
@@ -165,9 +172,9 @@ export function sanitizeDiagram(raw: unknown, fallbackFormat: PlayFormatKey): Pl
   const flipVertical = d.flipVertical === true ? true : undefined;
   const rawOffset = finiteNumber(d.viewOffsetY, -MAX_VIEW_OFFSET_Y, MAX_VIEW_OFFSET_Y);
   const viewOffsetY = rawOffset !== null && rawOffset !== 0 ? rawOffset : undefined;
-  const annotations = sanitizeAnnotations(d.annotations);
   return {
     format,
+    ...(surfaceId ? { surfaceId } : {}),
     primarySide,
     ballHash,
     ...(opposingFormation ? { opposingFormation } : {}),
@@ -193,6 +200,9 @@ export function createPlaybookBundle(params: {
     exportedAt: new Date().toISOString(),
     playbook: {
       name: params.playbook.name,
+      ...(params.playbook.bookType ? { bookType: params.playbook.bookType } : {}),
+      ...(params.playbook.sport ? { sport: params.playbook.sport } : {}),
+      ...(params.playbook.defaultSurface ? { defaultSurface: params.playbook.defaultSurface } : {}),
       format: params.playbook.format,
       unit: params.playbook.unit,
       description: params.playbook.description,
@@ -260,6 +270,9 @@ export function parsePlaybookBundle(
     ? (pbRaw.unit as PlayUnit)
     : 'OFFENSE';
   const description = cleanText(pbRaw?.description, 600);
+  const bookType = pbRaw?.bookType ? normalizeBookType(pbRaw.bookType) : undefined;
+  const sport = pbRaw?.sport ? normalizeSportId(pbRaw.sport) : undefined;
+  const defaultSurface = isValidSurfaceId(pbRaw?.defaultSurface) ? pbRaw.defaultSurface : undefined;
 
   let skipped = 0;
 
@@ -354,7 +367,15 @@ export function parsePlaybookBundle(
       type: PLAYBOOK_BUNDLE_TYPE,
       version: PLAYBOOK_BUNDLE_VERSION,
       exportedAt: typeof parsed.exportedAt === 'string' ? parsed.exportedAt : new Date().toISOString(),
-      playbook: { name, format, unit, description },
+      playbook: {
+        name,
+        ...(bookType ? { bookType } : {}),
+        ...(sport ? { sport } : {}),
+        ...(defaultSurface ? { defaultSurface } : {}),
+        format,
+        unit,
+        description,
+      },
       customFormations,
       plays,
     },

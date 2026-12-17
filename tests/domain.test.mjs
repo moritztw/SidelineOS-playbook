@@ -7,12 +7,23 @@ import {
   cascadeDeleteAnnotations,
   cascadeDeletePlayerRouteBranches,
   insertPointOnPolyline,
+  isEquipmentAnnotation,
   MAX_DIAGRAM_ANNOTATIONS,
   nextBadgeNumber,
   resolveAnchorPoint,
   sanitizeAnnotations,
   syncAnchoredAnnotations,
 } from '../src/domain/annotations.ts';
+import {
+  buildDefaultBlocksForBook,
+  buildNonFootballDiagram,
+  defaultSurfaceForBook,
+  DRILL_EQUIPMENT_ITEMS,
+  resolveDefaultSportPack,
+  resolveSurface,
+  SOCCER_FORMATIONS,
+  SURFACES,
+} from '../src/domain/sportPacks.ts';
 import {
   createDefaultBlock,
   formatBlocksPlainText,
@@ -1914,6 +1925,143 @@ test('Paket 3.6: Gelenk-Abzweigungen (Anchor), Synchronisierung, Kaskaden-Lösch
   });
   assert.deepEqual(mirrored.annotations?.[0].points[0], [8, -9]);
 });
+
+test('Paket 4: Multi-Sport-Registry (Football, Drillbook, Fußball), 6 Equipment-Typen, Spiegelung & v2-/Bundle-Roundtrip', () => {
+  // 1. Exakt die 6 Drillbook-Werkzeuge
+  assert.deepEqual(
+    DRILL_EQUIPMENT_ITEMS.map((i) => i.kind),
+    ['cone', 'ball', 'dummy', 'goal', 'fieldgoal', 'bags']
+  );
+
+  // 2. Surface- & Pack-Auflösung
+  assert.equal(Object.keys(SURFACES).length, 6);
+  assert.equal(defaultSurfaceForBook('universal', 'drillbook', '11-man tackle'), 'drill-grid');
+  assert.equal(defaultSurfaceForBook('soccer', 'tactics', '11-man tackle'), 'soccer-full');
+  assert.equal(defaultSurfaceForBook('football', 'playbook', '5v5 flag'), 'football-flag');
+  assert.equal(resolveSurface('soccer-half', '11-man tackle').renderer, 'soccer_half');
+  assert.equal(resolveSurface('drill-grid', '11-man tackle').renderer, 'drill_grid');
+  assert.equal(resolveDefaultSportPack('drill-grid', 'drillbook'), 'drillbook');
+  assert.equal(resolveDefaultSportPack('soccer-full', 'tactics'), 'soccer');
+  assert.equal(resolveDefaultSportPack('football-11', 'playbook'), 'football');
+
+  // 3. Fußball-Basisformationen & Initial-Diagramm
+  assert.equal(SOCCER_FORMATIONS['4-3-3 (11v11)'].players.length, 11);
+  assert.equal(SOCCER_FORMATIONS['2-3-1 (7v7)'].players.length, 7);
+  const soccerInit = buildNonFootballDiagram({
+    surfaceId: 'soccer-full',
+    formationName: '4-3-3 (11v11)',
+  });
+  assert.equal(soccerInit.diagram.surfaceId, 'soccer-full');
+  assert.equal(soccerInit.diagram.players.length, 11);
+  assert.equal(soccerInit.assignments.length, 11);
+
+  const drillInit = buildNonFootballDiagram({ surfaceId: 'drill-grid' });
+  assert.equal(drillInit.diagram.surfaceId, 'drill-grid');
+  assert.ok((drillInit.diagram.annotations?.length ?? 0) >= 3);
+  assert.ok(drillInit.diagram.annotations?.every((a) => isEquipmentAnnotation(a)));
+
+  const drillBlocks = buildDefaultBlocksForBook('drillbook', 'universal', 'de');
+  assert.ok(drillBlocks.some((b) => b.kind === 'checklist'));
+  assert.ok(drillBlocks.some((b) => b.kind === 'meta'));
+  const soccerBlocks = buildDefaultBlocksForBook('tactics', 'soccer', 'de');
+  assert.ok(soccerBlocks.some((b) => b.kind === 'assignments'));
+  assert.ok(!soccerBlocks.some((b) => b.kind === 'football_meta'));
+
+  // 4. EquipmentAnnotation Sanitization & Spiegelung (inkl. 0-Spieler-Drill-Diagramm)
+  const sanitizedEq = sanitizeAnnotations([
+    { id: 'eq1', kind: 'equipment', equipment: 'cone', x: -6, y: 2, scale: 1.4, rotation: 45, label: 'Start Links' },
+    { id: 'eq2', kind: 'equipment', equipment: 'bags', x: 4, y: -3, scale: 99, rotation: -30, color: '#ef4444' },
+    { id: 'eq3', kind: 'equipment', equipment: 'fieldgoal', x: 0, y: -10 },
+    { id: 'eq_bad', kind: 'equipment', equipment: 'spaceship', x: 0, y: 0 },
+  ]);
+  assert.equal(sanitizedEq.length, 3);
+  assert.equal(sanitizedEq[1].scale, 2.4); // auf Max geclampt
+  assert.equal(sanitizedEq[0].label, 'Start Links');
+
+  const pureDrillDiagram = sanitizeDiagram(
+    {
+      format: '11-man tackle',
+      surfaceId: 'drill-grid',
+      primarySide: 'offense',
+      ballHash: 'middle',
+      players: [],
+      annotations: sanitizedEq,
+    },
+    '11-man tackle'
+  );
+  assert.ok(pureDrillDiagram, 'Drillbook-Board mit 0 Spielern und Equipment muss valide sein');
+  assert.equal(pureDrillDiagram.surfaceId, 'drill-grid');
+  assert.equal(pureDrillDiagram.annotations?.length, 3);
+
+  const mirroredDrill = mirrorDiagram(pureDrillDiagram);
+  assert.equal(mirroredDrill.annotations?.[0].x, 6);
+  assert.equal(mirroredDrill.annotations?.[0].rotation, -45);
+  assert.equal(mirroredDrill.annotations?.[0].label, 'Start Rechts');
+
+  // 5. .play.md v2 & Bundle-Roundtrip mit bookType/sport/defaultSurface/surfaceId/Equipment
+  const md = serializePlayMarkdown({
+    id: 'pl_drill_1',
+    name: 'Cone Agility',
+    season: '2026',
+    side: 'offense',
+    formationName: 'Drill',
+    ballHash: 'middle',
+    tags: ['agility'],
+    diagram: pureDrillDiagram,
+    notes: '',
+    assignments: [],
+    blocks: drillBlocks,
+    surfaceId: 'drill-grid',
+  });
+  const parsedMd = parsePlayMarkdown(md, '11-man tackle');
+  assert.equal(parsedMd.surfaceId, 'drill-grid');
+  assert.equal(parsedMd.diagram.surfaceId, 'drill-grid');
+  assert.equal(parsedMd.diagram.annotations?.length, 3);
+
+  const now = '2026-01-01T00:00:00.000Z';
+  const bundle = createPlaybookBundle({
+    playbook: {
+      id: 'pb_drill',
+      season: '2026',
+      name: 'WR Drillbook',
+      bookType: 'drillbook',
+      sport: 'universal',
+      defaultSurface: 'drill-grid',
+      format: '11-man tackle',
+      unit: 'OFFENSE',
+      description: '',
+      createdAt: now,
+      updatedAt: now,
+    },
+    plays: [
+      {
+        id: 'pl_drill_1',
+        playbookId: 'pb_drill',
+        season: '2026',
+        name: 'Cone Agility',
+        side: 'offense',
+        formationName: 'Drill',
+        ballHash: 'middle',
+        tags: ['agility'],
+        diagram: pureDrillDiagram,
+        notes: '',
+        assignments: [],
+        blocks: drillBlocks,
+        surfaceId: 'drill-grid',
+        createdAt: now,
+        updatedAt: now,
+      },
+    ],
+    customFormations: [],
+  });
+  const parsedBundle = parsePlaybookBundle(JSON.stringify(bundle));
+  assert.equal(parsedBundle.bundle.playbook.bookType, 'drillbook');
+  assert.equal(parsedBundle.bundle.playbook.sport, 'universal');
+  assert.equal(parsedBundle.bundle.playbook.defaultSurface, 'drill-grid');
+  assert.equal(parsedBundle.bundle.plays[0].surfaceId, 'drill-grid');
+  assert.equal(parsedBundle.bundle.plays[0].diagram.annotations?.length, 3);
+});
+
 
 
 

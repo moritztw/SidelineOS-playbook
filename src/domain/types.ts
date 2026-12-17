@@ -12,6 +12,8 @@ import type {
   AnnotationShapeKind,
   AnnotationStrokeStyle,
   DiagramAnnotation,
+  EquipmentAnnotation,
+  EquipmentKind,
 } from './annotations.ts';
 import type { BoardBlock, BoardBlockKind } from './blocks.ts';
 
@@ -24,6 +26,8 @@ export type {
   BoardBlock,
   BoardBlockKind,
   DiagramAnnotation,
+  EquipmentAnnotation,
+  EquipmentKind,
 };
 
 export type PlayFormatKey = '11-man tackle' | '9-man tackle' | '5v5 flag';
@@ -113,6 +117,8 @@ export interface DiagramPlayer {
 
 export interface PlayDiagram {
   format: PlayFormatKey;
+  /** Optionale Spielfeld-/Surface-Kennung (z. B. football-11, drill-grid, soccer-full, soccer-half) */
+  surfaceId?: string;
   /** Welche Seite unten im Diagramm dargestellt wird (Offense, Defense oder Special Teams) */
   primarySide: PlaySide;
   ballHash: BallHash;
@@ -131,7 +137,7 @@ export interface PlayDiagram {
   /** Vertikaler Ausschnitts-Versatz der Sicht in Yards (geclampt auf reale Feldgrenzen) */
   viewOffsetY?: number;
   players: DiagramPlayer[];
-  /** Sportart-unabhängige Grafik-Annotationen (Pfeil, Linie, T-Linie, Text, Nr.-Badge, Formen) */
+  /** Sportart-unabhängige Grafik-Annotationen (Pfeil, Linie, T-Linie, Text, Nr.-Badge, Formen, Equipment) */
   annotations?: DiagramAnnotation[];
 }
 
@@ -234,6 +240,9 @@ export interface PlaybookExportBundle {
   exportedAt: string;
   playbook: {
     name: string;
+    bookType?: BookType;
+    sport?: SportId;
+    defaultSurface?: string;
     format: PlayFormatKey;
     unit: PlayUnit;
     description: string;

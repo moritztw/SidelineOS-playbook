@@ -22,8 +22,20 @@ import {
   type PlayGroupBy,
 } from '../domain/playTypes.ts';
 import { tagLabel } from '../domain/tags.ts';
+import {
+  BOOK_TYPES,
+  bookTypeLabel,
+  defaultSurfaceForBook,
+  isNonFootballSurface,
+  resolveSurface,
+  SOCCER_FORMATION_KEYS,
+  SPORT_OPTIONS,
+  SURFACE_LIST,
+  type SurfaceId,
+} from '../domain/sportPacks.ts';
 import type {
   BallHash,
+  BookType,
   FormationRecord,
   PlayFormatKey,
   PlayRecord,
@@ -31,6 +43,7 @@ import type {
   PlayUnit,
   PlaybookRecord,
   PlaybookScopeType,
+  SportId,
 } from '../domain/types.ts';
 import { FieldSvg } from './FieldSvg.tsx';
 import {
@@ -55,6 +68,9 @@ interface PlaybookManagerProps {
   onOpenPlay: (play: PlayRecord) => void;
   onCreatePlaybook: (data: {
     name: string;
+    bookType: BookType;
+    sport: SportId;
+    defaultSurface: SurfaceId;
     format: PlayFormatKey;
     unit: PlayUnit;
     season: string;
@@ -70,6 +86,7 @@ interface PlaybookManagerProps {
     ballHash: BallHash;
     tags: string;
     notes: string;
+    surfaceId?: SurfaceId;
   }) => Promise<void>;
   onMirrorPlay: (playId: string) => Promise<void>;
   onDeletePlay: (playId: string) => Promise<void>;
@@ -118,6 +135,9 @@ export function PlaybookManager({
 
   const [showNewPbForm, setShowNewPbForm] = useState(false);
   const [pbName, setPbName] = useState('');
+  const [pbBookType, setPbBookType] = useState<BookType>('playbook');
+  const [pbSport, setPbSport] = useState<SportId>('football');
+  const [pbDefaultSurface, setPbDefaultSurface] = useState<SurfaceId>('football-11');
   const [pbFormat, setPbFormat] = useState<PlayFormatKey>('11-man tackle');
   const [pbUnit, setPbUnit] = useState<PlayUnit>('OFFENSE');
   const [pbSeason, setPbSeason] = useState(
@@ -129,6 +149,7 @@ export function PlaybookManager({
   const [playName, setPlayName] = useState('');
   const [playSide, setPlaySide] = useState<PlaySide>('offense');
   const [playFormation, setPlayFormation] = useState('');
+  const [playSurface, setPlaySurface] = useState<SurfaceId>('football-11');
   const [playType, setPlayType] = useState('');
   const [customPlayTypeInput, setCustomPlayTypeInput] = useState(false);
   const [playOppFormation, setPlayOppFormation] = useState('');
@@ -225,8 +246,24 @@ export function PlaybookManager({
     [filteredPlays, groupBy, t, locale]
   );
 
+  const activeBookSurface = useMemo(
+    () =>
+      activePlaybook
+        ? resolveSurface(activePlaybook.defaultSurface, activePlaybook.format)
+        : null,
+    [activePlaybook]
+  );
+  const activeBookIsNonFootball = Boolean(
+    activePlaybook &&
+      (activePlaybook.sport === 'soccer' ||
+        activePlaybook.sport === 'universal' ||
+        activePlaybook.bookType === 'drillbook' ||
+        (activeBookSurface && isNonFootballSurface(activeBookSurface.id)))
+  );
+
   const openNewPlayForm = () => {
     if (!activePlaybook) return;
+    const resolvedSurf = resolveSurface(activePlaybook.defaultSurface, activePlaybook.format);
     const defaultSide: PlaySide =
       activePlaybook.unit === 'SPECIAL_TEAMS'
         ? 'special_teams'
@@ -236,8 +273,15 @@ export function PlaybookManager({
     const matching = formations.filter(
       (f) => f.format === activePlaybook.format && f.side === defaultSide
     );
+    setPlaySurface(resolvedSurf.id);
     setPlaySide(defaultSide);
-    setPlayFormation(matching[0]?.name ?? '');
+    if (resolvedSurf.sport === 'soccer') {
+      setPlayFormation(SOCCER_FORMATION_KEYS[0]);
+    } else if (resolvedSurf.renderer === 'drill_grid') {
+      setPlayFormation('Drill');
+    } else {
+      setPlayFormation(matching[0]?.name ?? '');
+    }
     setPlayType('');
     setCustomPlayTypeInput(false);
     setPlayOppFormation('');
@@ -257,6 +301,9 @@ export function PlaybookManager({
     try {
       await onCreatePlaybook({
         name: pbName.trim(),
+        bookType: pbBookType,
+        sport: pbSport,
+        defaultSurface: pbDefaultSurface,
         format: pbFormat,
         unit: pbUnit,
         season: pbSeason.trim() || String(new Date().getFullYear()),
@@ -278,18 +325,22 @@ export function PlaybookManager({
     setSubmitting(true);
     setStatusError(null);
     try {
+      const targetSurf = resolveSurface(playSurface, activePlaybook.format);
+      const isNonFb = isNonFootballSurface(targetSurf.id);
       await onCreatePlay({
         name: playName.trim(),
-        side: playSide,
-        formationName:
-          playFormation ||
-          availableFormationsForNewPlay[0]?.name ||
-          Object.keys(FORMATS[activePlaybook.format][playSide])[0],
-        playType: normalizePlayType(playType) || undefined,
-        opposingFormation: playOppFormation || undefined,
-        ballHash: playHash,
+        side: isNonFb ? 'offense' : playSide,
+        formationName: isNonFb
+          ? playFormation.trim() || (targetSurf.sport === 'soccer' ? SOCCER_FORMATION_KEYS[0] : 'Drill')
+          : playFormation ||
+            availableFormationsForNewPlay[0]?.name ||
+            Object.keys(FORMATS[activePlaybook.format][playSide])[0],
+        playType: isNonFb ? undefined : normalizePlayType(playType) || undefined,
+        opposingFormation: isNonFb ? undefined : playOppFormation || undefined,
+        ballHash: isNonFb ? 'middle' : playHash,
         tags: playTags,
         notes: playNotes,
+        surfaceId: targetSurf.id,
       });
       setShowNewPlayForm(false);
     } catch (err) {
@@ -368,7 +419,7 @@ export function PlaybookManager({
           ))}
         </div>
 
-        {/* Formular: Neues Playbook */}
+        {/* Formular: Neues Buch (Playbook / Drillbook / Taktikbuch) */}
         {showNewPbForm && !readOnly && (
           <form
             onSubmit={handleSubmitPlaybook}
@@ -379,31 +430,90 @@ export function PlaybookManager({
               required
               value={pbName}
               onChange={(e) => setPbName(e.target.value)}
-              placeholder="Playbook-Name (z. B. Seniors Offense)"
+              placeholder="Name (z. B. Seniors Offense / WR Drills)"
               className="w-full rounded-md border border-sl-border bg-sl-canvas px-2.5 py-1.5 text-xs text-sl-primary focus:border-sl-accent focus:outline-none"
             />
             <div className="grid grid-cols-2 gap-2">
               <select
-                value={pbFormat}
-                onChange={(e) => setPbFormat(e.target.value as PlayFormatKey)}
+                aria-label={t('bookTypeLabel')}
+                value={pbBookType}
+                onChange={(e) => {
+                  const nextType = e.target.value as BookType;
+                  setPbBookType(nextType);
+                  if (nextType === 'drillbook') {
+                    setPbSport('universal');
+                    setPbDefaultSurface('drill-grid');
+                  } else {
+                    setPbDefaultSurface(defaultSurfaceForBook(pbSport, nextType, pbFormat));
+                  }
+                }}
                 className="rounded-md border border-sl-border bg-sl-canvas px-2 py-1.5 text-xs text-sl-primary focus:border-sl-accent focus:outline-none"
               >
-                {PLAY_FORMAT_KEYS.map((fk) => (
-                  <option key={fk} value={fk}>
-                    {FORMATS[fk].labelDe}
+                {BOOK_TYPES.map((bt) => (
+                  <option key={bt.id} value={bt.id}>
+                    {locale === 'en' ? bt.labelEn : bt.labelDe}
                   </option>
                 ))}
               </select>
               <select
-                value={pbUnit}
-                onChange={(e) => setPbUnit(e.target.value as PlayUnit)}
+                aria-label={t('sportLabel')}
+                value={pbSport}
+                onChange={(e) => {
+                  const nextSport = e.target.value as SportId;
+                  setPbSport(nextSport);
+                  setPbDefaultSurface(defaultSurfaceForBook(nextSport, pbBookType, pbFormat));
+                }}
                 className="rounded-md border border-sl-border bg-sl-canvas px-2 py-1.5 text-xs text-sl-primary focus:border-sl-accent focus:outline-none"
               >
-                <option value="OFFENSE">Offense</option>
-                <option value="DEFENSE">Defense</option>
-                <option value="SPECIAL_TEAMS">Special Teams</option>
+                {SPORT_OPTIONS.map((sp) => (
+                  <option key={sp.id} value={sp.id}>
+                    {locale === 'en' ? sp.labelEn : sp.labelDe}
+                  </option>
+                ))}
               </select>
             </div>
+
+            {pbSport === 'football' ? (
+              <div className="grid grid-cols-2 gap-2">
+                <select
+                  value={pbFormat}
+                  onChange={(e) => {
+                    const nextFmt = e.target.value as PlayFormatKey;
+                    setPbFormat(nextFmt);
+                    setPbDefaultSurface(defaultSurfaceForBook('football', pbBookType, nextFmt));
+                  }}
+                  className="rounded-md border border-sl-border bg-sl-canvas px-2 py-1.5 text-xs text-sl-primary focus:border-sl-accent focus:outline-none"
+                >
+                  {PLAY_FORMAT_KEYS.map((fk) => (
+                    <option key={fk} value={fk}>
+                      {FORMATS[fk].labelDe}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={pbUnit}
+                  onChange={(e) => setPbUnit(e.target.value as PlayUnit)}
+                  className="rounded-md border border-sl-border bg-sl-canvas px-2 py-1.5 text-xs text-sl-primary focus:border-sl-accent focus:outline-none"
+                >
+                  <option value="OFFENSE">Offense</option>
+                  <option value="DEFENSE">Defense</option>
+                  <option value="SPECIAL_TEAMS">Special Teams</option>
+                </select>
+              </div>
+            ) : (
+              <select
+                aria-label={t('surfaceLabel')}
+                value={pbDefaultSurface}
+                onChange={(e) => setPbDefaultSurface(e.target.value as SurfaceId)}
+                className="w-full rounded-md border border-sl-border bg-sl-canvas px-2 py-1.5 text-xs text-sl-primary focus:border-sl-accent focus:outline-none"
+              >
+                {SURFACE_LIST.map((surf) => (
+                  <option key={surf.id} value={surf.id}>
+                    {locale === 'en' ? surf.labelEn : surf.labelDe}
+                  </option>
+                ))}
+              </select>
+            )}
             <input
               type="text"
               value={pbSeason}
@@ -444,6 +554,15 @@ export function PlaybookManager({
           <nav className="divide-y divide-sl-border">
             {visiblePlaybooks.map((pb) => {
               const isActive = pb.id === activePlaybookId;
+              const pbSurf = resolveSurface(pb.defaultSurface, pb.format);
+              const pbIsNonFootball =
+                pb.sport === 'soccer' ||
+                pb.sport === 'universal' ||
+                isNonFootballSurface(pbSurf.id);
+              const typeBadge =
+                pb.bookType && pb.bookType !== 'playbook'
+                  ? bookTypeLabel(pb.bookType, locale)
+                  : null;
               return (
                 <div
                   key={pb.id}
@@ -455,10 +574,18 @@ export function PlaybookManager({
                   }`}
                 >
                   <div className="min-w-0">
-                    <p className="text-sm font-medium truncate">{pb.name}</p>
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <p className="text-sm font-medium truncate">{pb.name}</p>
+                      {typeBadge && (
+                        <span className="rounded border border-sl-border bg-sl-canvas px-1 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-sl-muted shrink-0">
+                          {typeBadge}
+                        </span>
+                      )}
+                    </div>
                     <p className="text-xs text-sl-muted tabular-nums mt-0.5 truncate">
-                      {FORMATS[pb.format]?.labelDe ?? pb.format} · {UNIT_LABELS[pb.unit]} ·{' '}
-                      {pb.playCount ?? 0} Plays
+                      {pbIsNonFootball
+                        ? `${locale === 'en' ? pbSurf.labelEn : pbSurf.labelDe} · ${pb.playCount ?? 0} Boards`
+                        : `${FORMATS[pb.format]?.labelDe ?? pb.format} · ${UNIT_LABELS[pb.unit]} · ${pb.playCount ?? 0} Plays`}
                     </p>
                   </div>
                   {!readOnly && (
@@ -540,8 +667,10 @@ export function PlaybookManager({
                   )}
                 </div>
                 <p className="text-xs text-sl-muted mt-0.5 tabular-nums">
-                  {FORMATS[activePlaybook.format]?.labelDe} · {UNIT_LABELS[activePlaybook.unit]} ·{' '}
-                  Saison {activePlaybook.season} · {plays.length} Plays
+                  {bookTypeLabel(activePlaybook.bookType, locale)} ·{' '}
+                  {activeBookIsNonFootball && activeBookSurface
+                    ? `${locale === 'en' ? activeBookSurface.labelEn : activeBookSurface.labelDe} · Saison ${activePlaybook.season} · ${plays.length} Boards`
+                    : `${FORMATS[activePlaybook.format]?.labelDe} · ${UNIT_LABELS[activePlaybook.unit]} · Saison ${activePlaybook.season} · ${plays.length} Plays`}
                   {activePlaybook.description ? ` · ${activePlaybook.description}` : ''}
                 </p>
               </div>
@@ -560,20 +689,22 @@ export function PlaybookManager({
                     className="inline-flex items-center gap-1.5 rounded-lg bg-sl-accent px-3.5 py-1.5 text-xs font-semibold text-sl-accent-contrast hover:bg-sl-accent-hover transition-colors whitespace-nowrap"
                   >
                     <Plus className="h-3.5 w-3.5" />
-                    {t('newPlay')}
+                    {activeBookIsNonFootball ? t('newBoard') : t('newPlay')}
                   </button>
                 )}
               </div>
             </div>
 
-            {/* Formular: Neues Play */}
+            {/* Formular: Neues Play / Board */}
             {showNewPlayForm && !readOnly && (
               <form
                 onSubmit={handleSubmitPlay}
                 className="rounded-xl border border-sl-border bg-sl-surface p-4 space-y-3"
               >
                 <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-semibold text-sl-heading">{t('newPlay')}</h3>
+                  <h3 className="text-sm font-semibold text-sl-heading">
+                    {activeBookIsNonFootball ? t('newBoard') : t('newPlay')}
+                  </h3>
                   <button
                     type="button"
                     onClick={() => setShowNewPlayForm(false)}
@@ -583,6 +714,86 @@ export function PlaybookManager({
                   </button>
                 </div>
 
+                {activeBookIsNonFootball ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                    <div>
+                      <label className="block text-xs text-sl-muted mb-1">Name</label>
+                      <input
+                        type="text"
+                        required
+                        value={playName}
+                        onChange={(e) => setPlayName(e.target.value)}
+                        placeholder={
+                          activeBookSurface?.sport === 'soccer'
+                            ? 'z. B. Pressing 4-3-3'
+                            : 'z. B. Agility Cone Ladder'
+                        }
+                        className="w-full rounded-md border border-sl-border bg-sl-canvas px-3 py-1.5 text-xs text-sl-primary focus:border-sl-accent focus:outline-none"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs text-sl-muted mb-1">{t('surfaceLabel')}</label>
+                      <select
+                        value={playSurface}
+                        onChange={(e) => {
+                          const nextSurf = e.target.value as SurfaceId;
+                          setPlaySurface(nextSurf);
+                          if (nextSurf.startsWith('soccer-')) {
+                            setPlayFormation(SOCCER_FORMATION_KEYS[0]);
+                          } else if (nextSurf === 'drill-grid') {
+                            setPlayFormation('Drill');
+                          }
+                        }}
+                        className="w-full rounded-md border border-sl-border bg-sl-canvas px-2.5 py-1.5 text-xs text-sl-primary focus:border-sl-accent focus:outline-none"
+                      >
+                        {SURFACE_LIST.map((surf) => (
+                          <option key={surf.id} value={surf.id}>
+                            {locale === 'en' ? surf.labelEn : surf.labelDe}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs text-sl-muted mb-1">
+                        {playSurface.startsWith('soccer-') ? 'Formation' : 'Kategorie'}
+                      </label>
+                      {playSurface.startsWith('soccer-') ? (
+                        <select
+                          value={playFormation}
+                          onChange={(e) => setPlayFormation(e.target.value)}
+                          className="w-full rounded-md border border-sl-border bg-sl-canvas px-2.5 py-1.5 text-xs text-sl-primary focus:border-sl-accent focus:outline-none"
+                        >
+                          {SOCCER_FORMATION_KEYS.map((key) => (
+                            <option key={key} value={key}>
+                              {key}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <input
+                          type="text"
+                          value={playFormation}
+                          onChange={(e) => setPlayFormation(e.target.value)}
+                          placeholder="z. B. Warmup, Footwork"
+                          className="w-full rounded-md border border-sl-border bg-sl-canvas px-3 py-1.5 text-xs text-sl-primary focus:border-sl-accent focus:outline-none"
+                        />
+                      )}
+                    </div>
+
+                    <div>
+                      <label className="block text-xs text-sl-muted mb-1">{t('tagsLabel')}</label>
+                      <input
+                        type="text"
+                        value={playTags}
+                        onChange={(e) => setPlayTags(e.target.value)}
+                        placeholder="agility, pressing, warmup"
+                        className="w-full rounded-md border border-sl-border bg-sl-canvas px-3 py-1.5 text-xs text-sl-primary focus:border-sl-accent focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                   <div>
                     <label className="block text-xs text-sl-muted mb-1">Play-Name</label>
@@ -724,6 +935,7 @@ export function PlaybookManager({
                     />
                   </div>
                 </div>
+                )}
 
                 <div>
                   <label className="block text-xs text-sl-muted mb-1">{t('coachingNotes')}</label>
@@ -900,16 +1112,37 @@ export function PlaybookManager({
                                   )}
                                 </div>
                                 <p className="text-xs text-sl-muted truncate mt-0.5">
-                                  {play.formationName} ·{' '}
-                                  {play.side === 'special_teams'
-                                    ? 'Special Teams'
-                                    : play.side === 'defense'
-                                      ? 'Defense'
-                                      : 'Offense'}{' '}
-                                  · Hash: {play.ballHash}
-                                  {play.tags.length > 0
-                                    ? ` · ${play.tags.map(tagLabel).join(', ')}`
-                                    : ''}
+                                  {(() => {
+                                    const pSurf = resolveSurface(
+                                      play.diagram.surfaceId ?? play.surfaceId,
+                                      play.diagram.format
+                                    );
+                                    if (isNonFootballSurface(pSurf.id)) {
+                                      return (
+                                        <>
+                                          {locale === 'en' ? pSurf.labelEn : pSurf.labelDe}
+                                          {play.formationName ? ` · ${play.formationName}` : ''}
+                                          {play.tags.length > 0
+                                            ? ` · ${play.tags.map(tagLabel).join(', ')}`
+                                            : ''}
+                                        </>
+                                      );
+                                    }
+                                    return (
+                                      <>
+                                        {play.formationName} ·{' '}
+                                        {play.side === 'special_teams'
+                                          ? 'Special Teams'
+                                          : play.side === 'defense'
+                                            ? 'Defense'
+                                            : 'Offense'}{' '}
+                                        · Hash: {play.ballHash}
+                                        {play.tags.length > 0
+                                          ? ` · ${play.tags.map(tagLabel).join(', ')}`
+                                          : ''}
+                                      </>
+                                    );
+                                  })()}
                                 </p>
                               </div>
 

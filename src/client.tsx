@@ -6,6 +6,7 @@ import type {
 } from '@sidelineos/plugin-sdk';
 import manifest from '../plugin.json';
 import type {
+  BookType,
   FormationRecord,
   PlayFormatKey,
   PlayRecord,
@@ -15,6 +16,7 @@ import type {
   PlaybookScopeType,
   PlaybookVisibility,
   PlayerTuple,
+  SportId,
   WorkspaceTarget,
 } from './domain/types.ts';
 import {
@@ -215,6 +217,9 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
 
   const handleCreatePlaybook = async (data: {
     name: string;
+    bookType?: BookType;
+    sport?: SportId;
+    defaultSurface?: string;
     format: PlayFormatKey;
     unit: PlayUnit;
     season: string;
@@ -283,6 +288,7 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
     ballHash: 'left' | 'middle' | 'right';
     tags: string;
     notes: string;
+    surfaceId?: string;
   }) => {
     if (!activePlaybookId) return;
     const created = await playbookApi.createPlay(ctx.apiFetch, activePlaybookId, {
@@ -297,6 +303,7 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
         .map((s) => s.trim())
         .filter(Boolean),
       notes: data.notes,
+      surfaceId: data.surfaceId,
     });
     setPlays((prev) => [created, ...prev]);
     setPlaybooks((prev) =>
@@ -653,6 +660,8 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
               play={activePlay}
               formations={formations}
               unit={activePlaybook?.unit}
+              bookType={activePlaybook?.bookType}
+              sport={activePlaybook?.sport}
               locale={ctx.locale}
               readOnly={readOnly}
               t={t}
