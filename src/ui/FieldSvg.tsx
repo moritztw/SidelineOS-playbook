@@ -1,5 +1,14 @@
 import React, { useId, useRef, useState } from 'react';
 import {
+  buildWavySvgPath,
+  DEFAULT_ANNOTATION_COLOR,
+  DEFAULT_ANNOTATION_FONT_SIZE,
+  DEFAULT_ANNOTATION_STROKE_WIDTH,
+  type AnnotationPathKind,
+  type AnnotationStrokeStyle,
+  type DiagramAnnotation,
+} from '../domain/annotations.ts';
+import {
   computeFieldViewport,
   FORMATS,
   formatYardLineLabel,
@@ -25,22 +34,35 @@ export interface ZoneUpdatePatch {
   zoneRadiusY?: number;
 }
 
+export interface DraftAnnotationPreview {
+  kind: AnnotationPathKind;
+  strokeStyle: AnnotationStrokeStyle;
+  color: string;
+  strokeWidth: number;
+  points: [number, number][];
+}
+
 interface FieldSvgProps {
   diagram: PlayDiagram;
   interactive?: boolean;
   readOnly?: boolean;
   selectedPlayerId?: string | null;
+  selectedAnnotationId?: string | null;
   drawingMode?: boolean;
+  annotationToolActive?: boolean;
   panMode?: boolean;
   drawingRouteKind?: RouteKind;
   drawingStrokeWidth?: number;
   drawingManTag?: ManCoverageTag;
   draftWaypoints?: [number, number][];
+  draftAnnotation?: DraftAnnotationPreview | null;
   printMode?: boolean;
   compact?: boolean;
   className?: string;
   onSelectPlayer?: (playerId: string | null) => void;
+  onSelectAnnotation?: (annotationId: string | null) => void;
   onMovePlayer?: (playerId: string, x: number, y: number) => void;
+  onMoveAnnotation?: (annotationId: string, deltaX: number, deltaY: number) => void;
   onUpdateZone?: (playerId: string, patch: ZoneUpdatePatch) => void;
   onLinkManTarget?: (targetPlayerId: string) => void;
   onFieldClick?: (yardX: number, yardY: number) => void;
@@ -89,22 +111,35 @@ type ZoneDragState = {
   pointerId: number;
 };
 
+type AnnotationDragState = {
+  annotationId: string;
+  pointerId: number;
+  lastYardX: number;
+  lastYardY: number;
+  moved: boolean;
+};
+
 export function FieldSvg({
   diagram,
   interactive = false,
   readOnly = false,
   selectedPlayerId = null,
+  selectedAnnotationId = null,
   drawingMode = false,
+  annotationToolActive = false,
   panMode = false,
   drawingRouteKind = 'pass',
   drawingStrokeWidth = DEFAULT_ROUTE_STROKE_WIDTH,
   drawingManTag = 'LOCK',
   draftWaypoints = [],
+  draftAnnotation = null,
   printMode = false,
   compact = false,
   className = '',
   onSelectPlayer,
+  onSelectAnnotation,
   onMovePlayer,
+  onMoveAnnotation,
   onUpdateZone,
   onLinkManTarget,
   onFieldClick,
@@ -114,6 +149,7 @@ export function FieldSvg({
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [zoneDrag, setZoneDrag] = useState<ZoneDragState | null>(null);
+  const [annDrag, setAnnDrag] = useState<AnnotationDragState | null>(null);
   const [panning, setPanning] = useState(false);
   const panStateRef = useRef<{
     pointerId: number;
@@ -282,8 +318,68 @@ export function FieldSvg({
     setZoneDrag(null);
   };
 
+  const handlePointerDownAnnotation = (e: React.PointerEvent, ann: DiagramAnnotation) => {
+    if (!interactive || annotationToolActive || drawingMode) return;
+    e.stopPropagation();
+    onSelectAnnotation?.(ann.id);
+    if (readOnly || !onMoveAnnotation) return;
+    const svgCoords = clientToSvgCoords(e.clientX, e.clientY);
+    if (!svgCoords) return;
+    const [yx, yy] = toYards(svgCoords[0], svgCoords[1]);
+    (e.currentTarget as Element).setPointerCapture(e.pointerId);
+    setAnnDrag({
+      annotationId: ann.id,
+      pointerId: e.pointerId,
+      lastYardX: roundHalfYard(yx),
+      lastYardY: roundHalfYard(yy),
+      moved: false,
+    });
+  };
+
+  const handlePointerMoveAnnotation = (e: React.PointerEvent, ann: DiagramAnnotation) => {
+    if (!annDrag || annDrag.annotationId !== ann.id || !onMoveAnnotation) return;
+    const svgCoords = clientToSvgCoords(e.clientX, e.clientY);
+    if (!svgCoords) return;
+    const [rawYx, rawYy] = toYards(svgCoords[0], svgCoords[1]);
+    const nextYx = roundHalfYard(rawYx);
+    const nextYy = roundHalfYard(rawYy);
+    const dx = Math.round((nextYx - annDrag.lastYardX) * 2) / 2;
+    const dy = Math.round((nextYy - annDrag.lastYardY) * 2) / 2;
+    if (dx !== 0 || dy !== 0) {
+      onMoveAnnotation(ann.id, dx, dy);
+      setAnnDrag((prev) =>
+        prev
+          ? { ...prev, lastYardX: nextYx, lastYardY: nextYy, moved: true }
+          : null
+      );
+    }
+  };
+
+  const handlePointerUpAnnotation = (e: React.PointerEvent) => {
+    if (!annDrag) return;
+    if (annDrag.moved) {
+      suppressClickRef.current = true;
+    }
+    try {
+      (e.currentTarget as Element).releasePointerCapture(annDrag.pointerId);
+    } catch {
+      // Bereits freigegeben
+    }
+    setAnnDrag(null);
+  };
+
   const handlePointerDownField = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (!interactive || readOnly || drawingMode || !panMode || !onPanView || draggingId || zoneDrag) {
+    if (
+      !interactive ||
+      readOnly ||
+      drawingMode ||
+      annotationToolActive ||
+      !panMode ||
+      !onPanView ||
+      draggingId ||
+      zoneDrag ||
+      annDrag
+    ) {
       return;
     }
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -338,13 +434,14 @@ export function FieldSvg({
     const svgCoords = clientToSvgCoords(e.clientX, e.clientY);
     if (!svgCoords) return;
     const [rawYx, rawYy] = toYards(svgCoords[0], svgCoords[1]);
-    if (drawingMode && !readOnly) {
+    if ((drawingMode || annotationToolActive) && !readOnly) {
       const clampedX = Math.max(-(halfW - 0.5), Math.min(halfW - 0.5, roundHalfYard(rawYx)));
       const clampedY = clampYardY(rawYy, 0.5);
       onFieldClick?.(clampedX, clampedY);
       return;
     }
     onSelectPlayer?.(null);
+    onSelectAnnotation?.(null);
   };
 
   // Reales Footballfeld (100 yd + 2×10 yd Endzonen bei Tackle; 50 yd + 2×10 yd bei 5v5 Flag)
@@ -481,7 +578,7 @@ export function FieldSvg({
       role="img"
       aria-label={`Football-Felddiagramm (${formatDef.labelDe}, LOS ${losDisplayLabel})`}
       className={`w-full h-auto block select-none ${
-        interactive && drawingMode
+        interactive && (drawingMode || annotationToolActive)
           ? 'cursor-crosshair'
           : interactive && !readOnly && panMode && onPanView && (minViewOffsetY !== 0 || maxViewOffsetY !== 0)
             ? panning
@@ -721,6 +818,157 @@ export function FieldSvg({
         />
         <line x1={-3} y1={0} x2={3} y2={0} stroke="#ffffff" strokeWidth={1} />
       </g>
+
+      {/* Allgemeine Formen-Annotationen (Rechteck, Dreieck, Ellipse — unter Spielern) */}
+      {(diagram.annotations ?? [])
+        .filter((ann) => ann.kind === 'rect' || ann.kind === 'triangle' || ann.kind === 'ellipse')
+        .map((ann) => {
+          if (ann.kind !== 'rect' && ann.kind !== 'triangle' && ann.kind !== 'ellipse') return null;
+          const [cx, cy] = toSvg(ann.x, ann.y);
+          const wSvg = ann.width * SCALE;
+          const hSvg = ann.height * SCALE;
+          const isSelected = ann.id === selectedAnnotationId && !printMode;
+          const strokeColor = printMode ? '#000000' : ann.color ?? DEFAULT_ANNOTATION_COLOR;
+          const sw = (ann.strokeWidth ?? DEFAULT_ANNOTATION_STROKE_WIDTH) * (compact ? 0.85 : 1);
+          const dash = ann.strokeStyle === 'dashed' ? '7 5' : undefined;
+          const fillVal = ann.filled ? strokeColor : 'transparent';
+          const fillOp = ann.filled ? (printMode ? 0.12 : 0.2) : 0;
+
+          const shapeEl = (() => {
+            if (ann.kind === 'rect') {
+              const x0 = cx - wSvg / 2;
+              const y0 = cy - hSvg / 2;
+              if (ann.strokeStyle === 'wavy') {
+                const pts: [number, number][] = [
+                  [x0, y0],
+                  [x0 + wSvg, y0],
+                  [x0 + wSvg, y0 + hSvg],
+                  [x0, y0 + hSvg],
+                  [x0, y0],
+                ];
+                return (
+                  <path
+                    d={buildWavySvgPath(pts, 2.4, 11)}
+                    fill={fillVal}
+                    fillOpacity={fillOp}
+                    stroke={strokeColor}
+                    strokeWidth={sw}
+                    strokeLinejoin="round"
+                  />
+                );
+              }
+              return (
+                <rect
+                  x={x0}
+                  y={y0}
+                  width={wSvg}
+                  height={hSvg}
+                  rx={4}
+                  fill={fillVal}
+                  fillOpacity={fillOp}
+                  stroke={strokeColor}
+                  strokeWidth={sw}
+                  strokeDasharray={dash}
+                />
+              );
+            }
+
+            if (ann.kind === 'triangle') {
+              const top: [number, number] = [cx, cy - hSvg / 2];
+              const br: [number, number] = [cx + wSvg / 2, cy + hSvg / 2];
+              const bl: [number, number] = [cx - wSvg / 2, cy + hSvg / 2];
+              if (ann.strokeStyle === 'wavy') {
+                return (
+                  <path
+                    d={buildWavySvgPath([top, br, bl, top], 2.4, 11)}
+                    fill={fillVal}
+                    fillOpacity={fillOp}
+                    stroke={strokeColor}
+                    strokeWidth={sw}
+                    strokeLinejoin="round"
+                  />
+                );
+              }
+              return (
+                <polygon
+                  points={`${top[0].toFixed(1)},${top[1].toFixed(1)} ${br[0].toFixed(1)},${br[1].toFixed(1)} ${bl[0].toFixed(1)},${bl[1].toFixed(1)}`}
+                  fill={fillVal}
+                  fillOpacity={fillOp}
+                  stroke={strokeColor}
+                  strokeWidth={sw}
+                  strokeLinejoin="round"
+                  strokeDasharray={dash}
+                />
+              );
+            }
+
+            const rx = wSvg / 2;
+            const ry = hSvg / 2;
+            if (ann.strokeStyle === 'wavy') {
+              const steps = 36;
+              const pts: [number, number][] = [];
+              for (let s = 0; s <= steps; s += 1) {
+                const a = (s / steps) * Math.PI * 2;
+                pts.push([cx + Math.cos(a) * rx, cy + Math.sin(a) * ry]);
+              }
+              return (
+                <path
+                  d={buildWavySvgPath(pts, 2.2, 11)}
+                  fill={fillVal}
+                  fillOpacity={fillOp}
+                  stroke={strokeColor}
+                  strokeWidth={sw}
+                />
+              );
+            }
+            return (
+              <ellipse
+                cx={cx}
+                cy={cy}
+                rx={rx}
+                ry={ry}
+                fill={fillVal}
+                fillOpacity={fillOp}
+                stroke={strokeColor}
+                strokeWidth={sw}
+                strokeDasharray={dash}
+              />
+            );
+          })();
+
+          return (
+            <g
+              key={ann.id}
+              onPointerDown={(e) => handlePointerDownAnnotation(e, ann)}
+              onPointerMove={(e) => handlePointerMoveAnnotation(e, ann)}
+              onPointerUp={handlePointerUpAnnotation}
+              onClick={(e) => e.stopPropagation()}
+              className={
+                interactive && !readOnly && !drawingMode && !annotationToolActive
+                  ? annDrag?.annotationId === ann.id
+                    ? 'cursor-grabbing'
+                    : 'cursor-grab'
+                  : ''
+              }
+            >
+              {shapeEl}
+              {isSelected && (
+                <rect
+                  x={cx - wSvg / 2 - 4}
+                  y={cy - hSvg / 2 - 4}
+                  width={wSvg + 8}
+                  height={hSvg + 8}
+                  rx={4}
+                  fill="none"
+                  stroke="var(--sl-accent)"
+                  strokeWidth={1.6}
+                  strokeDasharray="4 3"
+                  pointerEvents="none"
+                />
+              )}
+            </g>
+          );
+        })}
 
       {/* Pre-Snap Motions, Routen, Zonen (#4) & Man-to-Man Coverage (#10) */}
       {sortedPlayers.map((player) => {
@@ -1238,6 +1486,224 @@ export function FieldSvg({
           </g>
         );
       })}
+      {/* Allgemeine Linien-/Pfeil-/T-Linien-, Text- & Badge-Annotationen (über Spielern) */}
+      {(diagram.annotations ?? [])
+        .filter((ann) => ann.kind !== 'rect' && ann.kind !== 'triangle' && ann.kind !== 'ellipse')
+        .map((ann) => {
+          const isSelected = ann.id === selectedAnnotationId && !printMode;
+          const color = printMode ? '#000000' : ann.color ?? DEFAULT_ANNOTATION_COLOR;
+          const dragClass =
+            interactive && !readOnly && !drawingMode && !annotationToolActive
+              ? annDrag?.annotationId === ann.id
+                ? 'cursor-grabbing'
+                : 'cursor-grab'
+              : '';
+
+          if (ann.kind === 'arrow' || ann.kind === 'line' || ann.kind === 'tbar') {
+            const screenPts = ann.points.map(([px, py]) => toSvg(px, py));
+            if (screenPts.length < 2) return null;
+            const sw = (ann.strokeWidth ?? DEFAULT_ANNOTATION_STROKE_WIDTH) * (compact ? 0.85 : 1);
+            const pathD =
+              ann.strokeStyle === 'wavy'
+                ? buildWavySvgPath(screenPts, 3.6, 12)
+                : buildRoutePath(screenPts, false);
+            const lastPt = screenPts[screenPts.length - 1];
+            const angle = endSegmentAngle(screenPts);
+            const dash = ann.strokeStyle === 'dashed' ? '7 5' : undefined;
+            const headSize = 8 + sw * 1.1;
+            const tHalf = 7 + sw;
+
+            return (
+              <g
+                key={ann.id}
+                onPointerDown={(e) => handlePointerDownAnnotation(e, ann)}
+                onPointerMove={(e) => handlePointerMoveAnnotation(e, ann)}
+                onPointerUp={handlePointerUpAnnotation}
+                onClick={(e) => e.stopPropagation()}
+                className={dragClass}
+              >
+                {/* Breiter unsichtbarer Klick-Trefferbereich */}
+                <path d={pathD} fill="none" stroke="transparent" strokeWidth={14} />
+                {isSelected && (
+                  <path
+                    d={pathD}
+                    fill="none"
+                    stroke="var(--sl-accent)"
+                    strokeWidth={sw + 4}
+                    strokeOpacity={0.35}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                )}
+                <path
+                  d={pathD}
+                  fill="none"
+                  stroke={color}
+                  strokeWidth={sw}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeDasharray={dash}
+                />
+                {ann.kind === 'arrow' && (
+                  <polygon
+                    points={`0,0 ${-headSize},${-headSize * 0.55} ${-headSize},${headSize * 0.55}`}
+                    fill={color}
+                    transform={`translate(${lastPt[0].toFixed(1)}, ${lastPt[1].toFixed(1)}) rotate(${((angle * 180) / Math.PI).toFixed(1)})`}
+                  />
+                )}
+                {ann.kind === 'tbar' && (
+                  <line
+                    x1={0}
+                    y1={-tHalf}
+                    x2={0}
+                    y2={tHalf}
+                    stroke={color}
+                    strokeWidth={sw + 0.8}
+                    strokeLinecap="round"
+                    transform={`translate(${lastPt[0].toFixed(1)}, ${lastPt[1].toFixed(1)}) rotate(${((angle * 180) / Math.PI).toFixed(1)})`}
+                  />
+                )}
+              </g>
+            );
+          }
+
+          if (ann.kind === 'text') {
+            const [cx, cy] = toSvg(ann.x, ann.y);
+            const fSize = (ann.fontSize ?? DEFAULT_ANNOTATION_FONT_SIZE) * (compact ? 0.85 : 1);
+            const approxW = Math.max(26, ann.text.length * fSize * 0.62 + 12);
+            const approxH = fSize + 8;
+
+            return (
+              <g
+                key={ann.id}
+                transform={`translate(${cx.toFixed(1)}, ${cy.toFixed(1)})`}
+                onPointerDown={(e) => handlePointerDownAnnotation(e, ann)}
+                onPointerMove={(e) => handlePointerMoveAnnotation(e, ann)}
+                onPointerUp={handlePointerUpAnnotation}
+                onClick={(e) => e.stopPropagation()}
+                className={dragClass}
+              >
+                <rect
+                  x={-approxW / 2}
+                  y={-approxH / 2}
+                  width={approxW}
+                  height={approxH}
+                  rx={4}
+                  fill={printMode ? '#ffffff' : '#0f172a'}
+                  fillOpacity={printMode ? 0.92 : 0.72}
+                  stroke={isSelected ? 'var(--sl-accent)' : printMode ? '#000000' : color}
+                  strokeWidth={isSelected ? 1.8 : 0.8}
+                  strokeDasharray={isSelected ? '4 2' : undefined}
+                />
+                <text
+                  x={0}
+                  y={0.5}
+                  textAnchor="middle"
+                  dominantBaseline="central"
+                  fill={color}
+                  fontSize={fSize}
+                  fontWeight={700}
+                  fontFamily="var(--font-sans, sans-serif)"
+                >
+                  {ann.text}
+                </text>
+              </g>
+            );
+          }
+
+          if (ann.kind === 'badge') {
+            const [cx, cy] = toSvg(ann.x, ann.y);
+            const r = compact ? 8.5 : 11;
+            const textFill =
+              printMode ? '#ffffff' : color.toLowerCase() === '#ffffff' ? '#0f172a' : '#0f172a';
+            const badgeFill = printMode ? '#111827' : color;
+
+            return (
+              <g
+                key={ann.id}
+                transform={`translate(${cx.toFixed(1)}, ${cy.toFixed(1)})`}
+                onPointerDown={(e) => handlePointerDownAnnotation(e, ann)}
+                onPointerMove={(e) => handlePointerMoveAnnotation(e, ann)}
+                onPointerUp={handlePointerUpAnnotation}
+                onClick={(e) => e.stopPropagation()}
+                className={dragClass}
+              >
+                {isSelected && (
+                  <circle
+                    cx={0}
+                    cy={0}
+                    r={r + 4}
+                    fill="none"
+                    stroke="var(--sl-accent)"
+                    strokeWidth={1.8}
+                    strokeDasharray="3 2"
+                  />
+                )}
+                <circle
+                  cx={0}
+                  cy={0}
+                  r={r}
+                  fill={badgeFill}
+                  stroke={printMode ? '#000000' : '#0f172a'}
+                  strokeWidth={1.6}
+                />
+                <text
+                  x={0}
+                  y={0.5}
+                  textAnchor="middle"
+                  dominantBaseline="central"
+                  fill={textFill}
+                  fontSize={compact ? 9 : 11}
+                  fontWeight={800}
+                  fontFamily="var(--font-mono)"
+                >
+                  {ann.number}
+                </text>
+              </g>
+            );
+          }
+
+          return null;
+        })}
+
+      {/* Live-Vorschau beim Zeichnen einer allgemeinen Linie/Pfeil/T-Linie */}
+      {!printMode && draftAnnotation && draftAnnotation.points.length >= 1 && (() => {
+        const screenPts = draftAnnotation.points.map(([px, py]) => toSvg(px, py));
+        const pathD =
+          screenPts.length >= 2
+            ? draftAnnotation.strokeStyle === 'wavy'
+              ? buildWavySvgPath(screenPts, 3.6, 12)
+              : buildRoutePath(screenPts, false)
+            : '';
+        const dash = draftAnnotation.strokeStyle === 'dashed' ? '7 5' : undefined;
+        return (
+          <g pointerEvents="none">
+            {pathD && (
+              <path
+                d={pathD}
+                fill="none"
+                stroke={draftAnnotation.color}
+                strokeWidth={draftAnnotation.strokeWidth}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeDasharray={dash}
+                opacity={0.85}
+              />
+            )}
+            {screenPts.map(([sx, sy], idx) => (
+              <circle
+                key={`draft-ann-${idx}`}
+                cx={sx}
+                cy={sy}
+                r={4}
+                fill={draftAnnotation.color}
+                stroke="#0f172a"
+                strokeWidth={1.4}
+              />
+            ))}
+          </g>
+        );
+      })()}
     </svg>
   );
 }

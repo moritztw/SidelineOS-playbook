@@ -32,7 +32,9 @@ export function PrintPlaybookView({
         const primaryPlayers = play.diagram.players.filter(
           (p) => p.side === play.diagram.primarySide
         );
-        const visibleBlocks = resolveVisibleBlocks(play.blocks, 'de');
+        const visibleBlocks = resolveVisibleBlocks(play.blocks, 'de', {
+          legacyNotes: play.notes,
+        });
 
         return (
           <article
@@ -64,16 +66,8 @@ export function PrintPlaybookView({
               <FieldSvg diagram={play.diagram} printMode />
             </div>
 
-            {play.notes && (
-              <section className="mb-3">
-                <h2 className="text-xs font-bold uppercase tracking-wide text-black mb-1">
-                  Coaching-Notizen
-                </h2>
-                <p className="text-xs text-black whitespace-pre-wrap">{play.notes}</p>
-              </section>
-            )}
-
             {visibleBlocks.map((block) => {
+              if (block.kind === 'football_meta') return null;
               if (block.kind === 'assignments') {
                 return (
                   <section key={block.id} className="mb-3">

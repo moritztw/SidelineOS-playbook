@@ -38,12 +38,33 @@ export type PlaybookTextKey =
   | 'routeTools'
   | 'sidebarTools'
   | 'sidebarPlayerRoute'
+  | 'sidebarGraphics'
   | 'sidebarAssignments'
   | 'sidebarText'
   | 'sidebarDetails'
+  | 'generalToolsTitle'
+  | 'sportToolsTitle'
+  | 'toolArrow'
+  | 'toolLine'
+  | 'toolTLine'
+  | 'toolText'
+  | 'toolBadge'
+  | 'toolRect'
+  | 'toolTriangle'
+  | 'toolEllipse'
+  | 'strokeSolid'
+  | 'strokeDashed'
+  | 'strokeWavy'
+  | 'shapeFill'
+  | 'shapeHeightLabel'
+  | 'badgeNumberLabel'
+  | 'drawGeneralPathHint'
+  | 'drawGeneralPoints'
+  | 'placeGeneralItemHint'
   | 'addTextModule'
   | 'textModulesEmpty'
   | 'blockTitleLabel'
+  | 'blockKindFootballMeta'
   | 'blockKindAssignments'
   | 'blockKindRichtext'
   | 'blockKindTable'
@@ -258,12 +279,33 @@ export const PLAYBOOK_WOERTERBUCH: Record<UnterstuetzteSprache, Record<PlaybookT
     routeTools: 'Zeichenwerkzeuge',
     sidebarTools: 'Werkzeuge',
     sidebarPlayerRoute: 'Spieler & Route',
+    sidebarGraphics: 'Grafik',
     sidebarAssignments: 'Aufgaben',
     sidebarText: 'Text',
     sidebarDetails: 'Details',
+    generalToolsTitle: 'Allgemeine Werkzeuge',
+    sportToolsTitle: 'Football-Werkzeuge',
+    toolArrow: 'Pfeil',
+    toolLine: 'Linie',
+    toolTLine: 'T-Linie',
+    toolText: 'Text',
+    toolBadge: 'Nr.',
+    toolRect: 'Rechteck',
+    toolTriangle: 'Dreieck',
+    toolEllipse: 'Ellipse',
+    strokeSolid: 'Normal',
+    strokeDashed: 'Gestrichelt',
+    strokeWavy: 'Gewellt',
+    shapeFill: 'Füllung',
+    shapeHeightLabel: 'Höhe',
+    badgeNumberLabel: 'Nummer',
+    drawGeneralPathHint: 'Klicke Punkte auf dem Feld',
+    drawGeneralPoints: 'Punkte',
+    placeGeneralItemHint: 'Klicke auf das Feld zum Platzieren',
     addTextModule: 'Textmodul hinzufügen',
     textModulesEmpty: 'Keine Textmodule vorhanden.',
     blockTitleLabel: 'Modultitel',
+    blockKindFootballMeta: 'Football-Details',
     blockKindAssignments: 'Assignments',
     blockKindRichtext: 'Freitext',
     blockKindTable: 'Tabelle',
@@ -477,12 +519,33 @@ export const PLAYBOOK_WOERTERBUCH: Record<UnterstuetzteSprache, Record<PlaybookT
     routeTools: 'Drawing Tools',
     sidebarTools: 'Tools',
     sidebarPlayerRoute: 'Player & Route',
+    sidebarGraphics: 'Graphics',
     sidebarAssignments: 'Assignments',
     sidebarText: 'Text',
     sidebarDetails: 'Details',
+    generalToolsTitle: 'General Tools',
+    sportToolsTitle: 'Football Tools',
+    toolArrow: 'Arrow',
+    toolLine: 'Line',
+    toolTLine: 'T-Line',
+    toolText: 'Text',
+    toolBadge: 'Badge',
+    toolRect: 'Rect',
+    toolTriangle: 'Triangle',
+    toolEllipse: 'Ellipse',
+    strokeSolid: 'Solid',
+    strokeDashed: 'Dashed',
+    strokeWavy: 'Wavy',
+    shapeFill: 'Fill',
+    shapeHeightLabel: 'Height',
+    badgeNumberLabel: 'Number',
+    drawGeneralPathHint: 'Click points on the field',
+    drawGeneralPoints: 'points',
+    placeGeneralItemHint: 'Click on the field to place',
     addTextModule: 'Add text module',
     textModulesEmpty: 'No text modules yet.',
     blockTitleLabel: 'Module title',
+    blockKindFootballMeta: 'Football Details',
     blockKindAssignments: 'Assignments',
     blockKindRichtext: 'Free text',
     blockKindTable: 'Table',

@@ -38,6 +38,16 @@ import {
   playerNames,
   resolveFieldGeometry,
 } from '../domain/formations.ts';
+import {
+  createAnnotationId,
+  DEFAULT_ANNOTATION_COLOR,
+  DEFAULT_ANNOTATION_STROKE_WIDTH,
+  isPathAnnotation,
+  nextBadgeNumber,
+  type AnnotationKind,
+  type AnnotationStrokeStyle,
+  type DiagramAnnotation,
+} from '../domain/annotations.ts';
 import { resolveVisibleBlocks, type BoardBlock } from '../domain/blocks.ts';
 import {
   mirrorAssignments,
@@ -81,10 +91,11 @@ import {
   type RouteKind,
 } from '../domain/types.ts';
 import { BlockEditor } from './BlockEditor.tsx';
-import { FieldSvg, type ZoneUpdatePatch } from './FieldSvg.tsx';
+import { FieldSvg, type DraftAnnotationPreview, type ZoneUpdatePatch } from './FieldSvg.tsx';
+import { GeneralToolPanel } from './GeneralToolPanel.tsx';
 import { RouteToolPanel, type DrawModeOption } from './RouteToolPanel.tsx';
 
-type SidebarTab = 'playerRoute' | 'assignments';
+type SidebarTab = 'graphics' | 'text';
 
 const MAX_HISTORY_STEPS = 30;
 
@@ -135,16 +146,14 @@ export function FieldEditor({
   const [name, setName] = useState(play.name);
   const [formationName, setFormationName] = useState(play.formationName);
   const [playType, setPlayType] = useState(play.playType ?? '');
-  const [customPlayTypeInput, setCustomPlayTypeInput] = useState(false);
   const [tagsInput, setTagsInput] = useState(play.tags.join(', '));
-  const [notes, setNotes] = useState(play.notes);
   const [diagram, setDiagram] = useState<PlayDiagram>(play.diagram);
   const [historyPast, setHistoryPast] = useState<PlayDiagram[]>([]);
   const [historyFuture, setHistoryFuture] = useState<PlayDiagram[]>([]);
   const effectiveLocale: 'de' | 'en' = locale === 'en' ? 'en' : 'de';
   const [assignments, setAssignments] = useState<PlayAssignment[]>(play.assignments);
   const [blocks, setBlocks] = useState<BoardBlock[]>(() =>
-    resolveVisibleBlocks(play.blocks, effectiveLocale)
+    resolveVisibleBlocks(play.blocks, effectiveLocale, { legacyNotes: play.notes })
   );
   const [blocksExplicit, setBlocksExplicit] = useState<boolean>(
     Boolean(play.blocks && play.blocks.length > 0)
@@ -152,9 +161,10 @@ export function FieldEditor({
   const [selectedPlayerId, setSelectedPlayerId] = useState<string | null>(
     play.diagram.players.find((p) => p.side === play.diagram.primarySide)?.id ?? null
   );
+  const [selectedAnnotationId, setSelectedAnnotationId] = useState<string | null>(null);
 
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>(
-    readOnly ? 'assignments' : 'playerRoute'
+    readOnly ? 'text' : 'graphics'
   );
   const [drawingMode, setDrawingMode] = useState(false);
   const [panMode, setPanMode] = useState(false);
@@ -162,6 +172,14 @@ export function FieldEditor({
   const [blockDirection, setBlockDirection] = useState<BlockDirection>('auto');
   const [manCoverageTag, setManCoverageTag] = useState<ManCoverageTag>('LOCK');
   const [draftWaypoints, setDraftWaypoints] = useState<[number, number][]>([]);
+
+  // Allgemeine Grafik-Werkzeuge (Paket 3)
+  const [activeAnnotationTool, setActiveAnnotationTool] = useState<AnnotationKind | null>(null);
+  const [annStrokeStyle, setAnnStrokeStyle] = useState<AnnotationStrokeStyle>('solid');
+  const [annColor, setAnnColor] = useState<string>(DEFAULT_ANNOTATION_COLOR);
+  const [annStrokeWidth, setAnnStrokeWidth] = useState<number>(DEFAULT_ANNOTATION_STROKE_WIDTH);
+  const [annFilled, setAnnFilled] = useState<boolean>(false);
+  const [draftAnnotationPoints, setDraftAnnotationPoints] = useState<[number, number][]>([]);
 
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
@@ -181,22 +199,23 @@ export function FieldEditor({
     setName(play.name);
     setFormationName(play.formationName);
     setPlayType(play.playType ?? '');
-    setCustomPlayTypeInput(false);
     setTagsInput(play.tags.join(', '));
-    setNotes(play.notes);
     setDiagram(play.diagram);
     setHistoryPast([]);
     setHistoryFuture([]);
     setAssignments(play.assignments);
-    setBlocks(resolveVisibleBlocks(play.blocks, effectiveLocale));
+    setBlocks(resolveVisibleBlocks(play.blocks, effectiveLocale, { legacyNotes: play.notes }));
     setBlocksExplicit(Boolean(play.blocks && play.blocks.length > 0));
     setSelectedPlayerId(
       play.diagram.players.find((p) => p.side === play.diagram.primarySide)?.id ?? null
     );
+    setSelectedAnnotationId(null);
     setDrawingMode(false);
     setPanMode(false);
     setDrawingRouteKind('pass');
     setDraftWaypoints([]);
+    setActiveAnnotationTool(null);
+    setDraftAnnotationPoints([]);
     setBlockDirection('auto');
     setManCoverageTag('LOCK');
     setDirty(false);
@@ -246,6 +265,11 @@ export function FieldEditor({
   const selectedPlayer = useMemo(
     () => diagram.players.find((p) => p.id === selectedPlayerId) ?? null,
     [diagram.players, selectedPlayerId]
+  );
+
+  const selectedAnnotation = useMemo(
+    () => (diagram.annotations ?? []).find((a) => a.id === selectedAnnotationId) ?? null,
+    [diagram.annotations, selectedAnnotationId]
   );
 
   const primaryPlayers = useMemo(
@@ -410,7 +434,7 @@ export function FieldEditor({
     setSelectedPlayerId(newId);
     setDrawingMode(false);
     setDraftWaypoints([]);
-    setSidebarTab('playerRoute');
+    setSidebarTab('graphics');
   };
 
   const handleRemoveOpposingDummy = (playerId: string) => {
@@ -544,8 +568,161 @@ export function FieldEditor({
     setDraftWaypoints([]);
   };
 
+  const handleSelectGeneralTool = (tool: AnnotationKind | null) => {
+    setActiveAnnotationTool(tool);
+    setDraftAnnotationPoints([]);
+    if (tool) {
+      setDrawingMode(false);
+      setPanMode(false);
+      setDraftWaypoints([]);
+      setSelectedAnnotationId(null);
+    }
+  };
+
+  const handleFinishGeneralPath = () => {
+    if (
+      !activeAnnotationTool ||
+      (activeAnnotationTool !== 'arrow' &&
+        activeAnnotationTool !== 'line' &&
+        activeAnnotationTool !== 'tbar') ||
+      draftAnnotationPoints.length < 2
+    ) {
+      setDraftAnnotationPoints([]);
+      return;
+    }
+    const id = createAnnotationId('ann');
+    const created: DiagramAnnotation = {
+      id,
+      kind: activeAnnotationTool,
+      points: draftAnnotationPoints,
+      ...(annStrokeStyle !== 'solid' ? { strokeStyle: annStrokeStyle } : {}),
+      ...(annColor !== DEFAULT_ANNOTATION_COLOR ? { color: annColor } : {}),
+      ...(annStrokeWidth !== DEFAULT_ANNOTATION_STROKE_WIDTH ? { strokeWidth: annStrokeWidth } : {}),
+    };
+    commitDiagram((prev) => ({
+      ...prev,
+      annotations: [...(prev.annotations ?? []), created],
+    }));
+    setDraftAnnotationPoints([]);
+    setSelectedAnnotationId(id);
+    setSelectedPlayerId(null);
+    setActiveAnnotationTool(null);
+  };
+
+  const handleMoveAnnotation = (annotationId: string, deltaX: number, deltaY: number) => {
+    if (readOnly) return;
+    setDiagram((prev) => ({
+      ...prev,
+      annotations: (prev.annotations ?? []).map((ann): DiagramAnnotation => {
+        if (ann.id !== annotationId) return ann;
+        if (isPathAnnotation(ann)) {
+          return {
+            ...ann,
+            points: ann.points.map(([px, py]) => [
+              Math.round((px + deltaX) * 2) / 2,
+              Math.round((py + deltaY) * 2) / 2,
+            ]),
+          };
+        }
+        return {
+          ...ann,
+          x: Math.round((ann.x + deltaX) * 2) / 2,
+          y: Math.round((ann.y + deltaY) * 2) / 2,
+        };
+      }),
+    }));
+    markDirty();
+  };
+
+  const handleUpdateAnnotation = (
+    annotationId: string,
+    updater: (ann: DiagramAnnotation) => DiagramAnnotation
+  ) => {
+    if (readOnly) return;
+    commitDiagram((prev) => ({
+      ...prev,
+      annotations: (prev.annotations ?? []).map((ann) =>
+        ann.id === annotationId ? updater(ann) : ann
+      ),
+    }));
+  };
+
+  const handleDeleteAnnotation = (annotationId: string) => {
+    if (readOnly) return;
+    commitDiagram((prev) => {
+      const next = (prev.annotations ?? []).filter((ann) => ann.id !== annotationId);
+      const { annotations: _old, ...rest } = prev;
+      return next.length > 0 ? { ...rest, annotations: next } : rest;
+    });
+    if (selectedAnnotationId === annotationId) {
+      setSelectedAnnotationId(null);
+    }
+  };
+
   const handleFieldClickWaypoint = (yardX: number, yardY: number) => {
-    if (!drawingMode || !selectedPlayer || readOnly) return;
+    if (readOnly) return;
+
+    if (activeAnnotationTool) {
+      if (
+        activeAnnotationTool === 'arrow' ||
+        activeAnnotationTool === 'line' ||
+        activeAnnotationTool === 'tbar'
+      ) {
+        setDraftAnnotationPoints((prev) => [...prev, [yardX, yardY]]);
+        return;
+      }
+
+      const id = createAnnotationId('ann');
+      let created: DiagramAnnotation;
+      if (activeAnnotationTool === 'text') {
+        created = {
+          id,
+          kind: 'text',
+          x: yardX,
+          y: yardY,
+          text: effectiveLocale === 'en' ? 'Label' : 'Hinweis',
+          ...(annColor !== DEFAULT_ANNOTATION_COLOR ? { color: annColor } : {}),
+        };
+      } else if (activeAnnotationTool === 'badge') {
+        created = {
+          id,
+          kind: 'badge',
+          x: yardX,
+          y: yardY,
+          number: nextBadgeNumber(diagram.annotations),
+          ...(annColor !== DEFAULT_ANNOTATION_COLOR ? { color: annColor } : {}),
+        };
+      } else {
+        created = {
+          id,
+          kind: activeAnnotationTool,
+          x: yardX,
+          y: yardY,
+          width: 6,
+          height: 4,
+          ...(annStrokeStyle !== 'solid' ? { strokeStyle: annStrokeStyle } : {}),
+          ...(annColor !== DEFAULT_ANNOTATION_COLOR ? { color: annColor } : {}),
+          ...(annStrokeWidth !== DEFAULT_ANNOTATION_STROKE_WIDTH
+            ? { strokeWidth: annStrokeWidth }
+            : {}),
+          ...(annFilled ? { filled: true } : {}),
+        };
+      }
+
+      commitDiagram((prev) => ({
+        ...prev,
+        annotations: [...(prev.annotations ?? []), created],
+      }));
+      setSelectedAnnotationId(id);
+      setSelectedPlayerId(null);
+      // Nummerierungs-Badges bleiben aktiv zum schnellen Durchnummerieren (1, 2, 3…)
+      if (activeAnnotationTool !== 'badge') {
+        setActiveAnnotationTool(null);
+      }
+      return;
+    }
+
+    if (!drawingMode || !selectedPlayer) return;
     setDraftWaypoints((prev) => [...prev, [yardX, yardY]]);
   };
 
@@ -838,7 +1015,6 @@ export function FieldEditor({
     commitDiagram((prev) => mirrorDiagram(prev));
     setName((prev) => mirroredName(prev));
     setFormationName((prev) => swapSides(prev));
-    setNotes((prev) => swapSides(prev));
     setAssignments((prev) => mirrorAssignments(prev));
     setBlocks((prev) => mirrorBlocks(prev));
   };
@@ -898,7 +1074,8 @@ export function FieldEditor({
         ballHash: diagram.ballHash,
         tags: parseTags(tagsInput),
         diagram,
-        notes,
+        // Sobald Textmodule explizit gespeichert werden, ersetzt der Freitext-Block das alte Legacy-Feld
+        notes: blocksExplicit ? '' : play.notes,
         assignments,
         blocks: blocksExplicit ? blocks : play.blocks,
       });
@@ -938,10 +1115,25 @@ export function FieldEditor({
     ballHash: diagram.ballHash,
     tags: parseTags(tagsInput),
     diagram,
-    notes,
+    notes: blocksExplicit ? '' : play.notes,
     assignments,
     blocks: blocksExplicit ? blocks : play.blocks,
   };
+
+  const draftAnnotationPreview: DraftAnnotationPreview | null =
+    activeAnnotationTool &&
+    (activeAnnotationTool === 'arrow' ||
+      activeAnnotationTool === 'line' ||
+      activeAnnotationTool === 'tbar') &&
+    draftAnnotationPoints.length > 0
+      ? {
+          kind: activeAnnotationTool,
+          strokeStyle: annStrokeStyle,
+          color: annColor,
+          strokeWidth: annStrokeWidth,
+          points: draftAnnotationPoints,
+        }
+      : null;
 
   const drawModeOptions: DrawModeOption[] = isSpecialTeams
     ? [
@@ -1008,9 +1200,6 @@ export function FieldEditor({
   };
 
   const playTypePresets = getPlayTypeOptions(diagram.primarySide, unit);
-  const normalizedPlayType = normalizePlayType(playType);
-  const isCustomPlayTypeExisting =
-    normalizedPlayType !== '' && !playTypePresets.some((p) => p.value === normalizedPlayType);
 
   return (
     <div className="space-y-3">
@@ -1049,7 +1238,7 @@ export function FieldEditor({
               </span>
               <span aria-hidden="true">·</span>
               <span>{formationName}</span>
-              {normalizedPlayType && (
+              {normalizePlayType(playType) && (
                 <>
                   <span aria-hidden="true">·</span>
                   <span className="text-sl-primary font-medium">
@@ -1504,184 +1693,71 @@ export function FieldEditor({
             </div>
           </div>
 
-          {/* 2. Interaktives Spielfeld */}
+          {/* 2. Interaktives Spielfeld (volle Höhe ohne unteren Metadaten-Kasten) */}
           <div className="rounded-xl border border-sl-border bg-sl-surface p-2.5 overflow-hidden">
             <FieldSvg
               diagram={diagram}
               interactive
               readOnly={readOnly}
               selectedPlayerId={selectedPlayerId}
+              selectedAnnotationId={selectedAnnotationId}
               drawingMode={drawingMode}
+              annotationToolActive={Boolean(activeAnnotationTool)}
               panMode={panMode}
               drawingRouteKind={drawingRouteKind}
               drawingManTag={manCoverageTag}
               drawingStrokeWidth={DEFAULT_ROUTE_STROKE_WIDTH}
               draftWaypoints={draftWaypoints}
+              draftAnnotation={draftAnnotationPreview}
               className={
                 activeFieldSpan > 34
-                  ? 'lg:max-h-[calc(100vh-12rem)] mx-auto'
-                  : 'lg:max-h-[calc(100vh-16rem)] mx-auto'
+                  ? 'lg:max-h-[calc(100vh-10.5rem)] mx-auto'
+                  : 'lg:max-h-[calc(100vh-11.5rem)] mx-auto'
               }
               onSelectPlayer={(id) => {
                 setSelectedPlayerId(id);
+                if (id) setSelectedAnnotationId(null);
                 setDrawingMode(false);
                 setDraftWaypoints([]);
               }}
+              onSelectAnnotation={(id) => {
+                setSelectedAnnotationId(id);
+                if (id) {
+                  setSelectedPlayerId(null);
+                  setDrawingMode(false);
+                  setDraftWaypoints([]);
+                }
+              }}
               onMovePlayer={handleMovePlayer}
+              onMoveAnnotation={handleMoveAnnotation}
               onUpdateZone={handleUpdateZone}
               onLinkManTarget={handleLinkManTarget}
               onFieldClick={handleFieldClickWaypoint}
               onPanView={handlePanView}
             />
           </div>
-
-          {/* 3. Formation, Play-Type, Tags & Coaching-Notizen direkt unter dem Spielfeld */}
-          <section className="rounded-xl border border-sl-border bg-sl-surface p-4 space-y-3">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <label
-                  htmlFor="play-formation-input"
-                  className="block text-xs font-medium text-sl-heading mb-1"
-                >
-                  Formation
-                </label>
-                <input
-                  id="play-formation-input"
-                  type="text"
-                  disabled={readOnly}
-                  value={formationName}
-                  onChange={(e) => {
-                    setFormationName(e.target.value);
-                    markDirty();
-                  }}
-                  className="w-full rounded-lg border border-sl-border bg-sl-canvas px-3 py-1.5 text-xs text-sl-primary focus:border-sl-accent focus:outline-none disabled:opacity-70"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="play-type-select"
-                  className="block text-xs font-medium text-sl-heading mb-1"
-                >
-                  {t('playTypeLabel')}
-                </label>
-                {customPlayTypeInput && !readOnly ? (
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      id="play-type-select"
-                      type="text"
-                      maxLength={40}
-                      value={playType}
-                      onChange={(e) => {
-                        setPlayType(e.target.value);
-                        markDirty();
-                      }}
-                      placeholder="z. B. Goal-Line Run"
-                      className="w-full rounded-lg border border-sl-border bg-sl-canvas px-3 py-1.5 text-xs text-sl-primary focus:border-sl-accent focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setCustomPlayTypeInput(false)}
-                      className="rounded-lg border border-sl-border px-2 py-1.5 text-xs text-sl-muted hover:text-sl-primary"
-                      title={t('cancel')}
-                    >
-                      ×
-                    </button>
-                  </div>
-                ) : (
-                  <select
-                    id="play-type-select"
-                    disabled={readOnly}
-                    value={normalizedPlayType}
-                    onChange={(e) => {
-                      if (e.target.value === '__CUSTOM__') {
-                        setCustomPlayTypeInput(true);
-                        return;
-                      }
-                      setPlayType(e.target.value);
-                      markDirty();
-                    }}
-                    className="w-full rounded-lg border border-sl-border bg-sl-canvas px-2.5 py-1.5 text-xs text-sl-primary focus:border-sl-accent focus:outline-none disabled:opacity-70"
-                  >
-                    <option value="">{t('playTypeNone')}</option>
-                    {playTypePresets.map((preset) => (
-                      <option key={preset.value} value={preset.value}>
-                        {locale === 'en' ? preset.labelEn : preset.labelDe}
-                      </option>
-                    ))}
-                    {isCustomPlayTypeExisting && (
-                      <option value={normalizedPlayType}>{normalizedPlayType}</option>
-                    )}
-                    {!readOnly && <option value="__CUSTOM__">{t('playTypeCustom')}</option>}
-                  </select>
-                )}
-              </div>
-
-              <div>
-                <label
-                  htmlFor="play-tags-input"
-                  className="block text-xs font-medium text-sl-heading mb-1"
-                >
-                  {t('tagsLabel')}
-                </label>
-                <input
-                  id="play-tags-input"
-                  type="text"
-                  disabled={readOnly}
-                  value={tagsInput}
-                  onChange={(e) => {
-                    setTagsInput(e.target.value);
-                    markDirty();
-                  }}
-                  placeholder="red zone, 3rd down, pass"
-                  className="w-full rounded-lg border border-sl-border bg-sl-canvas px-3 py-1.5 text-xs text-sl-primary focus:border-sl-accent focus:outline-none disabled:opacity-70"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label
-                htmlFor="play-notes-textarea"
-                className="block text-xs font-medium text-sl-heading mb-1"
-              >
-                {t('coachingNotes')}
-              </label>
-              <textarea
-                id="play-notes-textarea"
-                rows={3}
-                disabled={readOnly}
-                value={notes}
-                onChange={(e) => {
-                  setNotes(e.target.value);
-                  markDirty();
-                }}
-                placeholder="Progression (1 → 2 → Checkdown), Protection-Call, Coaching-Punkte…"
-                className="w-full rounded-lg border border-sl-border bg-sl-canvas px-3 py-2 text-xs text-sl-primary focus:border-sl-accent focus:outline-none disabled:opacity-70"
-              />
-            </div>
-          </section>
         </div>
 
-        {/* Rechte Spalte: Schmale 2-Tab-Sidebar ("Spieler & Route" | "Aufgaben") */}
+        {/* Rechte Spalte: Einheitliche 2-Tab-Sidebar ("Grafik" | "Text") */}
         <aside className="rounded-xl border border-sl-border bg-sl-surface md:sticky md:top-4 md:max-h-[calc(100vh-5.5rem)] flex flex-col overflow-hidden">
           {!readOnly ? (
             <div className="grid grid-cols-2 border-b border-sl-border bg-sl-canvas/60 p-1 gap-1 shrink-0">
               <button
                 type="button"
-                onClick={() => setSidebarTab('playerRoute')}
+                onClick={() => setSidebarTab('graphics')}
                 className={`rounded-lg px-2 py-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                  sidebarTab === 'playerRoute'
+                  sidebarTab === 'graphics'
                     ? 'bg-sl-surface text-sl-heading border border-sl-border'
                     : 'text-sl-muted hover:text-sl-primary border border-transparent'
                 }`}
               >
-                {t('sidebarPlayerRoute')}
+                {t('sidebarGraphics')}
               </button>
               <button
                 type="button"
-                onClick={() => setSidebarTab('assignments')}
+                onClick={() => setSidebarTab('text')}
                 className={`rounded-lg px-2 py-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                  sidebarTab === 'assignments'
+                  sidebarTab === 'text'
                     ? 'bg-sl-surface text-sl-heading border border-sl-border'
                     : 'text-sl-muted hover:text-sl-primary border border-transparent'
                 }`}
@@ -1696,64 +1772,116 @@ export function FieldEditor({
           )}
 
           <div className="p-3 overflow-y-auto flex-1">
-            {sidebarTab === 'playerRoute' && !readOnly ? (
-              <RouteToolPanel
-                isOffense={isOffense}
-                primarySide={diagram.primarySide}
-                opposingSide={opposingSide}
-                opposingFormation={diagram.opposingFormation}
-                selectedPlayer={selectedPlayer}
-                maxHalfWidthYards={Math.round((formatDef.width / 2 - 1) * 2) / 2}
-                minPlayerYYards={fieldGeom.oppEndzoneBackY + 0.5}
-                maxPlayerYYards={fieldGeom.ownEndzoneBackY - 0.5}
-                drawingMode={drawingMode}
-                drawingRouteKind={drawingRouteKind}
-                draftWaypointCount={draftWaypoints.length}
-                drawModeOptions={drawModeOptions}
-                blockDirection={blockDirection}
-                manCoverageTag={manCoverageTag}
-                formatRouteLabel={formatRouteLabel}
-                t={t}
-                onSelectDrawMode={(kind) => {
-                  setDrawingRouteKind(kind);
-                  setDraftWaypoints([]);
-                  if (selectedPlayer && selectedPlayer.side === diagram.primarySide) {
-                    setPanMode(false);
-                    setDrawingMode(true);
-                  }
-                }}
-                onStartDrawing={() => {
-                  setPanMode(false);
-                  setDrawingMode(true);
-                  setDraftWaypoints([]);
-                }}
-                onFinishDrawing={handleFinishCustomRoute}
-                onCancelDrawing={() => {
-                  setDrawingMode(false);
-                  setDraftWaypoints([]);
-                }}
-                onMovePlayerCoords={handleMovePlayer}
-                onRenamePlayerLabel={handleRenamePlayerLabel}
-                onApplyRouteTemplate={handleApplyRouteTemplate}
-                onChangeRouteDepth={handleChangeRouteDepth}
-                onChangeBlockDirection={handleChangeBlockDirection}
-                onClearMotionOnly={handleClearMotionOnly}
-                onClearPostSnapOnly={handleClearPostSnapOnly}
-                onUpdateZone={handleUpdateZone}
-                onChangeManTag={handleChangeManTag}
-                onSetPlayerRotation={handleSetPlayerRotation}
-                onAddOpposingDummy={handleAddOpposingDummy}
-                onResetOpposingFormation={() =>
-                  handleToggleOpposingFormation(diagram.opposingFormation ?? '')
-                }
-                onRemoveOpposingDummy={handleRemoveOpposingDummy}
-              />
+            {sidebarTab === 'graphics' && !readOnly ? (
+              <div className="space-y-3">
+                {/* Oben: Allgemeine Zeichenwerkzeuge (immer sichtbar) */}
+                <GeneralToolPanel
+                  activeTool={activeAnnotationTool}
+                  strokeStyle={annStrokeStyle}
+                  color={annColor}
+                  strokeWidth={annStrokeWidth}
+                  filled={annFilled}
+                  draftPointCount={draftAnnotationPoints.length}
+                  selectedAnnotation={selectedAnnotation}
+                  locale={effectiveLocale}
+                  t={t}
+                  onSelectTool={handleSelectGeneralTool}
+                  onChangeStrokeStyle={setAnnStrokeStyle}
+                  onChangeColor={setAnnColor}
+                  onChangeStrokeWidth={setAnnStrokeWidth}
+                  onToggleFilled={() => setAnnFilled((prev) => !prev)}
+                  onFinishDraft={handleFinishGeneralPath}
+                  onCancelDraft={() => setDraftAnnotationPoints([])}
+                  onUpdateAnnotation={handleUpdateAnnotation}
+                  onDeleteAnnotation={handleDeleteAnnotation}
+                />
+
+                {/* Unten: Sportart-spezifische Werkzeuge (Football Routen, Blocks, Motion, Zonen) */}
+                <div className="space-y-2">
+                  <div className="text-[10px] font-semibold uppercase tracking-wide text-sl-muted">
+                    {t('sportToolsTitle')}
+                  </div>
+                  <RouteToolPanel
+                    isOffense={isOffense}
+                    primarySide={diagram.primarySide}
+                    opposingSide={opposingSide}
+                    opposingFormation={diagram.opposingFormation}
+                    selectedPlayer={selectedPlayer}
+                    maxHalfWidthYards={Math.round((formatDef.width / 2 - 1) * 2) / 2}
+                    minPlayerYYards={fieldGeom.oppEndzoneBackY + 0.5}
+                    maxPlayerYYards={fieldGeom.ownEndzoneBackY - 0.5}
+                    drawingMode={drawingMode}
+                    drawingRouteKind={drawingRouteKind}
+                    draftWaypointCount={draftWaypoints.length}
+                    drawModeOptions={drawModeOptions}
+                    blockDirection={blockDirection}
+                    manCoverageTag={manCoverageTag}
+                    formatRouteLabel={formatRouteLabel}
+                    t={t}
+                    onSelectDrawMode={(kind) => {
+                      setActiveAnnotationTool(null);
+                      setDraftAnnotationPoints([]);
+                      setDrawingRouteKind(kind);
+                      setDraftWaypoints([]);
+                      if (selectedPlayer && selectedPlayer.side === diagram.primarySide) {
+                        setPanMode(false);
+                        setDrawingMode(true);
+                      }
+                    }}
+                    onStartDrawing={() => {
+                      setActiveAnnotationTool(null);
+                      setDraftAnnotationPoints([]);
+                      setPanMode(false);
+                      setDrawingMode(true);
+                      setDraftWaypoints([]);
+                    }}
+                    onFinishDrawing={handleFinishCustomRoute}
+                    onCancelDrawing={() => {
+                      setDrawingMode(false);
+                      setDraftWaypoints([]);
+                    }}
+                    onMovePlayerCoords={handleMovePlayer}
+                    onRenamePlayerLabel={handleRenamePlayerLabel}
+                    onApplyRouteTemplate={handleApplyRouteTemplate}
+                    onChangeRouteDepth={handleChangeRouteDepth}
+                    onChangeBlockDirection={handleChangeBlockDirection}
+                    onClearMotionOnly={handleClearMotionOnly}
+                    onClearPostSnapOnly={handleClearPostSnapOnly}
+                    onUpdateZone={handleUpdateZone}
+                    onChangeManTag={handleChangeManTag}
+                    onSetPlayerRotation={handleSetPlayerRotation}
+                    onAddOpposingDummy={handleAddOpposingDummy}
+                    onResetOpposingFormation={() =>
+                      handleToggleOpposingFormation(diagram.opposingFormation ?? '')
+                    }
+                    onRemoveOpposingDummy={handleRemoveOpposingDummy}
+                  />
+                </div>
+              </div>
             ) : (
               <BlockEditor
                 blocks={blocks}
                 primaryPlayers={primaryPlayers}
                 assignments={assignments}
                 selectedPlayerId={selectedPlayerId}
+                footballMeta={{
+                  formationName,
+                  playType,
+                  tagsInput,
+                  playTypePresets,
+                  onChangeFormationName: (val) => {
+                    setFormationName(val);
+                    markDirty();
+                  },
+                  onChangePlayType: (val) => {
+                    setPlayType(val);
+                    markDirty();
+                  },
+                  onChangeTagsInput: (val) => {
+                    setTagsInput(val);
+                    markDirty();
+                  },
+                }}
                 readOnly={readOnly}
                 locale={effectiveLocale}
                 t={t}

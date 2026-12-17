@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   AlignLeft,
   ArrowDown,
@@ -8,6 +8,7 @@ import {
   ListChecks,
   Plus,
   Table2,
+  Tag,
   Trash2,
   X,
 } from 'lucide-react';
@@ -18,13 +19,26 @@ import {
   type BoardBlock,
   type BoardBlockKind,
 } from '../domain/blocks.ts';
+import { normalizePlayType, playTypeLabel } from '../domain/playTypes.ts';
+import { parseTags, tagLabel } from '../domain/tags.ts';
 import type { DiagramPlayer, PlayAssignment } from '../domain/types.ts';
+
+export interface FootballMetaBinding {
+  formationName: string;
+  playType: string;
+  tagsInput: string;
+  playTypePresets: ReadonlyArray<{ value: string; labelDe: string; labelEn: string }>;
+  onChangeFormationName: (value: string) => void;
+  onChangePlayType: (value: string) => void;
+  onChangeTagsInput: (value: string) => void;
+}
 
 interface BlockEditorProps {
   blocks: BoardBlock[];
   primaryPlayers: DiagramPlayer[];
   assignments: PlayAssignment[];
   selectedPlayerId: string | null;
+  footballMeta?: FootballMetaBinding;
   readOnly: boolean;
   locale: 'de' | 'en';
   t: (key: string) => string;
@@ -35,6 +49,7 @@ interface BlockEditorProps {
 }
 
 const BLOCK_KIND_ICON: Record<BoardBlockKind, React.ComponentType<{ className?: string }>> = {
+  football_meta: Tag,
   assignments: ListChecks,
   richtext: AlignLeft,
   table: Table2,
@@ -47,6 +62,7 @@ export function BlockEditor({
   primaryPlayers,
   assignments,
   selectedPlayerId,
+  footballMeta,
   readOnly,
   locale,
   t,
@@ -55,7 +71,10 @@ export function BlockEditor({
   onUpdateAssignment,
   onChangeBlocks,
 }: BlockEditorProps) {
+  const [customPlayTypeInput, setCustomPlayTypeInput] = useState(false);
+
   const hasAssignmentsBlock = blocks.some((b) => b.kind === 'assignments');
+  const hasFootballMetaBlock = blocks.some((b) => b.kind === 'football_meta');
   const canAddMore = !readOnly && blocks.length < MAX_BOARD_BLOCKS;
 
   const updateBlock = (id: string, updater: (block: BoardBlock) => BoardBlock) => {
@@ -85,10 +104,20 @@ export function BlockEditor({
     { kind: 'table', label: t('blockKindTable') },
     { kind: 'checklist', label: t('blockKindChecklist') },
     { kind: 'meta', label: t('blockKindMeta') },
+    ...(footballMeta && !hasFootballMetaBlock
+      ? [{ kind: 'football_meta' as const, label: t('blockKindFootballMeta') }]
+      : []),
     ...(!hasAssignmentsBlock
       ? [{ kind: 'assignments' as const, label: t('blockKindAssignments') }]
       : []),
   ];
+
+  const normalizedPlayType = footballMeta ? normalizePlayType(footballMeta.playType) : '';
+  const isCustomPlayTypeExisting = Boolean(
+    footballMeta &&
+      normalizedPlayType !== '' &&
+      !footballMeta.playTypePresets.some((p) => p.value === normalizedPlayType)
+  );
 
   return (
     <div className="space-y-3">
@@ -155,6 +184,125 @@ export function BlockEditor({
                 </div>
               )}
             </div>
+
+            {/* Block-Inhalt: Football-Metadaten (Formation, Play-Type, Tags) */}
+            {block.kind === 'football_meta' && footballMeta && (
+              <div className="space-y-2">
+                <div>
+                  <label
+                    htmlFor={`meta-formation-${block.id}`}
+                    className="block text-[10px] font-medium text-sl-muted mb-0.5"
+                  >
+                    Formation
+                  </label>
+                  {readOnly ? (
+                    <div className="text-xs text-sl-primary">
+                      {footballMeta.formationName || '—'}
+                    </div>
+                  ) : (
+                    <input
+                      id={`meta-formation-${block.id}`}
+                      type="text"
+                      value={footballMeta.formationName}
+                      onChange={(e) => footballMeta.onChangeFormationName(e.target.value)}
+                      className="w-full rounded-md border border-sl-border bg-sl-surface px-2 py-1 text-xs text-sl-primary focus:border-sl-accent focus:outline-none"
+                    />
+                  )}
+                </div>
+
+                <div>
+                  <label
+                    htmlFor={`meta-playtype-${block.id}`}
+                    className="block text-[10px] font-medium text-sl-muted mb-0.5"
+                  >
+                    {t('playTypeLabel')}
+                  </label>
+                  {readOnly ? (
+                    <div className="text-xs text-sl-primary">
+                      {playTypeLabel(footballMeta.playType, locale) || '—'}
+                    </div>
+                  ) : customPlayTypeInput ? (
+                    <div className="flex items-center gap-1">
+                      <input
+                        id={`meta-playtype-${block.id}`}
+                        type="text"
+                        maxLength={40}
+                        value={footballMeta.playType}
+                        onChange={(e) => footballMeta.onChangePlayType(e.target.value)}
+                        placeholder="z. B. Goal-Line Run"
+                        className="w-full rounded-md border border-sl-border bg-sl-surface px-2 py-1 text-xs text-sl-primary focus:border-sl-accent focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setCustomPlayTypeInput(false)}
+                        className="rounded-md border border-sl-border px-1.5 py-1 text-xs text-sl-muted hover:text-sl-primary"
+                        title={t('cancel')}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ) : (
+                    <select
+                      id={`meta-playtype-${block.id}`}
+                      value={normalizedPlayType}
+                      onChange={(e) => {
+                        if (e.target.value === '__CUSTOM__') {
+                          setCustomPlayTypeInput(true);
+                          return;
+                        }
+                        footballMeta.onChangePlayType(e.target.value);
+                      }}
+                      className="w-full rounded-md border border-sl-border bg-sl-surface px-2 py-1 text-xs text-sl-primary focus:border-sl-accent focus:outline-none"
+                    >
+                      <option value="">{t('playTypeNone')}</option>
+                      {footballMeta.playTypePresets.map((preset) => (
+                        <option key={preset.value} value={preset.value}>
+                          {locale === 'en' ? preset.labelEn : preset.labelDe}
+                        </option>
+                      ))}
+                      {isCustomPlayTypeExisting && (
+                        <option value={normalizedPlayType}>{normalizedPlayType}</option>
+                      )}
+                      <option value="__CUSTOM__">{t('playTypeCustom')}</option>
+                    </select>
+                  )}
+                </div>
+
+                <div>
+                  <label
+                    htmlFor={`meta-tags-${block.id}`}
+                    className="block text-[10px] font-medium text-sl-muted mb-0.5"
+                  >
+                    {t('tagsLabel')}
+                  </label>
+                  {readOnly ? (
+                    <div className="flex flex-wrap gap-1">
+                      {parseTags(footballMeta.tagsInput).length > 0 ? (
+                        parseTags(footballMeta.tagsInput).map((tag) => (
+                          <span
+                            key={tag}
+                            className="rounded border border-sl-border bg-sl-surface px-1.5 py-0.5 text-[10px] text-sl-primary"
+                          >
+                            {tagLabel(tag)}
+                          </span>
+                        ))
+                      ) : (
+                        <span className="text-xs text-sl-muted">—</span>
+                      )}
+                    </div>
+                  ) : (
+                    <input
+                      id={`meta-tags-${block.id}`}
+                      type="text"
+                      value={footballMeta.tagsInput}
+                      onChange={(e) => footballMeta.onChangeTagsInput(e.target.value)}
+                      placeholder="red zone, 3rd down, pass"
+                      className="w-full rounded-md border border-sl-border bg-sl-surface px-2 py-1 text-xs text-sl-primary focus:border-sl-accent focus:outline-none"
+                    />
+                  )}
+                </div>
+              </div>
+            )}
 
             {/* Block-Inhalt: Live Spieler-Assignments */}
             {block.kind === 'assignments' && (

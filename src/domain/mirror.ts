@@ -4,6 +4,7 @@
  * Quelle: https://github.com/AdrianMelendez/obsidian-football-playbook
  */
 
+import { mirrorAnnotations } from './annotations.ts';
 import type { BallHash, BoardBlock, DiagramRoute, PlayAssignment, PlayDiagram } from './types.ts';
 
 const SWAP: Record<string, string> = {
@@ -81,6 +82,9 @@ export function mirrorDiagram(diagram: PlayDiagram): PlayDiagram {
         ...(p.route ? { route: mirrorRoute(p.route, flipNum) } : {}),
       };
     }),
+    ...(diagram.annotations && diagram.annotations.length > 0
+      ? { annotations: mirrorAnnotations(diagram.annotations, swapSides) }
+      : {}),
   };
 }
 

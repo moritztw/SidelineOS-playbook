@@ -5,9 +5,24 @@
  * - y = 0 ist die Line of Scrimmage (+y = Offense-Backfield, -y = Downfield/Defense)
  */
 
+import type {
+  AnnotationKind,
+  AnnotationPathKind,
+  AnnotationShapeKind,
+  AnnotationStrokeStyle,
+  DiagramAnnotation,
+} from './annotations.ts';
 import type { BoardBlock, BoardBlockKind } from './blocks.ts';
 
-export type { BoardBlock, BoardBlockKind };
+export type {
+  AnnotationKind,
+  AnnotationPathKind,
+  AnnotationShapeKind,
+  AnnotationStrokeStyle,
+  BoardBlock,
+  BoardBlockKind,
+  DiagramAnnotation,
+};
 
 export type PlayFormatKey = '11-man tackle' | '9-man tackle' | '5v5 flag';
 export type PlaySide = 'offense' | 'defense' | 'special_teams';
@@ -114,6 +129,8 @@ export interface PlayDiagram {
   /** Vertikaler Ausschnitts-Versatz der Sicht in Yards (geclampt auf reale Feldgrenzen) */
   viewOffsetY?: number;
   players: DiagramPlayer[];
+  /** Sportart-unabhängige Grafik-Annotationen (Pfeil, Linie, T-Linie, Text, Nr.-Badge, Formen) */
+  annotations?: DiagramAnnotation[];
 }
 
 export interface PlayAssignment {

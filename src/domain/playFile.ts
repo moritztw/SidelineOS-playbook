@@ -151,7 +151,8 @@ export function serializePlayMarkdown(play: {
     typeof play.surfaceId === 'string' && play.surfaceId.trim().length > 0
       ? play.surfaceId.trim().slice(0, 48)
       : undefined;
-  const useV2 = hasExtendedBlocks || Boolean(customSurface);
+  const hasAnnotations = Boolean(play.diagram.annotations && play.diagram.annotations.length > 0);
+  const useV2 = hasExtendedBlocks || Boolean(customSurface) || hasAnnotations;
 
   const lines: string[] = [
     '---',

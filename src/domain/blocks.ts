@@ -8,7 +8,19 @@
  * - `meta`: Steckbrief / Kennzahlen (Dauer, Spielerzahl, Ziel, Intensität)
  */
 
-export type BoardBlockKind = 'assignments' | 'richtext' | 'table' | 'checklist' | 'meta';
+export type BoardBlockKind =
+  | 'football_meta'
+  | 'assignments'
+  | 'richtext'
+  | 'table'
+  | 'checklist'
+  | 'meta';
+
+export interface FootballMetaBlock {
+  id: string;
+  kind: 'football_meta';
+  title: string;
+}
 
 export interface AssignmentsBlock {
   id: string;
@@ -57,6 +69,7 @@ export interface MetaBlock {
 }
 
 export type BoardBlock =
+  | FootballMetaBlock
   | AssignmentsBlock
   | RichTextBlock
   | TableBlock
@@ -101,6 +114,12 @@ export function createDefaultBlock(
   const id = createBlockId('blk');
 
   switch (kind) {
+    case 'football_meta':
+      return {
+        id,
+        kind: 'football_meta',
+        title: isEn ? 'Football Details' : 'Football-Details',
+      };
     case 'assignments':
       return {
         id,
@@ -171,6 +190,15 @@ export function sanitizeBlocks(raw: unknown): BoardBlock[] {
       id = `${id}_${out.length + 1}`.slice(0, 40);
     }
     seenIds.add(id);
+
+    if (kind === 'football_meta') {
+      out.push({
+        id,
+        kind: 'football_meta',
+        title: stripControlChars(rec.title, MAX_TITLE_LEN) || 'Football-Details',
+      });
+      continue;
+    }
 
     if (kind === 'assignments') {
       out.push({
@@ -259,23 +287,41 @@ export function sanitizeBlocks(raw: unknown): BoardBlock[] {
 
 /**
  * Liefert die im Editor/Druck anzuzeigenden Blöcke mit voller v1-Abwärtskompatibilität:
- * Besitzt ein Play noch keine expliziten Blöcke, wird automatisch der Live-Assignments-Block
- * eingeblendet (genau wie der bisherige Aufgaben-Tab).
+ * Besitzt ein Play noch keine expliziten Blöcke, werden automatisch Football-Details
+ * (Formation, Play-Type, Tags) + Live-Assignments eingeblendet; vorhandene Legacy-Notizen
+ * werden verlustfrei als Freitext-Block übernommen.
  */
 export function resolveVisibleBlocks(
   blocks: readonly BoardBlock[] | undefined,
-  locale: 'de' | 'en' = 'de'
+  locale: 'de' | 'en' = 'de',
+  options?: { legacyNotes?: string }
 ): BoardBlock[] {
   if (Array.isArray(blocks) && blocks.length > 0) {
     return sanitizeBlocks(blocks);
   }
-  return [
+  const isEn = locale === 'en';
+  const defaults: BoardBlock[] = [
+    {
+      id: 'blk_football_meta_default',
+      kind: 'football_meta',
+      title: isEn ? 'Football Details' : 'Football-Details',
+    },
     {
       id: 'blk_assignments_default',
       kind: 'assignments',
-      title: locale === 'en' ? 'Player Assignments' : 'Spieler-Assignments',
+      title: isEn ? 'Player Assignments' : 'Spieler-Assignments',
     },
   ];
+  const legacy = typeof options?.legacyNotes === 'string' ? options.legacyNotes.trim() : '';
+  if (legacy) {
+    defaults.push({
+      id: 'blk_legacy_notes',
+      kind: 'richtext',
+      title: isEn ? 'Coaching Notes' : 'Coaching-Notizen',
+      content: legacy,
+    });
+  }
+  return defaults;
 }
 
 function escapeMarkdownCell(value: string): string {
@@ -289,7 +335,7 @@ function escapeMarkdownCell(value: string): string {
 export function renderBlocksToMarkdown(blocks: readonly BoardBlock[]): string[] {
   const lines: string[] = [];
   for (const block of blocks) {
-    if (block.kind === 'assignments') continue;
+    if (block.kind === 'assignments' || block.kind === 'football_meta') continue;
     const title = block.title.replace(/\r?\n/g, ' ').trim() || 'Modul';
 
     if (block.kind === 'richtext') {
@@ -343,7 +389,7 @@ export function formatBlocksPlainText(blocks: readonly BoardBlock[] | undefined)
   const sections: string[] = [];
 
   for (const block of blocks) {
-    if (block.kind === 'assignments') continue;
+    if (block.kind === 'assignments' || block.kind === 'football_meta') continue;
     if (block.kind === 'richtext') {
       if (!block.content.trim()) continue;
       sections.push(`${block.title}\n${block.content.trim()}`);

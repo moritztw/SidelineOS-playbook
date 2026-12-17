@@ -3,6 +3,7 @@
  * Schützt vor fehlerhaften/manipulierten Dateien, übergroßen Payloads und unsicheren Strings.
  */
 
+import { sanitizeAnnotations } from './annotations.ts';
 import { sanitizeBlocks } from './blocks.ts';
 import {
   clampFieldSpanYards,
@@ -164,6 +165,7 @@ export function sanitizeDiagram(raw: unknown, fallbackFormat: PlayFormatKey): Pl
   const flipVertical = d.flipVertical === true ? true : undefined;
   const rawOffset = finiteNumber(d.viewOffsetY, -MAX_VIEW_OFFSET_Y, MAX_VIEW_OFFSET_Y);
   const viewOffsetY = rawOffset !== null && rawOffset !== 0 ? rawOffset : undefined;
+  const annotations = sanitizeAnnotations(d.annotations);
   return {
     format,
     primarySide,
@@ -176,6 +178,7 @@ export function sanitizeDiagram(raw: unknown, fallbackFormat: PlayFormatKey): Pl
     ...(flipVertical ? { flipVertical } : {}),
     ...(viewOffsetY !== undefined ? { viewOffsetY } : {}),
     players,
+    ...(annotations.length > 0 ? { annotations } : {}),
   };
 }
 

@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  buildWavySvgPath,
+  MAX_DIAGRAM_ANNOTATIONS,
+  nextBadgeNumber,
+  sanitizeAnnotations,
+} from '../src/domain/annotations.ts';
+import {
   createDefaultBlock,
   formatBlocksPlainText,
   MAX_BOARD_BLOCKS,
@@ -1248,10 +1254,18 @@ test('GitHub-Client: AES-256-GCM Token-Verschlüsselung, Public-Browse & atomare
 });
 
 test('Paket 2: Modulare Text-Blöcke, sidelineos-play/v2 Roundtrip, v1-Kompatibilität, Spiegelung & Export', () => {
-  // v1-Fallback liefert standardmäßig den Assignments-Block
+  // v1-Fallback liefert standardmäßig Football-Details + Assignments sowie migrierte Legacy-Notizen
   const fallback = resolveVisibleBlocks(undefined, 'de');
-  assert.equal(fallback.length, 1);
-  assert.equal(fallback[0].kind, 'assignments');
+  assert.equal(fallback.length, 2);
+  assert.equal(fallback[0].kind, 'football_meta');
+  assert.equal(fallback[1].kind, 'assignments');
+
+  const fallbackWithNotes = resolveVisibleBlocks(undefined, 'de', {
+    legacyNotes: 'Read: Safety -> Flat',
+  });
+  assert.equal(fallbackWithNotes.length, 3);
+  assert.equal(fallbackWithNotes[2].kind, 'richtext');
+  assert.equal(fallbackWithNotes[2].content, 'Read: Safety -> Flat');
 
   // Sanitization bereinigt Steuerzeichen, doppelte IDs, ungültige Typen und begrenzt Blockanzahl
   const oversized = Array.from({ length: MAX_BOARD_BLOCKS + 5 }, (_, idx) => ({
@@ -1418,6 +1432,211 @@ test('Paket 2: Modulare Text-Blöcke, sidelineos-play/v2 Roundtrip, v1-Kompatibi
   assert.equal(parsedBundle.bundle.plays[0].blocks?.length, 5);
   assert.equal(parsedBundle.bundle.plays[0].surfaceId, 'football:5v5-flag');
 });
+
+test('Paket 3: Allgemeine Grafik-Annotationen (Pfeil, Linie, T-Linie, Text, Nr., Formen), Spiegelung, v2-Roundtrip & football_meta', () => {
+  // nextBadgeNumber vergibt laufende Nummern ab 1
+  assert.equal(nextBadgeNumber([]), 1);
+  assert.equal(
+    nextBadgeNumber([
+      { id: 'b1', kind: 'badge', x: 0, y: 0, number: 1 },
+      { id: 'b2', kind: 'badge', x: 2, y: 0, number: 3 },
+    ]),
+    4
+  );
+
+  // Wellenpfad erzeugt gültigen SVG-Pfad mit kubischen/quadratischen Segmenten
+  const wavy = buildWavySvgPath([
+    [0, 0],
+    [100, 0],
+  ]);
+  assert.ok(wavy.startsWith('M 0.0 0.0'));
+  assert.ok(wavy.includes(' Q '));
+
+  // Sanitization: alle 8 Typen, Stroke-Styles, Farb-Validierung, Clamping & Mengenlimit
+  const rawAnnotations = [
+    {
+      id: 'ann_arrow',
+      kind: 'arrow',
+      strokeStyle: 'wavy',
+      color: '#38bdf8',
+      strokeWidth: 3.5,
+      points: [
+        [-10, 2],
+        [-5, -8],
+      ],
+    },
+    {
+      id: 'ann_line',
+      kind: 'line',
+      strokeStyle: 'dashed',
+      color: 'javascript:alert(1)', // ungültige Farbe -> fällt auf Default zurück
+      points: [
+        [0, 0],
+        [8, -6],
+      ],
+    },
+    {
+      id: 'ann_tbar',
+      kind: 'tbar',
+      strokeStyle: 'solid',
+      points: [
+        [4, 1],
+        [4, -4],
+      ],
+    },
+    {
+      id: 'ann_text',
+      kind: 'text',
+      x: -6,
+      y: -5,
+      text: 'Read\u0000 Links',
+      fontSize: 99, // wird auf 28 geclampt
+    },
+    {
+      id: 'ann_badge',
+      kind: 'badge',
+      x: 5,
+      y: -3,
+      number: 2,
+    },
+    {
+      id: 'ann_rect',
+      kind: 'rect',
+      x: -8,
+      y: -6,
+      width: 10,
+      height: 5,
+      strokeStyle: 'dashed',
+      filled: true,
+    },
+    {
+      id: 'ann_tri',
+      kind: 'triangle',
+      x: 7,
+      y: -7,
+      width: 6,
+      height: 6,
+      strokeStyle: 'wavy',
+    },
+    {
+      id: 'ann_ell',
+      kind: 'ellipse',
+      x: 0,
+      y: -10,
+      width: 12,
+      height: 4,
+      strokeStyle: 'solid',
+      filled: true,
+    },
+    { id: 'invalid_kind', kind: 'script_tag', x: 0, y: 0 },
+  ];
+
+  const sanitized = sanitizeAnnotations(rawAnnotations);
+  assert.equal(sanitized.length, 8);
+  assert.equal(sanitized[0].kind, 'arrow');
+  assert.equal(sanitized[0].strokeStyle, 'wavy');
+  assert.equal(sanitized[1].color, undefined); // Ungültige Farbe wird verworfen (Renderer nutzt Default)
+  assert.equal(sanitized[3].text, 'Read Links');
+  assert.equal(sanitized[3].fontSize, 28);
+  assert.equal(sanitized[5].filled, true);
+  assert.equal(sanitized[6].strokeStyle, 'wavy');
+
+  // Mengenlimit (MAX_DIAGRAM_ANNOTATIONS = 60) + Duplikat-ID-Schutz
+  const tooMany = Array.from({ length: MAX_DIAGRAM_ANNOTATIONS + 10 }, (_, idx) => ({
+    id: idx < 2 ? 'dup_id' : `b_${idx}`,
+    kind: 'badge',
+    x: 0,
+    y: 0,
+    number: idx + 1,
+  }));
+  const capped = sanitizeAnnotations(tooMany);
+  assert.equal(capped.length, MAX_DIAGRAM_ANNOTATIONS);
+  assert.notEqual(capped[0].id, capped[1].id);
+
+  // mirrorDiagram spiegelt alle Annotationen entlang X und tauscht Links/Rechts in Text-Labels
+  const { diagram, assignments } = buildInitialDiagram({
+    format: '5v5 flag',
+    primarySide: 'offense',
+    primaryPlayers: FORMATS['5v5 flag'].offense['Spread 2x1'],
+    ballHash: 'middle',
+  });
+  const withAnnotations = { ...diagram, annotations: sanitized };
+  const mirrored = mirrorDiagram(withAnnotations);
+  assert.equal(mirrored.annotations?.length, 8);
+  assert.equal(mirrored.annotations?.[0].points[0][0], 10);
+  assert.equal(mirrored.annotations?.[3].x, 6);
+  assert.equal(mirrored.annotations?.[3].text, 'Read Rechts');
+  assert.equal(mirrored.annotations?.[4].x, -5);
+  assert.equal(mirrored.annotations?.[5].x, 8);
+
+  // football_meta-Block wird validiert, im Markdown/Plaintext nicht gedoppelt und im v2-Format erhalten
+  const blocksWithMeta = sanitizeBlocks([
+    createDefaultBlock('football_meta', 'de'),
+    createDefaultBlock('assignments', 'de'),
+    { id: 'blk_note', kind: 'richtext', title: 'Freitext', content: 'Timing beachten' },
+  ]);
+  assert.equal(blocksWithMeta.length, 3);
+  assert.equal(blocksWithMeta[0].kind, 'football_meta');
+  assert.ok(!formatBlocksPlainText(blocksWithMeta).includes('Football-Details'));
+
+  // serializePlayMarkdown wechselt wegen annotations automatisch auf sidelineos-play/v2
+  const mdAnnOnly = serializePlayMarkdown({
+    id: 'pl_ann_only',
+    name: 'Box Drill',
+    season: '2026',
+    side: 'offense',
+    formationName: 'Spread 2x1',
+    ballHash: 'middle',
+    tags: [],
+    diagram: withAnnotations,
+    notes: '',
+    assignments,
+  });
+  assert.match(mdAnnOnly, /schema: sidelineos-play\/v2/);
+  const parsedAnn = parsePlayMarkdown(mdAnnOnly, '5v5 flag');
+  assert.equal(parsedAnn.schemaVersion, 2);
+  assert.equal(parsedAnn.diagram.annotations?.length, 8);
+  assert.equal(parsedAnn.diagram.annotations?.[0].strokeStyle, 'wavy');
+  assert.equal(parsedAnn.diagram.annotations?.[4].number, 2);
+
+  // Playbook-Bundle erhält diagram.annotations & football_meta verlustfrei
+  const now = '2026-01-01T00:00:00.000Z';
+  const bundle = createPlaybookBundle({
+    playbook: {
+      id: 'pb_ann',
+      season: '2026',
+      name: 'Grafik-Test',
+      format: '5v5 flag',
+      unit: 'OFFENSE',
+      description: '',
+      createdAt: now,
+      updatedAt: now,
+    },
+    plays: [
+      {
+        id: 'pl_ann_only',
+        playbookId: 'pb_ann',
+        season: '2026',
+        name: 'Box Drill',
+        side: 'offense',
+        formationName: 'Spread 2x1',
+        ballHash: 'middle',
+        tags: [],
+        diagram: withAnnotations,
+        notes: '',
+        assignments,
+        blocks: blocksWithMeta,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ],
+    customFormations: [],
+  });
+  const parsedBundle = parsePlaybookBundle(JSON.stringify(bundle));
+  assert.equal(parsedBundle.bundle.plays[0].diagram.annotations?.length, 8);
+  assert.equal(parsedBundle.bundle.plays[0].blocks?.[0].kind, 'football_meta');
+});
+
 
 
 

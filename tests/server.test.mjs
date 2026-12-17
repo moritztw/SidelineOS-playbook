@@ -231,8 +231,9 @@ test('DB-First 1-Request & sidelineos-play/v2: Textmodule speichern, spiegeln, e
   assert.equal(playRes.status, 201);
   const playId = playRes.body.play.id;
 
-  // 1-Request-Update mit allen 5 Textmodul-Arten + surfaceId
+  // 1-Request-Update mit allen Textmodul-Arten (inkl. football_meta), allgemeinen Grafik-Annotationen + surfaceId
   const blocks = [
+    { id: 'b0', kind: 'football_meta', title: 'Football-Details' },
     { id: 'b1', kind: 'assignments', title: 'Spieler-Assignments' },
     { id: 'b2', kind: 'richtext', title: 'Reads Rechts', content: 'Erst rechts lesen, dann links.' },
     {
@@ -255,15 +256,57 @@ test('DB-First 1-Request & sidelineos-play/v2: Textmodule speichern, spiegeln, e
       entries: [{ key: 'Dauer', value: '10 Min.' }],
     },
   ];
+  const updatedDiagram = {
+    ...playRes.body.play.diagram,
+    annotations: [
+      {
+        id: 'ann_1',
+        kind: 'arrow',
+        strokeStyle: 'wavy',
+        color: '#38bdf8',
+        points: [
+          [-6, 1],
+          [-2, -7],
+        ],
+      },
+      {
+        id: 'ann_2',
+        kind: 'text',
+        x: 4,
+        y: -5,
+        text: 'Fenster rechts',
+      },
+      {
+        id: 'ann_3',
+        kind: 'badge',
+        x: -3,
+        y: -4,
+        number: 1,
+      },
+      {
+        id: 'ann_4',
+        kind: 'rect',
+        x: 5,
+        y: -8,
+        width: 8,
+        height: 4,
+        strokeStyle: 'dashed',
+        filled: true,
+      },
+    ],
+  };
   const putRes = await backendPlugin.handleRequest(
     req('PUT', `/plays/${playId}`, {
+      diagram: updatedDiagram,
       blocks,
       surfaceId: 'football:5v5-flag',
     }),
     staffCtx
   );
   assert.equal(putRes.status, 200);
-  assert.equal(putRes.body.play.blocks?.length, 5);
+  assert.equal(putRes.body.play.blocks?.length, 6);
+  assert.equal(putRes.body.play.blocks?.[0].kind, 'football_meta');
+  assert.equal(putRes.body.play.diagram.annotations?.length, 4);
   assert.equal(putRes.body.play.surfaceId, 'football:5v5-flag');
 
   // Kanonische .play.md liegt atomar in der DB im v2-Format vor
@@ -272,26 +315,32 @@ test('DB-First 1-Request & sidelineos-play/v2: Textmodule speichern, spiegeln, e
   assert.match(fileRes.body.markdown, /schema: sidelineos-play\/v2/);
   assert.match(fileRes.body.markdown, /surface: "football:5v5-flag"/);
   assert.match(fileRes.body.markdown, /```play-blocks/);
+  assert.match(fileRes.body.markdown, /"annotations":\s*\[/);
 
-  // Re-Import der v2 .play.md stellt alle Textmodule verlustfrei wieder her
+  // Re-Import der v2 .play.md stellt alle Textmodule & Grafik-Annotationen verlustfrei wieder her
   const reimportRes = await backendPlugin.handleRequest(
     req('POST', `/playbooks/${pbId}/plays/import-file`, { rawMarkdown: fileRes.body.markdown }),
     staffCtx
   );
   assert.equal(reimportRes.status, 201);
-  assert.equal(reimportRes.body.play.blocks?.length, 5);
+  assert.equal(reimportRes.body.play.blocks?.length, 6);
+  assert.equal(reimportRes.body.play.diagram.annotations?.length, 4);
+  assert.equal(reimportRes.body.play.diagram.annotations?.[0].strokeStyle, 'wavy');
   assert.equal(reimportRes.body.play.surfaceId, 'football:5v5-flag');
 
-  // Spiegeln spiegelt auch die Inhalte der Textmodule
+  // Spiegeln spiegelt sowohl die Inhalte der Textmodule als auch alle Grafik-Annotationen
   const mirroredRes = await backendPlugin.handleRequest(
     req('POST', `/plays/${playId}/mirror`, {}),
     staffCtx
   );
   assert.equal(mirroredRes.status, 201);
-  assert.equal(mirroredRes.body.play.blocks?.[1].title, 'Reads Links');
-  assert.equal(mirroredRes.body.play.blocks?.[1].content, 'Erst links lesen, dann rechts.');
+  assert.equal(mirroredRes.body.play.blocks?.[2].title, 'Reads Links');
+  assert.equal(mirroredRes.body.play.blocks?.[2].content, 'Erst links lesen, dann rechts.');
+  assert.equal(mirroredRes.body.play.diagram.annotations?.[0].points[0][0], 6);
+  assert.equal(mirroredRes.body.play.diagram.annotations?.[1].text, 'Fenster links');
+  assert.equal(mirroredRes.body.play.diagram.annotations?.[3].x, -5);
 
-  // Klonen in einen anderen Space überträgt blocks & surfaceId mit
+  // Klonen in einen anderen Space überträgt blocks, annotations & surfaceId mit
   const cloneRes = await backendPlugin.handleRequest(
     req('POST', `/playbooks/${pbId}/clone`, {
       targetScopeType: 'space',
@@ -307,7 +356,14 @@ test('DB-First 1-Request & sidelineos-play/v2: Textmodule speichern, spiegeln, e
     spaceBCtx
   );
   assert.equal(clonedPlays.status, 200);
-  assert.ok(clonedPlays.body.plays.some((p) => p.blocks?.length === 5 && p.surfaceId === 'football:5v5-flag'));
+  assert.ok(
+    clonedPlays.body.plays.some(
+      (p) =>
+        p.blocks?.length === 6 &&
+        p.diagram.annotations?.length === 4 &&
+        p.surfaceId === 'football:5v5-flag'
+    )
+  );
 });
 
 test('SDK v3.0 RBAC & Schreibschutz: MEMBER/GUEST (403), userTags-Filter, ARCHIVED (409) und LOCKED (423)', async () => {
