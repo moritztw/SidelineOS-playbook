@@ -117,13 +117,17 @@ export interface PlayAssignment {
   text: string;
 }
 
-export type PlaybookScopeType = 'user' | 'club' | 'team';
+export type PlaybookScopeType = 'user' | 'space';
 export type PlaybookVisibility = 'private' | 'public_profile' | 'shared_users';
+export type BookType = 'playbook' | 'drillbook' | 'tactics';
+export type SportId = 'football' | 'soccer' | 'universal';
 
 export interface WorkspaceTarget {
   scopeType: PlaybookScopeType;
   scopeId: string;
   label: string;
+  spaceKind?: string;
+  depth?: number;
   isCurrent: boolean;
   canWrite: boolean;
 }
@@ -135,6 +139,9 @@ export interface PlaybookRecord {
   scopeId?: string;
   season: string;
   name: string;
+  bookType?: BookType;
+  sport?: SportId;
+  defaultSurface?: string;
   format: PlayFormatKey;
   unit: PlayUnit;
   description: string;

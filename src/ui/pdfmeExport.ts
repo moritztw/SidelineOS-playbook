@@ -9,7 +9,7 @@ export interface PdfmeTemplateField {
 
 export interface PdfmeExportTemplate {
   id: string;
-  scopeType: 'user' | 'club' | 'team';
+  scopeType: 'user' | 'space' | 'club' | 'team';
   name: string;
   description?: string;
   category?: string;
@@ -29,29 +29,42 @@ export interface PdfmeDiscoveryResult {
 export const PDFME_MAX_RECORDS_PER_EXPORT = 50;
 
 /**
- * Bestimmt den Gateway-Basis-Pfad für `sidelineos-pdfme` v0.4.0 anhand des aktiven Scopes.
+ * Bestimmt den Gateway-Basis-Pfad für `sidelineos-pdfme` (SDK v3.0) anhand des aktiven Scopes.
  */
 export function buildPdfmeExportBase(runtime: PlaybookExportRuntimeInfo): string {
-  if (runtime.scopeType === 'user' || (!runtime.clubId && !runtime.teamId)) {
-    return '/api/v2/plugins/pdfme/me/export';
+  const spaceId = runtime.spaceId || (runtime.scopeType === 'space' ? runtime.scopeId : null);
+  if (runtime.scopeType === 'user' || !spaceId) {
+    return '/api/v3/plugins/pdfme/me/export';
   }
-  if (runtime.teamId) {
-    return `/api/v2/plugins/pdfme/teams/${encodeURIComponent(runtime.teamId)}/export`;
-  }
-  return `/api/v2/plugins/pdfme/clubs/${encodeURIComponent(runtime.clubId!)}/export`;
+  return `/api/v3/plugins/pdfme/spaces/${encodeURIComponent(spaceId)}/export`;
 }
 
 /**
  * Leitet die Browser-Route der `pdfme`-App für den Handoff (`?handoff=...`) aus der aktuellen URL ab.
  */
-export function resolvePdfmeAppUrl(openQuery: string, currentPathname?: string): string {
+export function resolvePdfmeAppUrl(
+  openQuery: string,
+  currentPathname?: string,
+  runtime?: PlaybookExportRuntimeInfo
+): string {
   const query = openQuery.startsWith('?') ? openQuery : `?${openQuery}`;
   const path = currentPathname ?? (typeof window !== 'undefined' ? window.location.pathname : '');
-  const replaced = path.replace(/\/playbook(\/.*)?$/, '/pdfme');
-  if (replaced !== path && replaced.endsWith('/pdfme')) {
-    return `${replaced}${query}`;
+
+  const replacedModule = path.replace(/\/modules\/playbook(\/.*)?$/, '/modules/pdfme');
+  if (replacedModule !== path && replacedModule.endsWith('/modules/pdfme')) {
+    return `${replacedModule}${query}`;
   }
-  return `/app/pdfme${query}`;
+
+  const replacedLegacy = path.replace(/\/playbook(\/.*)?$/, '/pdfme');
+  if (replacedLegacy !== path && replacedLegacy.endsWith('/pdfme')) {
+    return `${replacedLegacy}${query}`;
+  }
+
+  const spaceId = runtime?.spaceId || (runtime?.scopeType === 'space' ? runtime.scopeId : null);
+  if (spaceId) {
+    return `/spaces/${encodeURIComponent(spaceId)}/modules/pdfme${query}`;
+  }
+  return `/modules/pdfme${query}`;
 }
 
 /**
@@ -90,7 +103,7 @@ export async function fetchPdfmeTemplates(
   }
 }
 
-async function postWithArchiveFallback(
+async function postWithReadOnlyFallback(
   runtime: PlaybookExportRuntimeInfo,
   subPath: string,
   payload: unknown,
@@ -106,9 +119,11 @@ async function postWithArchiveFallback(
 
   let res = await fetchImpl(`${base}${subPath}`, init);
 
-  // Archivierte Teams blockieren POST auf /teams/:id mit 409 -> Fallback auf /me für persönliche Vorlagen
-  if (res.status === 409 && runtime.teamId) {
-    res = await fetchImpl(`/api/v2/plugins/pdfme/me/export${subPath}`, init);
+  // Archivierte (409) oder gesperrte (423) Spaces blockieren POST auf /spaces/:id -> Fallback auf /me
+  const hasSpaceScope =
+    runtime.scopeType === 'space' && Boolean(runtime.spaceId || runtime.scopeId);
+  if ((res.status === 409 || res.status === 423) && hasSpaceScope) {
+    res = await fetchImpl(`/api/v3/plugins/pdfme/me/export${subPath}`, init);
   }
   return res;
 }
@@ -134,7 +149,7 @@ export async function renderPdfmeDirectPdf(
     );
   }
 
-  const res = await postWithArchiveFallback(
+  const res = await postWithReadOnlyFallback(
     runtime,
     `/templates/${encodeURIComponent(params.templateId)}/render`,
     {
@@ -191,7 +206,7 @@ export async function createPdfmeHandoff(
     );
   }
 
-  const res = await postWithArchiveFallback(
+  const res = await postWithReadOnlyFallback(
     runtime,
     '/handoffs',
     {
@@ -220,7 +235,7 @@ export async function createPdfmeHandoff(
   return {
     handoffId: data.handoffId,
     openQuery: data.openQuery,
-    targetUrl: resolvePdfmeAppUrl(data.openQuery),
+    targetUrl: resolvePdfmeAppUrl(data.openQuery, undefined, runtime),
     expiresAt: data.expiresAt,
   };
 }

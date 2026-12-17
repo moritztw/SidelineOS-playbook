@@ -1,28 +1,32 @@
 {
   "id": "playbook",
   "name": "Playbook Generator",
-  "kurzbeschreibung": "Interaktiver Playbook-Editor für Offense-, Defense- und Special-Teams-Konzepte inkl. Formationen, .play.md-Dateispeicherung und Druckexport (11-Man, 9-Man, 5v5 Flag).",
-  "version": "2.0.0",
-  "sdkVersion": "2.0",
-  "minCoreVersion": "0.2.0",
+  "kurzbeschreibung": "Interaktiver Playbook-, Drillbook- & Taktik-Editor für SidelineOS inkl. Formationen, .play.md-Export, GitHub-Sync und Druck-/PDF-Ausgabe.",
+  "version": "3.0.0",
+  "sdkVersion": "3.0",
+  "minCoreVersion": "0.3.0",
+  "catalogCategory": "creation",
   "author": "moritztw",
   "repositoryUrl": "https://github.com/moritztw/SidelineOS-playbook",
   "icon": "book-open",
   "permissions": [
     "db:plugin-schema",
-    "storage:team-rw",
-    "storage:user-rw",
+    "grants:manage",
+    "metrics:emit",
     "ui:profile-tab"
   ],
-  "storagePrefix": "playbook",
-  "navigation": {
-    "surface": "app",
-    "scopes": ["user", "team"],
-    "profileTab": {
+  "profileTabs": [
+    {
       "id": "playbooks",
       "label": "Playbooks",
       "routeSegment": "playbooks"
-    },
+    }
+  ],
+  "navigation": {
+    "surface": "app",
+    "section": "creation",
+    "scopes": ["user", "space"],
+    "layout": "wide",
     "sidebarGroups": [
       {
         "id": "playbook",

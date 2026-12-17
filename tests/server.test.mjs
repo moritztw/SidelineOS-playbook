@@ -6,52 +6,107 @@ import {
 } from '../src/preview/inMemoryDb.ts';
 import backendPlugin from '../src/server.ts';
 
+function makeSpace(id, overrides = {}) {
+  return {
+    id,
+    parentSpaceId: overrides.parentSpaceId ?? null,
+    rootSpaceId: overrides.rootSpaceId ?? id,
+    depth: overrides.depth ?? 0,
+    slug: overrides.slug ?? id,
+    name: overrides.name ?? `Space ${id}`,
+    kind: overrides.kind ?? 'team',
+    description: '',
+    accentColor: '#f59e0b',
+    visibility: 'private',
+    joinPolicy: 'invite_only',
+    memberListVisibility: 'members',
+    status: overrides.status ?? 'ACTIVE',
+    lockOwnerNode: overrides.lockOwnerNode ?? null,
+    lockExpiresAt: overrides.lockExpiresAt ?? null,
+    inheritParentAdmins: true,
+    storageMode: 'own',
+    storageNodeId: 'default',
+    storageQuotaBytes: null,
+    storageUsedBytes: 0,
+    storageSoftLimitPercent: 90,
+    metadata: {},
+    createdAt: '2026-01-01T00:00:00.000Z',
+  };
+}
+
 function makeCtx(db, overrides = {}) {
-  const teamId = overrides.teamId ?? 'team-a';
+  const scopeType = overrides.scopeType ?? 'space';
+  const spaceId = overrides.spaceId ?? 'space-a';
+  const status = overrides.spaceStatus ?? (overrides.isReadOnly ? 'ARCHIVED' : 'ACTIVE');
+  const isUser = scopeType === 'user';
+  const space = isUser
+    ? null
+    : makeSpace(spaceId, {
+        status,
+        lockOwnerNode: overrides.lockOwnerNode ?? null,
+        lockExpiresAt: overrides.lockExpiresAt ?? null,
+      });
+
+  const extraPermissions = overrides.extraPermissions ?? [];
   return {
     pluginId: 'playbook',
     manifest: backendPlugin.manifest,
+    activeScope: isUser ? { type: 'user' } : { type: 'space', spaceId },
     db,
     ...(overrides.storage ? { storage: overrides.storage } : {}),
-    user: {
+    user: overrides.user ?? {
       uuid: 'user-1',
       benutzername: 'coach',
       vollerName: 'Coach Test',
       email: 'coach@test.local',
       istSysadmin: false,
+      preferredLocale: 'de',
+      metadata: {},
       erstelltAm: '2026-01-01T00:00:00.000Z',
     },
     locale: 'de',
-    club: {
-      id: 'club-1',
-      slug: 'club-1',
-      name: 'Test Club',
-    },
-    team: {
-      id: teamId,
-      clubId: 'club-1',
-      name: 'Team A',
-      kurzname: 'TMA',
-      status: overrides.isReadOnly ? 'ARCHIVED' : 'ACTIVE',
-      aktivierteModule: ['playbook'],
-    },
-    isReadOnly: Boolean(overrides.isReadOnly),
-    clubRolle: overrides.clubRolle ?? 'CLUB_MEMBER',
-    effektiveTeamRolle: overrides.effektiveTeamRolle ?? 'STAFF',
-    userGroups: overrides.userGroups ?? [],
-    hasPermission: (p) => backendPlugin.manifest.permissions.includes(p),
+    space,
+    spaceBreadcrumbs: space
+      ? [{ id: space.id, name: space.name, slug: space.slug, kind: space.kind, depth: space.depth }]
+      : [],
+    effectiveRole: isUser ? null : (overrides.effectiveRole ?? 'STAFF'),
+    userTags: overrides.userTags ?? [],
+    memberSpaces: overrides.memberSpaces ?? [],
+    isReadOnly:
+      overrides.isReadOnly ??
+      (!isUser && (status !== 'ACTIVE' || overrides.effectiveRole === 'GUEST')),
+    lockInfo:
+      !isUser && status === 'LOCKED'
+        ? {
+            ownerNode: overrides.lockOwnerNode ?? 'camp-node-1',
+            expiresAt: overrides.lockExpiresAt ?? '2026-12-31T23:59:59.000Z',
+          }
+        : null,
+    hasPermission: (p) =>
+      backendPlugin.manifest.permissions.includes(p) || extraPermissions.includes(p),
     hasApprovedCapability: () => false,
   };
 }
 
-function req(method, path, body = undefined, query = {}) {
-  return { method, path, scope: 'team', params: { teamId: 'team-a' }, query, body };
+function req(method, path, body = undefined, query = {}, scope = 'space') {
+  return {
+    method,
+    path,
+    scope,
+    params: scope === 'space' ? { spaceId: 'space-a' } : {},
+    query,
+    body,
+  };
 }
 
-test('STAFF kann Playbook & Play erstellen, spiegeln, als .play.md in Storage syncen, importieren und löschen', async () => {
+test('STAFF kann Playbook & Play erstellen, spiegeln, als .play.md exportieren, importieren und löschen (SDK v3.0 Space)', async () => {
   const db = createInMemoryPlaybookDb();
-  const storageHandle = createInMemoryStorageScope('teams/team-a/playbook');
-  const staffCtx = makeCtx(db, { effektiveTeamRolle: 'STAFF', storage: storageHandle.scope });
+  const storageHandle = createInMemoryStorageScope('spaces/space-a/playbook');
+  const staffCtx = makeCtx(db, {
+    effectiveRole: 'STAFF',
+    storage: storageHandle.scope,
+    extraPermissions: ['storage:space-rw'],
+  });
 
   const pbRes = await backendPlugin.handleRequest(
     req('POST', '/playbooks', {
@@ -64,6 +119,8 @@ test('STAFF kann Playbook & Play erstellen, spiegeln, als .play.md in Storage sy
   );
   assert.equal(pbRes.status, 201);
   const pbId = pbRes.body.playbook.id;
+  assert.equal(pbRes.body.playbook.scopeType, 'space');
+  assert.equal(pbRes.body.playbook.scopeId, 'space-a');
   assert.ok(pbRes.body.playbook.storageKey?.endsWith('/playbook.json'));
 
   const seasonsRes = await backendPlugin.handleRequest(req('GET', '/seasons'), staffCtx);
@@ -88,7 +145,7 @@ test('STAFF kann Playbook & Play erstellen, spiegeln, als .play.md in Storage sy
   assert.ok(play.storageKey?.endsWith('.play.md'));
   assert.match(play.contentSha256, /^[a-f0-9]{64}$/);
 
-  // Hybrid Storage Upload-Flow (Presign -> PUT -> Confirm)
+  // Optionaler Storage Upload-Flow bei freigeschalteter storage:space-rw Permission
   const presignRes = await backendPlugin.handleRequest(
     req('POST', `/plays/${play.id}/storage/presign-upload`, {}),
     staffCtx
@@ -115,7 +172,7 @@ test('STAFF kann Playbook & Play erstellen, spiegeln, als .play.md in Storage sy
   assert.equal(confirmRes.status, 200);
   assert.ok(confirmRes.body.play.storageSyncedAt);
 
-  // Datei abrufen (inkl. Signed Download-URL)
+  // Datei abrufen
   const fileRes = await backendPlugin.handleRequest(req('GET', `/plays/${play.id}/file`), staffCtx);
   assert.equal(fileRes.status, 200);
   assert.ok(fileRes.body.downloadUrl);
@@ -145,7 +202,7 @@ test('STAFF kann Playbook & Play erstellen, spiegeln, als .play.md in Storage sy
   assert.equal(delRes.status, 200);
   assert.equal(storageHandle.objects.size, 0);
 
-  // Export & Multi-Tenant-Isolation (Team B)
+  // Export & Mandanten-Isolation (Space B)
   const exportRes = await backendPlugin.handleRequest(
     req('GET', `/playbooks/${pbId}/export`),
     staffCtx
@@ -153,30 +210,30 @@ test('STAFF kann Playbook & Play erstellen, spiegeln, als .play.md in Storage sy
   assert.equal(exportRes.status, 200);
   assert.equal(exportRes.body.bundle.plays.length, 2);
 
-  const teamBCtx = makeCtx(db, { teamId: 'team-b', effektiveTeamRolle: 'TEAM_ADMIN' });
+  const spaceBCtx = makeCtx(db, { spaceId: 'space-b', effectiveRole: 'SPACE_ADMIN' });
   const importRes = await backendPlugin.handleRequest(
     req('POST', '/playbooks/import', {
       rawJson: JSON.stringify(exportRes.body.bundle),
       season: '2026',
     }),
-    teamBCtx
+    spaceBCtx
   );
   assert.equal(importRes.status, 201);
   assert.equal(importRes.body.importedPlays, 2);
 
   const crossDelete = await backendPlugin.handleRequest(
     req('DELETE', `/playbooks/${pbId}`),
-    teamBCtx
+    spaceBCtx
   );
   assert.equal(crossDelete.status, 404);
 });
 
-test('Graceful Degradation: Playbook funktioniert ohne konfigurierten Storage-Provider', async () => {
+test('DB-First ohne Storage-Permission: Playbook arbeitet vollständig autonom ohne Storage-Provider', async () => {
   const db = createInMemoryPlaybookDb();
-  const noStorageCtx = makeCtx(db, { effektiveTeamRolle: 'STAFF' });
+  const noStorageCtx = makeCtx(db, { effectiveRole: 'STAFF' });
 
   const pbRes = await backendPlugin.handleRequest(
-    req('POST', '/playbooks', { name: 'No Storage PB', format: '5v5 flag', unit: 'OFFENSE' }),
+    req('POST', '/playbooks', { name: 'DB First PB', format: '5v5 flag', unit: 'OFFENSE' }),
     noStorageCtx
   );
   assert.equal(pbRes.status, 201);
@@ -199,9 +256,9 @@ test('Graceful Degradation: Playbook funktioniert ohne konfigurierten Storage-Pr
   assert.match(presignRes.body.markdown, /# Quick Slants/);
 });
 
-test('SDK v2.0 RBAC: MEMBER ist schreibgeschützt (403), userGroups filtert Units und archivierte Teams liefern 409', async () => {
+test('SDK v3.0 RBAC & Schreibschutz: MEMBER/GUEST (403), userTags-Filter, ARCHIVED (409) und LOCKED (423)', async () => {
   const db = createInMemoryPlaybookDb();
-  const staffCtx = makeCtx(db, { effektiveTeamRolle: 'STAFF' });
+  const staffCtx = makeCtx(db, { effectiveRole: 'STAFF' });
 
   await backendPlugin.handleRequest(
     req('POST', '/playbooks', { name: 'Offense Book', format: '9-man tackle', unit: 'OFFENSE' }),
@@ -212,10 +269,10 @@ test('SDK v2.0 RBAC: MEMBER ist schreibgeschützt (403), userGroups filtert Unit
     staffCtx
   );
 
-  // MEMBER mit Gruppe "Offense" sieht nur Offense
+  // MEMBER mit Tag "Offense" sieht nur Offense
   const memberOffCtx = makeCtx(db, {
-    effektiveTeamRolle: 'MEMBER',
-    userGroups: ['Offense'],
+    effectiveRole: 'MEMBER',
+    userTags: ['Offense'],
   });
   const listRes = await backendPlugin.handleRequest(req('GET', '/playbooks'), memberOffCtx);
   assert.equal(listRes.status, 200);
@@ -229,22 +286,48 @@ test('SDK v2.0 RBAC: MEMBER ist schreibgeschützt (403), userGroups filtert Unit
   );
   assert.equal(createRes.status, 403);
 
-  // Archiviertes Team blockiert auch TEAM_ADMIN mit 409 TEAM_ARCHIVED_READ_ONLY
+  // GUEST darf lesen, aber niemals schreiben (403)
+  const guestCtx = makeCtx(db, { effectiveRole: 'GUEST' });
+  const guestRead = await backendPlugin.handleRequest(req('GET', '/playbooks'), guestCtx);
+  assert.equal(guestRead.status, 200);
+  const guestWrite = await backendPlugin.handleRequest(
+    req('POST', '/playbooks', { name: 'Guest Write', format: '5v5 flag', unit: 'OFFENSE' }),
+    guestCtx
+  );
+  assert.equal(guestWrite.status, 403);
+
+  // Archivierter Space blockiert auch SPACE_ADMIN mit 409 SPACE_ARCHIVED
   const archivedAdminCtx = makeCtx(db, {
-    effektiveTeamRolle: 'TEAM_ADMIN',
-    isReadOnly: true,
+    effectiveRole: 'SPACE_ADMIN',
+    spaceStatus: 'ARCHIVED',
   });
   const archivedCreate = await backendPlugin.handleRequest(
     req('POST', '/playbooks', { name: 'Blocked', format: '5v5 flag', unit: 'OFFENSE' }),
     archivedAdminCtx
   );
   assert.equal(archivedCreate.status, 409);
-  assert.equal(archivedCreate.body.code, 'TEAM_ARCHIVED_READ_ONLY');
+  assert.equal(archivedCreate.body.code, 'SPACE_ARCHIVED');
+
+  // Gesperrter Space (Checkout) blockiert auch SPACE_ADMIN mit 423 SPACE_LOCKED inkl. Lock-Metadaten
+  const lockedAdminCtx = makeCtx(db, {
+    effectiveRole: 'SPACE_ADMIN',
+    spaceStatus: 'LOCKED',
+    lockOwnerNode: 'camp-mirror-01',
+    lockExpiresAt: '2026-12-31T20:00:00.000Z',
+  });
+  const lockedCreate = await backendPlugin.handleRequest(
+    req('POST', '/playbooks', { name: 'Locked Write', format: '5v5 flag', unit: 'OFFENSE' }),
+    lockedAdminCtx
+  );
+  assert.equal(lockedCreate.status, 423);
+  assert.equal(lockedCreate.body.code, 'SPACE_LOCKED');
+  assert.equal(lockedCreate.body.lockOwnerNode, 'camp-mirror-01');
+  assert.equal(lockedCreate.body.lockExpiresAt, '2026-12-31T20:00:00.000Z');
 });
 
-test('Special Teams Playbook: Standard-Formationen, automatische Perspektive und 65-yd Feldansicht (Issues #20 & #21)', async () => {
+test('Special Teams Playbook: Standard-Formationen, automatische Perspektive und 120-yd Feldansicht', async () => {
   const db = createInMemoryPlaybookDb();
-  const staffCtx = makeCtx(db, { effektiveTeamRolle: 'STAFF' });
+  const staffCtx = makeCtx(db, { effectiveRole: 'STAFF' });
 
   const formsRes = await backendPlugin.handleRequest(req('GET', '/formations'), staffCtx);
   assert.equal(formsRes.status, 200);
@@ -282,12 +365,11 @@ test('Special Teams Playbook: Standard-Formationen, automatische Perspektive und
   assert.equal(playRes.body.play.diagram.players.length, 22);
 });
 
-test('Formationen anlegen, visuell aktualisieren (PUT), Konfliktprüfung (409) und löschen (Issue #22)', async () => {
+test('Formationen anlegen, visuell aktualisieren (PUT), Konfliktprüfung (409) und löschen', async () => {
   const db = createInMemoryPlaybookDb();
-  const staffCtx = makeCtx(db, { effektiveTeamRolle: 'STAFF' });
-  const memberCtx = makeCtx(db, { effektiveTeamRolle: 'MEMBER' });
+  const staffCtx = makeCtx(db, { effectiveRole: 'STAFF' });
+  const memberCtx = makeCtx(db, { effectiveRole: 'MEMBER' });
 
-  // 1. Neue eigene Formation anlegen
   const createRes = await backendPlugin.handleRequest(
     req('POST', '/formations', {
       name: 'Bunch Wing Right',
@@ -307,7 +389,6 @@ test('Formationen anlegen, visuell aktualisieren (PUT), Konfliktprüfung (409) u
   const formId = createRes.body.formation.id;
   assert.equal(createRes.body.formation.isBuiltIn, false);
 
-  // 2. Zweite Formation anlegen (für Konflikt-Test)
   const createRes2 = await backendPlugin.handleRequest(
     req('POST', '/formations', {
       name: 'Trips Left Custom',
@@ -325,7 +406,6 @@ test('Formationen anlegen, visuell aktualisieren (PUT), Konfliktprüfung (409) u
   );
   assert.equal(createRes2.status, 201);
 
-  // 3. Bestehende Formation per PUT bearbeiten (Name & Spielerkoordinaten)
   const updateRes = await backendPlugin.handleRequest(
     req('PUT', `/formations/${formId}`, {
       name: 'Bunch Wing Heavy',
@@ -346,7 +426,6 @@ test('Formationen anlegen, visuell aktualisieren (PUT), Konfliktprüfung (409) u
   assert.equal(updateRes.body.formation.name, 'Bunch Wing Heavy');
   assert.equal(updateRes.body.formation.players[1][2], 5);
 
-  // 4. Umbenennung auf bereits existierenden Namen -> 409 Conflict
   const conflictRes = await backendPlugin.handleRequest(
     req('PUT', `/formations/${formId}`, {
       name: 'Trips Left Custom',
@@ -355,7 +434,6 @@ test('Formationen anlegen, visuell aktualisieren (PUT), Konfliktprüfung (409) u
   );
   assert.equal(conflictRes.status, 409);
 
-  // 5. Built-in-Formation kann nicht direkt überschrieben werden -> 404
   const builtinEdit = await backendPlugin.handleRequest(
     req('PUT', '/formations/builtin:5v5%20flag:offense:Spread%202x1', {
       name: 'Hacked',
@@ -364,30 +442,23 @@ test('Formationen anlegen, visuell aktualisieren (PUT), Konfliktprüfung (409) u
   );
   assert.equal(builtinEdit.status, 404);
 
-  // 6. MEMBER darf nicht editieren (403)
   const memberEdit = await backendPlugin.handleRequest(
     req('PUT', `/formations/${formId}`, { name: 'Verboten' }),
     memberCtx
   );
   assert.equal(memberEdit.status, 403);
 
-  // 7. Löschen entfernt eigene Formation aus GET /formations
   const delRes = await backendPlugin.handleRequest(req('DELETE', `/formations/${formId}`), staffCtx);
   assert.equal(delRes.status, 200);
   const listRes = await backendPlugin.handleRequest(req('GET', '/formations'), staffCtx);
   assert.ok(!listRes.body.formations.some((f) => f.id === formId));
 });
 
-test('Multi-Scope: Persönlicher user-Workspace ohne Team, Isolation und Klonen zwischen Workspaces (Issue #17)', async () => {
+test('Multi-Scope (SDK v3.0): Persönlicher user-Workspace ohne Space, Isolation und Klonen nach Space (inkl. 403/423)', async () => {
   const db = createInMemoryPlaybookDb();
 
-  const userCoachCtx = {
-    ...makeCtx(db),
-    activeScope: { type: 'user', id: 'user-coach' },
-    accessibleTeams: [
-      { id: 'team-seniors', name: 'Seniors', rolle: 'STAFF', status: 'ACTIVE' },
-      { id: 'team-readonly', name: 'ReadOnly Team', rolle: 'MEMBER', status: 'ACTIVE' },
-    ],
+  const userCoachCtx = makeCtx(db, {
+    scopeType: 'user',
     user: {
       uuid: 'user-coach',
       benutzername: 'coach.anna',
@@ -398,28 +469,60 @@ test('Multi-Scope: Persönlicher user-Workspace ohne Team, Isolation und Klonen 
       metadata: {},
       erstelltAm: '2026-01-01T00:00:00.000Z',
     },
-    club: null,
-    team: null,
-    clubRolle: null,
-    effektiveTeamRolle: null,
-  };
-
-  const userReq = (method, path, body = undefined, query = {}) => ({
-    method,
-    path,
-    scope: 'user',
-    params: { userId: 'user-coach' },
-    query,
-    body,
+    memberSpaces: [
+      {
+        spaceId: 'space-seniors',
+        parentSpaceId: null,
+        rootSpaceId: 'space-seniors',
+        depth: 0,
+        slug: 'seniors',
+        name: 'Seniors',
+        kind: 'team',
+        accentColor: '#f59e0b',
+        status: 'ACTIVE',
+        effectiveRole: 'STAFF',
+        tags: [],
+      },
+      {
+        spaceId: 'space-readonly',
+        parentSpaceId: null,
+        rootSpaceId: 'space-readonly',
+        depth: 0,
+        slug: 'readonly',
+        name: 'ReadOnly Space',
+        kind: 'team',
+        accentColor: '#f59e0b',
+        status: 'ACTIVE',
+        effectiveRole: 'MEMBER',
+        tags: [],
+      },
+      {
+        spaceId: 'space-locked',
+        parentSpaceId: null,
+        rootSpaceId: 'space-locked',
+        depth: 0,
+        slug: 'locked',
+        name: 'Locked Space',
+        kind: 'unit',
+        accentColor: '#f59e0b',
+        status: 'LOCKED',
+        effectiveRole: 'SPACE_ADMIN',
+        tags: [],
+      },
+    ],
   });
 
-  // 1. User darf ohne Team-Kontext Playbook, Custom-Formation & Play anlegen
+  const userReq = (method, path, body = undefined, query = {}) =>
+    req(method, path, body, query, 'user');
+
+  // 1. User darf ohne Space-Kontext Playbook, Custom-Formation & Play anlegen
   const wsRes = await backendPlugin.handleRequest(userReq('GET', '/workspaces'), userCoachCtx);
   assert.equal(wsRes.status, 200);
   assert.equal(wsRes.body.currentScope.scopeType, 'user');
   assert.ok(wsRes.body.workspaces.some((w) => w.scopeType === 'user' && w.canWrite));
-  assert.ok(wsRes.body.workspaces.some((w) => w.scopeId === 'team-seniors' && w.canWrite));
-  assert.ok(wsRes.body.workspaces.some((w) => w.scopeId === 'team-readonly' && !w.canWrite));
+  assert.ok(wsRes.body.workspaces.some((w) => w.scopeId === 'space-seniors' && w.canWrite));
+  assert.ok(wsRes.body.workspaces.some((w) => w.scopeId === 'space-readonly' && !w.canWrite));
+  assert.ok(wsRes.body.workspaces.some((w) => w.scopeId === 'space-locked' && !w.canWrite));
 
   const customFormRes = await backendPlugin.handleRequest(
     userReq('POST', '/formations', {
@@ -462,45 +565,55 @@ test('Multi-Scope: Persönlicher user-Workspace ohne Team, Isolation und Klonen 
   );
   assert.equal(playRes.status, 201);
 
-  // 2. Strikt isoliert von anderem Benutzer und vom Team-Scope
-  const teamSeniorsCtx = makeCtx(db, {
-    teamId: 'team-seniors',
-    effektiveTeamRolle: 'STAFF',
+  // 2. Strikt isoliert vom Space-Scope
+  const spaceSeniorsCtx = makeCtx(db, {
+    spaceId: 'space-seniors',
+    effectiveRole: 'STAFF',
   });
-  const emptyTeamPbs = await backendPlugin.handleRequest(req('GET', '/playbooks'), teamSeniorsCtx);
-  assert.equal(emptyTeamPbs.body.playbooks.length, 0);
+  const emptySpacePbs = await backendPlugin.handleRequest(req('GET', '/playbooks'), spaceSeniorsCtx);
+  assert.equal(emptySpacePbs.body.playbooks.length, 0);
 
-  // 3. Klonen user -> team (inkl. Play & referenzierter Custom-Formation)
-  const cloneToTeam = await backendPlugin.handleRequest(
+  // 3. Klonen user -> space (inkl. Play & referenzierter Custom-Formation)
+  const cloneToSpace = await backendPlugin.handleRequest(
     userReq('POST', `/playbooks/${pbRes.body.playbook.id}/clone`, {
-      targetScopeType: 'team',
-      targetScopeId: 'team-seniors',
+      targetScopeType: 'space',
+      targetScopeId: 'space-seniors',
       name: 'Seniors Flag Install',
     }),
     userCoachCtx
   );
-  assert.equal(cloneToTeam.status, 201);
-  assert.equal(cloneToTeam.body.clonedPlays, 1);
-  assert.equal(cloneToTeam.body.clonedFormations, 1);
-  assert.equal(cloneToTeam.body.playbook.scopeType, 'team');
-  assert.equal(cloneToTeam.body.playbook.clonedFromId, pbRes.body.playbook.id);
+  assert.equal(cloneToSpace.status, 201);
+  assert.equal(cloneToSpace.body.clonedPlays, 1);
+  assert.equal(cloneToSpace.body.clonedFormations, 1);
+  assert.equal(cloneToSpace.body.playbook.scopeType, 'space');
+  assert.equal(cloneToSpace.body.playbook.clonedFromId, pbRes.body.playbook.id);
 
-  // Im Ziel-Team sichtbar inkl. geklonter Custom-Formation
-  const teamPbs = await backendPlugin.handleRequest(req('GET', '/playbooks'), teamSeniorsCtx);
-  assert.equal(teamPbs.body.playbooks.length, 1);
-  assert.equal(teamPbs.body.playbooks[0].name, 'Seniors Flag Install');
-  const teamForms = await backendPlugin.handleRequest(req('GET', '/formations'), teamSeniorsCtx);
-  assert.ok(teamForms.body.formations.some((f) => f.name === 'Anna Stack Right' && !f.isBuiltIn));
+  // Im Ziel-Space sichtbar inkl. geklonter Custom-Formation
+  const spacePbs = await backendPlugin.handleRequest(req('GET', '/playbooks'), spaceSeniorsCtx);
+  assert.equal(spacePbs.body.playbooks.length, 1);
+  assert.equal(spacePbs.body.playbooks[0].name, 'Seniors Flag Install');
+  const spaceForms = await backendPlugin.handleRequest(req('GET', '/formations'), spaceSeniorsCtx);
+  assert.ok(spaceForms.body.formations.some((f) => f.name === 'Anna Stack Right' && !f.isBuiltIn));
 
-  // 4. Unberechtigtes Klonen in MEMBER-Team oder fremden User-Scope -> 403
-  const forbiddenTeamClone = await backendPlugin.handleRequest(
+  // 4. Unberechtigtes Klonen in MEMBER-Space (403), gesperrten Space (423) oder fremden User-Scope (403)
+  const forbiddenSpaceClone = await backendPlugin.handleRequest(
     userReq('POST', `/playbooks/${pbRes.body.playbook.id}/clone`, {
-      targetScopeType: 'team',
-      targetScopeId: 'team-readonly',
+      targetScopeType: 'space',
+      targetScopeId: 'space-readonly',
     }),
     userCoachCtx
   );
-  assert.equal(forbiddenTeamClone.status, 403);
+  assert.equal(forbiddenSpaceClone.status, 403);
+
+  const lockedSpaceClone = await backendPlugin.handleRequest(
+    userReq('POST', `/playbooks/${pbRes.body.playbook.id}/clone`, {
+      targetScopeType: 'space',
+      targetScopeId: 'space-locked',
+    }),
+    userCoachCtx
+  );
+  assert.equal(lockedSpaceClone.status, 423);
+  assert.equal(lockedSpaceClone.body.code, 'SPACE_LOCKED');
 
   const forbiddenUserClone = await backendPlugin.handleRequest(
     userReq('POST', `/playbooks/${pbRes.body.playbook.id}/clone`, {
@@ -512,7 +625,7 @@ test('Multi-Scope: Persönlicher user-Workspace ohne Team, Isolation und Klonen 
   assert.equal(forbiddenUserClone.status, 403);
 });
 
-test('Profil-Tab (/u/<username>): private, public_profile und shared_users werden strikt durchgesetzt (Issue #17)', async () => {
+test('Profil-Tab (/u/<username>): private, public_profile und shared_users werden strikt durchgesetzt', async () => {
   const db = createInMemoryPlaybookDb();
 
   const ownerUser = {
@@ -538,25 +651,12 @@ test('Profil-Tab (/u/<username>): private, public_profile und shared_users werde
     vollerName: 'Bob Guest',
   };
 
-  const ownerCtx = {
-    ...makeCtx(db),
-    activeScope: { type: 'user', id: ownerUser.uuid },
+  const ownerCtx = makeCtx(db, {
+    scopeType: 'user',
     user: ownerUser,
-    club: null,
-    team: null,
-    clubRolle: null,
-    effektiveTeamRolle: null,
-  };
-  const uReq = (method, path, body = undefined) => ({
-    method,
-    path,
-    scope: 'user',
-    params: { userId: ownerUser.uuid },
-    query: {},
-    body,
   });
+  const uReq = (method, path, body = undefined) => req(method, path, body, {}, 'user');
 
-  // 3 Playbooks anlegen: private, public_profile, shared_users
   const pbPriv = await backendPlugin.handleRequest(
     uReq('POST', '/playbooks', { name: 'Geheim', format: '5v5 flag', unit: 'OFFENSE' }),
     ownerCtx
@@ -591,7 +691,6 @@ test('Profil-Tab (/u/<username>): private, public_profile und shared_users werde
     findUserByUsername: async (name) => (name === 'coach.max' ? ownerUser : null),
   });
 
-  // Anonymer Besucher sieht nur public_profile (und niemals sharedWith-Liste)
   const anonList = await backendPlugin.handlePublicRequest(
     { method: 'GET', path: '/profile/coach.max/playbooks', query: {}, body: undefined },
     db,
@@ -604,7 +703,6 @@ test('Profil-Tab (/u/<username>): private, public_profile und shared_users werde
   );
   assert.equal(anonList.body.playbooks[0].sharedWith, undefined);
 
-  // Fremder eingeloggter Nutzer sieht ebenfalls nur public_profile
   const strangerList = await backendPlugin.handlePublicRequest(
     { method: 'GET', path: '/profile/coach.max/playbooks', query: {}, body: undefined },
     db,
@@ -612,7 +710,6 @@ test('Profil-Tab (/u/<username>): private, public_profile und shared_users werde
   );
   assert.equal(strangerList.body.playbooks.length, 1);
 
-  // Eingeladener Nutzer (qb.lukas) sieht public_profile + shared_users, aber nicht private
   const invitedList = await backendPlugin.handlePublicRequest(
     { method: 'GET', path: '/profile/coach.max/playbooks', query: {}, body: undefined },
     db,
@@ -621,10 +718,8 @@ test('Profil-Tab (/u/<username>): private, public_profile und shared_users werde
   assert.equal(invitedList.body.playbooks.length, 2);
   assert.ok(invitedList.body.playbooks.some((p) => p.name === 'QB Install'));
   assert.ok(!invitedList.body.playbooks.some((p) => p.name === 'Geheim'));
-  // Empfängerliste wird Nicht-Eigentümern nicht offengelegt
   assert.equal(invitedList.body.playbooks.find((p) => p.name === 'QB Install')?.sharedWith, undefined);
 
-  // Direkter Zugriff auf privates Playbook liefert 404 (kein Existenz-Leak)
   const privateDirect = await backendPlugin.handlePublicRequest(
     {
       method: 'GET',
@@ -637,7 +732,6 @@ test('Profil-Tab (/u/<username>): private, public_profile und shared_users werde
   );
   assert.equal(privateDirect.status, 404);
 
-  // Direkter Zugriff auf öffentliches Playbook klappt
   const publicDirect = await backendPlugin.handlePublicRequest(
     {
       method: 'GET',
@@ -652,13 +746,13 @@ test('Profil-Tab (/u/<username>): private, public_profile und shared_users werde
   assert.equal(publicDirect.body.playbook.id, pbPub.body.playbook.id);
 });
 
-test('GitHub-Sync & Public Base-Plays: RBAC, Token-Schutz, Public-Import, Push & Pull (Issue #16)', async () => {
+test('GitHub-Sync & Public Base-Plays: RBAC, Token-Schutz, Public-Import, Push & Pull (SDK v3.0 Space)', async () => {
   const db = createInMemoryPlaybookDb();
-  const staffCtx = makeCtx(db, { effektiveTeamRolle: 'STAFF' });
-  const memberCtx = makeCtx(db, { effektiveTeamRolle: 'MEMBER' });
-  const archivedCtx = makeCtx(db, { effektiveTeamRolle: 'TEAM_ADMIN', isReadOnly: true });
+  const staffCtx = makeCtx(db, { effectiveRole: 'STAFF' });
+  const memberCtx = makeCtx(db, { effectiveRole: 'MEMBER' });
+  const archivedCtx = makeCtx(db, { effectiveRole: 'SPACE_ADMIN', spaceStatus: 'ARCHIVED' });
+  const lockedCtx = makeCtx(db, { effectiveRole: 'SPACE_ADMIN', spaceStatus: 'LOCKED' });
 
-  // 1. RBAC: MEMBER darf Config nicht speichern (403), archiviertes Team gibt 409
   const memberPut = await backendPlugin.handleRequest(
     req('PUT', '/github/config', { repoInput: 'moritztw/team-plays', token: 'github_pat_secret_123456' }),
     memberCtx
@@ -671,7 +765,12 @@ test('GitHub-Sync & Public Base-Plays: RBAC, Token-Schutz, Public-Import, Push &
   );
   assert.equal(archivedPut.status, 409);
 
-  // 2. STAFF speichert Config -> Antwort enthält niemals das Klartext-PAT
+  const lockedPut = await backendPlugin.handleRequest(
+    req('PUT', '/github/config', { repoInput: 'moritztw/team-plays', token: 'github_pat_secret_123456' }),
+    lockedCtx
+  );
+  assert.equal(lockedPut.status, 423);
+
   const saveCfg = await backendPlugin.handleRequest(
     req('PUT', '/github/config', {
       repoInput: 'https://github.com/moritztw/team-plays',
@@ -689,7 +788,6 @@ test('GitHub-Sync & Public Base-Plays: RBAC, Token-Schutz, Public-Import, Push &
   assert.equal(saveCfg.body.config.tokenHint, 'gith…3456');
   assert.equal(JSON.stringify(saveCfg.body).includes('github_pat_secret_123456'), false);
 
-  // 3. Public Browse + Import (mit gemocktem globalThis.fetch)
   const originalFetch = globalThis.fetch;
   const sampleFormJson = JSON.stringify({
     schema: 'sidelineos-formation/v1',
@@ -773,7 +871,6 @@ test('GitHub-Sync & Public Base-Plays: RBAC, Token-Schutz, Public-Import, Push &
     if (u.endsWith('/flag-quick-slant.play.md')) {
       return new Response(samplePlayMd, { status: 200 });
     }
-    // GitHub Sync API Mocks für status / push
     if (u.endsWith('/git/ref/heads/main')) {
       return new Response(JSON.stringify({ object: { sha: 'head-sha-1' } }), { status: 200 });
     }
@@ -824,12 +921,10 @@ test('GitHub-Sync & Public Base-Plays: RBAC, Token-Schutz, Public-Import, Push &
     assert.equal(importRes.body.importedFormations, 1);
     assert.equal(importRes.body.importedPlays, 1);
 
-    // 4. Sync-Status zeigt die neu importierten Dateien als toPush
     const statusRes = await backendPlugin.handleRequest(req('GET', '/github/status'), staffCtx);
     assert.equal(statusRes.status, 200);
     assert.ok(statusRes.body.plan.toPush.length >= 2);
 
-    // 5. Atomarer 1-Commit-Push
     const pushRes = await backendPlugin.handleRequest(
       req('POST', '/github/push', { message: 'feat: initial playbook push' }),
       staffCtx
@@ -838,7 +933,6 @@ test('GitHub-Sync & Public Base-Plays: RBAC, Token-Schutz, Public-Import, Push &
     assert.equal(pushRes.body.commitSha, 'commit-sha-2');
     assert.ok(pushRes.body.pushed >= 2);
 
-    // 6. Konfiguration trennen
     const delCfg = await backendPlugin.handleRequest(req('DELETE', '/github/config'), staffCtx);
     assert.equal(delCfg.status, 200);
     const afterDel = await backendPlugin.handleRequest(req('GET', '/github/config'), staffCtx);
@@ -847,5 +941,3 @@ test('GitHub-Sync & Public Base-Plays: RBAC, Token-Schutz, Public-Import, Push &
     globalThis.fetch = originalFetch;
   }
 });
-
-

@@ -56,8 +56,7 @@ export interface ExportModalProps {
 
 function pdfmeScopeBadge(scopeType: PdfmeExportTemplate['scopeType'], locale: 'de' | 'en'): string {
   if (scopeType === 'user') return locale === 'en' ? 'Personal' : 'Persönlich';
-  if (scopeType === 'club') return locale === 'en' ? 'Club' : 'Verein';
-  return 'Team';
+  return 'Space';
 }
 
 /**
@@ -152,7 +151,7 @@ export function ExportModal({
     return () => {
       cancelled = true;
     };
-  }, [open, mode, runtime.scopeType, runtime.scopeId, runtime.clubId, runtime.teamId]);
+  }, [open, mode, runtime.scopeType, runtime.scopeId, runtime.spaceId]);
 
   if (!open) return null;
 

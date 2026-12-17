@@ -941,44 +941,47 @@ test('Export-Datenmapper, Store-ZIP-Builder & erweiterbare ExportProvider-Regist
   assert.equal(listRegisteredExportProviders().some((p) => p.id === 'social-share-test'), false);
 });
 
-test('sidelineos-pdfme v0.4.0 Integration: Scope-Routing, Option A, Option C & Archiv-409-Fallback (Issue #18)', async () => {
+test('sidelineos-pdfme SDK v3.0 Integration: Space-Routing, Option A, Option C & 409/423-Fallback', async () => {
   assert.equal(
     buildPdfmeExportBase({ scopeType: 'user', scopeId: 'u1' }),
-    '/api/v2/plugins/pdfme/me/export'
+    '/api/v3/plugins/pdfme/me/export'
   );
   assert.equal(
-    buildPdfmeExportBase({ scopeType: 'team', scopeId: 't1', clubId: 'c1', teamId: 't1' }),
-    '/api/v2/plugins/pdfme/teams/t1/export'
-  );
-  assert.equal(
-    buildPdfmeExportBase({ scopeType: 'club', scopeId: 'c1', clubId: 'c1' }),
-    '/api/v2/plugins/pdfme/clubs/c1/export'
+    buildPdfmeExportBase({ scopeType: 'space', scopeId: 'sp1', spaceId: 'sp1' }),
+    '/api/v3/plugins/pdfme/spaces/sp1/export'
   );
 
   assert.equal(
-    resolvePdfmeAppUrl('?handoff=hof-1', '/teams/t1/playbook/editor'),
-    '/teams/t1/pdfme?handoff=hof-1'
+    resolvePdfmeAppUrl('?handoff=hof-1', '/spaces/sp1/modules/playbook/editor'),
+    '/spaces/sp1/modules/pdfme?handoff=hof-1'
   );
-  assert.equal(resolvePdfmeAppUrl('?handoff=hof-2', '/other'), '/app/pdfme?handoff=hof-2');
+  assert.equal(
+    resolvePdfmeAppUrl('?handoff=hof-2', '/modules/playbook/playbooks'),
+    '/modules/pdfme?handoff=hof-2'
+  );
+  assert.equal(
+    resolvePdfmeAppUrl('?handoff=hof-3', '/other', { scopeType: 'space', scopeId: 'sp9', spaceId: 'sp9' }),
+    '/spaces/sp9/modules/pdfme?handoff=hof-3'
+  );
 
   // 404 blendet pdfme still aus
   const hidden = await fetchPdfmeTemplates(
-    { scopeType: 'team', scopeId: 't1', teamId: 't1' },
+    { scopeType: 'space', scopeId: 'sp1', spaceId: 'sp1' },
     'playbook',
     async () => new Response('Not Found', { status: 404 })
   );
   assert.equal(hidden.available, false);
   assert.deepEqual(hidden.templates, []);
 
-  // Option A Direkt-PDF mit 409-Archiv-Fallback auf /me
+  // Option A Direkt-PDF mit 423-Lock-Fallback auf /me
   const calledUrls = [];
   const pdfResult = await renderPdfmeDirectPdf(
-    { scopeType: 'team', scopeId: 't1', teamId: 't1', isArchived: true },
+    { scopeType: 'space', scopeId: 'sp1', spaceId: 'sp1', isLocked: true },
     { templateId: 'tpl-1', fileName: 'offense', inputs: [{ playName: 'Mesh' }] },
     async (url) => {
       calledUrls.push(String(url));
-      if (String(url).includes('/teams/t1/')) {
-        return new Response('Archived', { status: 409 });
+      if (String(url).includes('/spaces/sp1/')) {
+        return new Response('Locked', { status: 423 });
       }
       return new Response(
         JSON.stringify({
@@ -991,8 +994,8 @@ test('sidelineos-pdfme v0.4.0 Integration: Scope-Routing, Option A, Option C & A
     }
   );
   assert.deepEqual(calledUrls, [
-    '/api/v2/plugins/pdfme/teams/t1/export/templates/tpl-1/render',
-    '/api/v2/plugins/pdfme/me/export/templates/tpl-1/render',
+    '/api/v3/plugins/pdfme/spaces/sp1/export/templates/tpl-1/render',
+    '/api/v3/plugins/pdfme/me/export/templates/tpl-1/render',
   ]);
   assert.equal(pdfResult.fileName, 'offense.pdf');
   assert.equal(pdfResult.pageCount, 1);
@@ -1028,6 +1031,7 @@ test('sidelineos-pdfme v0.4.0 Integration: Scope-Routing, Option A, Option C & A
   );
   assert.equal(handoff.handoffId, 'hof-123');
   assert.equal(handoff.openQuery, '?handoff=hof-123');
+  assert.equal(handoff.targetUrl, '/modules/pdfme?handoff=hof-123');
 });
 
 test('GitHub-Sync Domain: Repo-Validierung, Katalog-Parser, Formations-Parser & 3-Wege-Sync-Plan (Issue #16)', () => {

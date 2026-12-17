@@ -43,30 +43,30 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
   );
 
   const scopeType: PlaybookScopeType =
-    ctx.activeScope?.type ??
-    (ctx.team ? 'team' : ctx.club ? 'club' : 'user');
+    ctx.activeScope?.type ?? (ctx.space ? 'space' : 'user');
   const scopeId =
     scopeType === 'user'
       ? ctx.user?.uuid ?? ''
-      : scopeType === 'team'
-        ? ctx.team?.id ?? ''
-        : ctx.club?.id ?? '';
+      : ctx.activeScope?.spaceId ?? ctx.space?.id ?? '';
   const scopeKey = `${scopeType}:${scopeId}`;
 
   const workspaceLabel =
     scopeType === 'user'
       ? `${t('workspacePersonal')} · ${ctx.user.vollerName}`
-      : scopeType === 'team'
-        ? ctx.team?.name ?? t('workspaceTeam')
-        : ctx.club?.name ?? 'Club';
+      : ctx.space?.name ?? t('workspaceTeam');
+
+  const isLocked =
+    scopeType === 'space' && (ctx.space?.status === 'LOCKED' || Boolean(ctx.lockInfo));
+  const isArchived = scopeType === 'space' && ctx.space?.status === 'ARCHIVED';
+  const isGuest = scopeType === 'space' && ctx.effectiveRole === 'GUEST';
 
   const canWrite =
     !ctx.isReadOnly &&
+    !isLocked &&
+    !isArchived &&
     (scopeType === 'user'
       ? Boolean(ctx.user?.uuid && scopeId === ctx.user.uuid)
-      : scopeType === 'club'
-        ? ctx.clubRolle === 'CLUB_ADMIN'
-        : ctx.effektiveTeamRolle === 'TEAM_ADMIN' || ctx.effektiveTeamRolle === 'STAFF');
+      : ctx.effectiveRole === 'SPACE_ADMIN' || ctx.effectiveRole === 'STAFF');
   const readOnly = !canWrite;
   const activeView = ctx.activeView || 'playbooks';
 
@@ -163,7 +163,7 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
     }
   }, [scopeType, scopeId, selectedSeason]);
 
-  const userGroupsKey = (ctx.userGroups ?? []).join(',');
+  const userTagsKey = (ctx.userTags ?? []).join(',');
 
   useEffect(() => {
     if (prevScopeKeyRef.current !== scopeKey) {
@@ -173,7 +173,7 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
       setPlays([]);
     }
     void loadPlaybooksAndFormations();
-  }, [loadPlaybooksAndFormations, scopeKey, ctx.effektiveTeamRolle, userGroupsKey]);
+  }, [loadPlaybooksAndFormations, scopeKey, ctx.effectiveRole, userTagsKey]);
 
   const loadPlaysForPlaybook = useCallback(async (playbookId: string | null) => {
     if (!playbookId) {
@@ -468,9 +468,15 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
   return (
     <div className="playbook-plugin-root">
       <div className="playbook-screen-root space-y-3">
-        {ctx.isReadOnly && (
-          <div className="flex items-center justify-between rounded-lg border border-sl-border bg-sl-elevated px-3.5 py-2 text-xs text-sl-warning-text">
-            <span>{t('archivedReadOnlyBadge')}</span>
+        {(ctx.isReadOnly || isLocked || isArchived || isGuest) && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sl-border bg-sl-elevated px-3.5 py-2 text-xs text-sl-warning-text">
+            <span>
+              {isLocked
+                ? `${t('lockedReadOnlyBadge')}${ctx.lockInfo?.ownerNode ? ` (${ctx.lockInfo.ownerNode})` : ''}`
+                : isGuest
+                  ? t('guestReadOnlyBadge')
+                  : t('archivedReadOnlyBadge')}
+            </span>
           </div>
         )}
 
@@ -597,15 +603,15 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
         mode={exportDialog.mode}
         playbook={exportDialog.playbook}
         plays={exportDialog.plays}
-        teamName={ctx.team?.name ?? ctx.user.vollerName}
+        teamName={ctx.space?.name ?? ctx.user.vollerName}
         season={exportDialog.playbook?.season ?? activePlaybook?.season ?? selectedSeason}
         locale={ctx.locale === 'en' ? 'en' : 'de'}
         runtime={{
           scopeType,
           scopeId,
-          clubId: ctx.club?.id ?? null,
-          teamId: ctx.team?.id ?? null,
-          isArchived: ctx.isReadOnly,
+          spaceId: ctx.space?.id ?? null,
+          isArchived,
+          isLocked,
         }}
         t={t}
         onClose={() => setExportDialog((prev) => ({ ...prev, open: false }))}
@@ -640,7 +646,7 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
 
       {/* Dedizierte Druck-/PDF-Ausgabe */}
       <PrintPlaybookView
-        teamName={ctx.team?.name ?? ctx.user.vollerName}
+        teamName={ctx.space?.name ?? ctx.user.vollerName}
         season={activePlaybook?.season ?? selectedSeason}
         playbook={printTargets.playbook}
         plays={printTargets.plays}

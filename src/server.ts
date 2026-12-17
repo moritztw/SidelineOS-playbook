@@ -11,6 +11,7 @@ import sql001PlaybookInit from '../migrations/001_playbook_init.sql';
 import sql002PlaybookV2Metadata from '../migrations/002_playbook_v2_metadata.sql';
 import sql003PlaybookMultiscope from '../migrations/003_playbook_multiscope.sql';
 import sql004GithubSync from '../migrations/004_github_sync.sql';
+import sql005SdkV3SpacesAndBoards from '../migrations/005_sdk_v3_spaces_and_boards.sql';
 import { handleGitHubRoutes } from './services/githubRoutes.ts';
 import {
   buildInitialDiagram,
@@ -127,7 +128,7 @@ interface ResolvedScope {
 const VALID_UNITS = new Set<PlayUnit>(['OFFENSE', 'DEFENSE', 'SPECIAL_TEAMS']);
 const VALID_SIDES = new Set<PlaySide>(['offense', 'defense', 'special_teams']);
 const VALID_HASHES = new Set<BallHash>(['left', 'middle', 'right']);
-const VALID_SCOPES = new Set<PlaybookScopeType>(['user', 'club', 'team']);
+const VALID_SCOPES = new Set<PlaybookScopeType>(['user', 'space']);
 const VALID_VISIBILITIES = new Set<PlaybookVisibility>([
   'private',
   'public_profile',
@@ -146,13 +147,18 @@ function neueId(prefix: string): string {
 }
 
 function toLegacyTeamKey(scopeType: PlaybookScopeType, scopeId: string): string {
-  if (scopeType === 'team') return scopeId;
+  if (scopeType === 'space') return scopeId;
   return `${scopeType}:${scopeId}`;
+}
+
+function normalizeScopeType(raw: string | null | undefined): PlaybookScopeType {
+  if (raw === 'user') return 'user';
+  return 'space';
 }
 
 /**
  * Löst den aktiven Workspace-Scope deterministisch aus dem vertrauenswürdigen
- * Backend-Kontext auf (SDK v2.0 + SidelineOS-Core dev Multi-Scope).
+ * SDK-v3.0-Backend-Kontext auf (`user` oder `space`).
  */
 function resolveScope(req: PluginBackendAnfrage, ctx: PluginBackendKontext): ResolvedScope | null {
   if (ctx.activeScope?.type === 'user') {
@@ -163,18 +169,11 @@ function resolveScope(req: PluginBackendAnfrage, ctx: PluginBackendKontext): Res
       legacyTeamKey: toLegacyTeamKey('user', ctx.user.uuid),
     };
   }
-  if (ctx.activeScope?.type === 'team' && ctx.team?.id) {
+  if (ctx.activeScope?.type === 'space' && ctx.space?.id) {
     return {
-      scopeType: 'team',
-      scopeId: ctx.team.id,
-      legacyTeamKey: toLegacyTeamKey('team', ctx.team.id),
-    };
-  }
-  if (ctx.activeScope?.type === 'club' && ctx.club?.id) {
-    return {
-      scopeType: 'club',
-      scopeId: ctx.club.id,
-      legacyTeamKey: toLegacyTeamKey('club', ctx.club.id),
+      scopeType: 'space',
+      scopeId: ctx.space.id,
+      legacyTeamKey: toLegacyTeamKey('space', ctx.space.id),
     };
   }
 
@@ -185,18 +184,11 @@ function resolveScope(req: PluginBackendAnfrage, ctx: PluginBackendKontext): Res
       legacyTeamKey: toLegacyTeamKey('user', ctx.user.uuid),
     };
   }
-  if (ctx.team?.id) {
+  if (ctx.space?.id) {
     return {
-      scopeType: 'team',
-      scopeId: ctx.team.id,
-      legacyTeamKey: toLegacyTeamKey('team', ctx.team.id),
-    };
-  }
-  if (req.scope === 'club' && ctx.club?.id) {
-    return {
-      scopeType: 'club',
-      scopeId: ctx.club.id,
-      legacyTeamKey: toLegacyTeamKey('club', ctx.club.id),
+      scopeType: 'space',
+      scopeId: ctx.space.id,
+      legacyTeamKey: toLegacyTeamKey('space', ctx.space.id),
     };
   }
   if (ctx.user?.uuid) {
@@ -213,16 +205,39 @@ function hatSchreibRolle(ctx: PluginBackendKontext, scope: ResolvedScope): boole
   if (scope.scopeType === 'user') {
     return Boolean(ctx.user?.uuid && scope.scopeId === ctx.user.uuid);
   }
-  if (scope.scopeType === 'club') {
-    return ctx.clubRolle === 'CLUB_ADMIN';
-  }
-  return ctx.effektiveTeamRolle === 'TEAM_ADMIN' || ctx.effektiveTeamRolle === 'STAFF';
+  return ctx.effectiveRole === 'SPACE_ADMIN' || ctx.effectiveRole === 'STAFF';
 }
 
 function pruefeSchreibzugriff(
   ctx: PluginBackendKontext,
   scope: ResolvedScope
 ): PluginBackendAntwort | null {
+  if (scope.scopeType === 'space' && (ctx.space?.status === 'LOCKED' || Boolean(ctx.lockInfo))) {
+    return {
+      status: 423,
+      body: {
+        fehler: 'Dieser Space ist vorübergehend gesperrt (Checkout aktiv).',
+        code: 'SPACE_LOCKED',
+        lockOwnerNode: ctx.lockInfo?.ownerNode ?? ctx.space?.lockOwnerNode ?? null,
+        lockExpiresAt: ctx.lockInfo?.expiresAt ?? ctx.space?.lockExpiresAt ?? null,
+      },
+    };
+  }
+  if (scope.scopeType === 'space' && ctx.space?.status === 'ARCHIVED') {
+    return {
+      status: 409,
+      body: {
+        fehler: 'Dieser Space ist archiviert (Schreibschutz aktiv).',
+        code: 'SPACE_ARCHIVED',
+      },
+    };
+  }
+  if (scope.scopeType === 'space' && ctx.effectiveRole === 'GUEST') {
+    return {
+      status: 403,
+      body: { fehler: 'Gäste haben in diesem Space nur Lesezugriff.' },
+    };
+  }
   if (ctx.isReadOnly) {
     return {
       status: 409,
@@ -230,15 +245,15 @@ function pruefeSchreibzugriff(
         fehler:
           scope.scopeType === 'user'
             ? 'Dieser Bereich ist aktuell schreibgeschützt.'
-            : 'Dieses Team ist archiviert (Schreibschutz aktiv).',
-        code: 'TEAM_ARCHIVED_READ_ONLY',
+            : 'Dieser Space ist archiviert (Schreibschutz aktiv).',
+        code: 'SPACE_ARCHIVED',
       },
     };
   }
   if (!hatSchreibRolle(ctx, scope)) {
     return {
       status: 403,
-      body: { fehler: 'Nur Staff und Team-Admins dürfen Änderungen vornehmen.' },
+      body: { fehler: 'Nur Staff und Space-Admins dürfen Änderungen vornehmen.' },
     };
   }
   return null;
@@ -246,8 +261,7 @@ function pruefeSchreibzugriff(
 
 function hasStoragePermission(ctx: PluginBackendKontext, scope: ResolvedScope): boolean {
   if (scope.scopeType === 'user') return ctx.hasPermission('storage:user-rw');
-  if (scope.scopeType === 'club') return ctx.hasPermission('storage:club-rw');
-  return ctx.hasPermission('storage:team-rw');
+  return ctx.hasPermission('storage:space-rw');
 }
 
 function getWorkspaceTargets(
@@ -265,54 +279,44 @@ function getWorkspaceTargets(
       scopeId: ctx.user.uuid,
       label: ctx.locale === 'en' ? 'Personal Workspace' : 'Mein Bereich (Persönlich)',
       isCurrent: currentScope.scopeType === 'user' && currentScope.scopeId === ctx.user.uuid,
-      canWrite: !ctx.isReadOnly,
+      canWrite: currentScope.scopeType === 'user' ? !ctx.isReadOnly : true,
     });
   }
 
-  if (ctx.team?.id) {
-    const key = `team:${ctx.team.id}`;
+  if (ctx.space?.id) {
+    const key = `space:${ctx.space.id}`;
     seen.add(key);
-    const canWriteTeam =
+    const canWriteSpace =
       !ctx.isReadOnly &&
-      ctx.team.status !== 'ARCHIVED' &&
-      (ctx.effektiveTeamRolle === 'TEAM_ADMIN' || ctx.effektiveTeamRolle === 'STAFF');
+      ctx.space.status === 'ACTIVE' &&
+      (ctx.effectiveRole === 'SPACE_ADMIN' || ctx.effectiveRole === 'STAFF');
     targets.push({
-      scopeType: 'team',
-      scopeId: ctx.team.id,
-      label: ctx.team.name,
-      isCurrent: currentScope.scopeType === 'team' && currentScope.scopeId === ctx.team.id,
-      canWrite: canWriteTeam,
+      scopeType: 'space',
+      scopeId: ctx.space.id,
+      label: ctx.space.name,
+      spaceKind: ctx.space.kind,
+      depth: ctx.space.depth,
+      isCurrent: currentScope.scopeType === 'space' && currentScope.scopeId === ctx.space.id,
+      canWrite: canWriteSpace,
     });
   }
 
-  if (Array.isArray(ctx.accessibleTeams)) {
-    for (const t of ctx.accessibleTeams) {
-      if (!t?.id) continue;
-      const key = `team:${t.id}`;
+  if (Array.isArray(ctx.memberSpaces)) {
+    for (const s of ctx.memberSpaces) {
+      if (!s?.spaceId) continue;
+      const key = `space:${s.spaceId}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      const canWriteTeam =
-        t.status !== 'ARCHIVED' && (t.rolle === 'TEAM_ADMIN' || t.rolle === 'STAFF');
+      const canWriteSpace =
+        s.status === 'ACTIVE' && (s.effectiveRole === 'SPACE_ADMIN' || s.effectiveRole === 'STAFF');
       targets.push({
-        scopeType: 'team',
-        scopeId: t.id,
-        label: t.name || t.id,
-        isCurrent: currentScope.scopeType === 'team' && currentScope.scopeId === t.id,
-        canWrite: canWriteTeam,
-      });
-    }
-  }
-
-  if (ctx.club?.id && ctx.clubRolle === 'CLUB_ADMIN') {
-    const key = `club:${ctx.club.id}`;
-    if (!seen.has(key)) {
-      seen.add(key);
-      targets.push({
-        scopeType: 'club',
-        scopeId: ctx.club.id,
-        label: ctx.club.name,
-        isCurrent: currentScope.scopeType === 'club' && currentScope.scopeId === ctx.club.id,
-        canWrite: !ctx.isReadOnly,
+        scopeType: 'space',
+        scopeId: s.spaceId,
+        label: s.name || s.spaceId,
+        spaceKind: s.kind,
+        depth: s.depth,
+        isCurrent: currentScope.scopeType === 'space' && currentScope.scopeId === s.spaceId,
+        canWrite: canWriteSpace,
       });
     }
   }
@@ -340,69 +344,78 @@ function pruefeZielWorkspaceSchreibzugriff(
     return null;
   }
 
-  if (targetScopeType === 'team') {
-    if (ctx.team && ctx.team.id === targetScopeId) {
-      if (ctx.isReadOnly || ctx.team.status === 'ARCHIVED') {
+  if (targetScopeType === 'space') {
+    if (ctx.space && ctx.space.id === targetScopeId) {
+      if (ctx.space.status === 'LOCKED' || Boolean(ctx.lockInfo)) {
         return {
-          status: 409,
+          status: 423,
           body: {
-            fehler: 'Das Ziel-Team ist archiviert (Schreibschutz aktiv).',
-            code: 'TEAM_ARCHIVED_READ_ONLY',
+            fehler: 'Der Ziel-Space ist vorübergehend gesperrt (Checkout aktiv).',
+            code: 'SPACE_LOCKED',
+            lockOwnerNode: ctx.lockInfo?.ownerNode ?? ctx.space.lockOwnerNode ?? null,
+            lockExpiresAt: ctx.lockInfo?.expiresAt ?? ctx.space.lockExpiresAt ?? null,
           },
         };
       }
-      if (ctx.effektiveTeamRolle === 'TEAM_ADMIN' || ctx.effektiveTeamRolle === 'STAFF') {
+      if (ctx.isReadOnly || ctx.space.status === 'ARCHIVED') {
+        return {
+          status: 409,
+          body: {
+            fehler: 'Der Ziel-Space ist archiviert (Schreibschutz aktiv).',
+            code: 'SPACE_ARCHIVED',
+          },
+        };
+      }
+      if (ctx.effectiveRole === 'SPACE_ADMIN' || ctx.effectiveRole === 'STAFF') {
         return null;
       }
       return {
         status: 403,
-        body: { fehler: 'Keine Schreibberechtigung im Ziel-Team.' },
+        body: { fehler: 'Keine Schreibberechtigung im Ziel-Space.' },
       };
     }
 
-    const accessible = Array.isArray(ctx.accessibleTeams)
-      ? ctx.accessibleTeams.find((t) => t.id === targetScopeId)
+    const memberSpace = Array.isArray(ctx.memberSpaces)
+      ? ctx.memberSpaces.find((s) => s.spaceId === targetScopeId)
       : undefined;
-    if (!accessible) {
+    if (!memberSpace) {
       return {
         status: 403,
-        body: { fehler: 'Kein Zugriff auf das angegebene Ziel-Team.' },
+        body: { fehler: 'Kein Zugriff auf den angegebenen Ziel-Space.' },
       };
     }
-    if (accessible.status === 'ARCHIVED') {
+    if (memberSpace.status === 'LOCKED') {
       return {
-        status: 409,
+        status: 423,
         body: {
-          fehler: 'Das Ziel-Team ist archiviert (Schreibschutz aktiv).',
-          code: 'TEAM_ARCHIVED_READ_ONLY',
+          fehler: 'Der Ziel-Space ist vorübergehend gesperrt (Checkout aktiv).',
+          code: 'SPACE_LOCKED',
         },
       };
     }
-    if (accessible.rolle !== 'TEAM_ADMIN' && accessible.rolle !== 'STAFF') {
+    if (memberSpace.status === 'ARCHIVED') {
+      return {
+        status: 409,
+        body: {
+          fehler: 'Der Ziel-Space ist archiviert (Schreibschutz aktiv).',
+          code: 'SPACE_ARCHIVED',
+        },
+      };
+    }
+    if (memberSpace.effectiveRole !== 'SPACE_ADMIN' && memberSpace.effectiveRole !== 'STAFF') {
       return {
         status: 403,
-        body: { fehler: 'Keine Schreibberechtigung im Ziel-Team.' },
+        body: { fehler: 'Keine Schreibberechtigung im Ziel-Space.' },
       };
     }
     return null;
   }
 
-  if (targetScopeType === 'club') {
-    if (ctx.club?.id === targetScopeId && ctx.clubRolle === 'CLUB_ADMIN' && !ctx.isReadOnly) {
-      return null;
-    }
-    return {
-      status: 403,
-      body: { fehler: 'Keine Schreibberechtigung im Ziel-Verein.' },
-    };
-  }
-
-  // Fallback (unerreichbar bei VALID_SCOPES)
   return pruefeSchreibzugriff(ctx, currentScope);
 }
 
 /**
- * Filtert Playbooks anhand sportartagnostischer `ctx.userGroups` (SDK v2.0).
+ * Filtert Playbooks anhand sportartagnostischer `ctx.userTags` (SDK v3.0).
  * Im persönlichen User-Workspace sieht der Eigentümer immer alle eigenen Playbooks.
  */
 function darfUnitSehen(
@@ -412,9 +425,9 @@ function darfUnitSehen(
 ): boolean {
   if (scope.scopeType === 'user') return true;
   if (hatSchreibRolle(ctx, scope)) return true;
-  if (!Array.isArray(ctx.userGroups) || ctx.userGroups.length === 0) return true;
+  if (!Array.isArray(ctx.userTags) || ctx.userTags.length === 0) return true;
 
-  const normalized = ctx.userGroups.map((g) =>
+  const normalized = ctx.userTags.map((g) =>
     g.trim().toUpperCase().replace(/[\s-]+/g, '_')
   );
   const erkannteUnits = new Set<PlayUnit>();
@@ -460,9 +473,7 @@ function mapPlaybook(
   playCount?: number,
   options?: { hideSharedWith?: boolean }
 ): PlaybookRecord {
-  const scopeType: PlaybookScopeType = VALID_SCOPES.has(row.scope_type as PlaybookScopeType)
-    ? (row.scope_type as PlaybookScopeType)
-    : 'team';
+  const scopeType: PlaybookScopeType = normalizeScopeType(row.scope_type);
   const scopeId = row.scope_id || row.team_id;
   const visibility: PlaybookVisibility = VALID_VISIBILITIES.has(
     row.visibility as PlaybookVisibility
@@ -504,9 +515,7 @@ function mapPlay(row: PlayRow): PlayRecord {
     ballHash: 'middle',
     players: [],
   });
-  const scopeType: PlaybookScopeType = VALID_SCOPES.has(row.scope_type as PlaybookScopeType)
-    ? (row.scope_type as PlaybookScopeType)
-    : 'team';
+  const scopeType: PlaybookScopeType = normalizeScopeType(row.scope_type);
   const scopeId = row.scope_id || row.team_id;
   return {
     id: row.id,
@@ -534,9 +543,7 @@ function mapPlay(row: PlayRow): PlayRecord {
 }
 
 function mapCustomFormation(row: FormationRow): FormationRecord {
-  const scopeType: PlaybookScopeType = VALID_SCOPES.has(row.scope_type as PlaybookScopeType)
-    ? (row.scope_type as PlaybookScopeType)
-    : 'team';
+  const scopeType: PlaybookScopeType = normalizeScopeType(row.scope_type);
   const scopeId = row.scope_id || row.team_id;
   return {
     id: row.id,
@@ -650,6 +657,7 @@ const backendPlugin: SidelineBackendPlugin = {
     { name: '002_playbook_v2_metadata.sql', sql: sql002PlaybookV2Metadata },
     { name: '003_playbook_multiscope.sql', sql: sql003PlaybookMultiscope },
     { name: '004_github_sync.sql', sql: sql004GithubSync },
+    { name: '005_sdk_v3_spaces_and_boards.sql', sql: sql005SdkV3SpacesAndBoards },
   ],
 
   async handleRequest(req, ctx) {

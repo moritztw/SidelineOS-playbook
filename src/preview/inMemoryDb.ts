@@ -103,11 +103,16 @@ interface DbState {
   githubFileStates?: StoredGitHubFileState[];
 }
 
+function normalizeScopeValue(raw?: string | null): string {
+  if (raw === 'user') return 'user';
+  return 'space';
+}
+
 function normalizeLoadedState(parsed: DbState): DbState {
   return {
     playbooks: (parsed.playbooks ?? []).map((pb) => ({
       ...pb,
-      scope_type: pb.scope_type || 'team',
+      scope_type: normalizeScopeValue(pb.scope_type),
       scope_id: pb.scope_id || pb.team_id,
       visibility: pb.visibility || 'private',
       shared_with_json: pb.shared_with_json || '[]',
@@ -116,16 +121,22 @@ function normalizeLoadedState(parsed: DbState): DbState {
     })),
     formations: (parsed.formations ?? []).map((f) => ({
       ...f,
-      scope_type: f.scope_type || 'team',
+      scope_type: normalizeScopeValue(f.scope_type),
       scope_id: f.scope_id || f.team_id,
     })),
     plays: (parsed.plays ?? []).map((p) => ({
       ...p,
-      scope_type: p.scope_type || 'team',
+      scope_type: normalizeScopeValue(p.scope_type),
       scope_id: p.scope_id || p.team_id,
     })),
-    githubSync: parsed.githubSync ?? [],
-    githubFileStates: parsed.githubFileStates ?? [],
+    githubSync: (parsed.githubSync ?? []).map((g) => ({
+      ...g,
+      scope_type: normalizeScopeValue(g.scope_type),
+    })),
+    githubFileStates: (parsed.githubFileStates ?? []).map((f) => ({
+      ...f,
+      scope_type: normalizeScopeValue(f.scope_type),
+    })),
   };
 }
 
@@ -282,7 +293,7 @@ function buildSeedState(teamId: string, seedUser?: { uuid: string; username: str
   const pbOff: StoredPlaybook = {
     id: pbOffId,
     team_id: teamId,
-    scope_type: 'team',
+    scope_type: 'space',
     scope_id: teamId,
     season: '2026',
     name: 'Seniors Offense Base',
@@ -302,7 +313,7 @@ function buildSeedState(teamId: string, seedUser?: { uuid: string; username: str
   const pbDef: StoredPlaybook = {
     id: pbDefId,
     team_id: teamId,
-    scope_type: 'team',
+    scope_type: 'space',
     scope_id: teamId,
     season: '2026',
     name: 'Seniors Defense 4-3',
@@ -322,7 +333,7 @@ function buildSeedState(teamId: string, seedUser?: { uuid: string; username: str
   const pbFlag: StoredPlaybook = {
     id: pbFlagId,
     team_id: teamId,
-    scope_type: 'team',
+    scope_type: 'space',
     scope_id: teamId,
     season: '2026',
     name: 'Flag 5v5 Jugend',
@@ -346,7 +357,7 @@ function buildSeedState(teamId: string, seedUser?: { uuid: string; username: str
       id: 'pl_seed_mesh_rail',
       playbook_id: pbOffId,
       team_id: teamId,
-      scope_type: 'team',
+      scope_type: 'space',
       scope_id: teamId,
       season: '2026',
       name: 'Mesh Rail Right',
@@ -369,7 +380,7 @@ function buildSeedState(teamId: string, seedUser?: { uuid: string; username: str
       id: 'pl_seed_power_right',
       playbook_id: pbOffId,
       team_id: teamId,
-      scope_type: 'team',
+      scope_type: 'space',
       scope_id: teamId,
       season: '2026',
       name: 'Power Right',
@@ -392,7 +403,7 @@ function buildSeedState(teamId: string, seedUser?: { uuid: string; username: str
       id: 'pl_seed_cover3_buzz',
       playbook_id: pbDefId,
       team_id: teamId,
-      scope_type: 'team',
+      scope_type: 'space',
       scope_id: teamId,
       season: '2026',
       name: '4-3 Cover 3 Buzz',
@@ -415,7 +426,7 @@ function buildSeedState(teamId: string, seedUser?: { uuid: string; username: str
       id: 'pl_seed_flag_flood',
       playbook_id: pbFlagId,
       team_id: teamId,
-      scope_type: 'team',
+      scope_type: 'space',
       scope_id: teamId,
       season: '2026',
       name: 'Flood Right',

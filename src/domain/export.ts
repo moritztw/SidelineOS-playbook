@@ -29,11 +29,11 @@ export interface PlayExportDataRecord extends Record<string, unknown> {
 }
 
 export interface PlaybookExportRuntimeInfo {
-  scopeType: 'user' | 'club' | 'team';
+  scopeType: 'user' | 'space';
   scopeId: string;
-  clubId?: string | null;
-  teamId?: string | null;
+  spaceId?: string | null;
   isArchived?: boolean;
+  isLocked?: boolean;
 }
 
 export interface PlaybookExportContext {

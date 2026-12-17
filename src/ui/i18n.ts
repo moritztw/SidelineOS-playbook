@@ -94,6 +94,8 @@ export type PlaybookTextKey =
   | 'tagsLabel'
   | 'readOnlyHint'
   | 'archivedReadOnlyBadge'
+  | 'lockedReadOnlyBadge'
+  | 'guestReadOnlyBadge'
   | 'seasonLabel'
   | 'allSeasons'
   | 'storageSynced'
@@ -290,6 +292,8 @@ export const PLAYBOOK_WOERTERBUCH: Record<UnterstuetzteSprache, Record<PlaybookT
     tagsLabel: 'Tags (kommagetrennt)',
     readOnlyHint: 'Lesemodus (schreibgeschützt)',
     archivedReadOnlyBadge: 'Archiviert · Lesemodus',
+    lockedReadOnlyBadge: 'Space gesperrt (Checkout aktiv) · Lesemodus',
+    guestReadOnlyBadge: 'Gastzugang · Lesemodus',
     seasonLabel: 'Saison',
     allSeasons: 'Alle Saisons',
     storageSynced: 'Storage synchronisiert (.play.md)',
@@ -326,8 +330,8 @@ export const PLAYBOOK_WOERTERBUCH: Record<UnterstuetzteSprache, Record<PlaybookT
     duplicateFormation: 'Kopieren & anpassen',
     loadTemplateLabel: 'Vorlage übernehmen',
     addPlayer: 'Spieler',
-    workspacePersonal: 'Persönlicher Workspace',
-    workspaceTeam: 'Team-Workspace',
+    workspacePersonal: 'Persönlicher Bereich',
+    workspaceTeam: 'Space',
     cloneToWorkspace: 'Klonen',
     cloneTitle: 'Playbook in Workspace klonen',
     cloneTargetLabel: 'Ziel-Workspace',
@@ -485,6 +489,8 @@ export const PLAYBOOK_WOERTERBUCH: Record<UnterstuetzteSprache, Record<PlaybookT
     tagsLabel: 'Tags (comma-separated)',
     readOnlyHint: 'Read-only mode',
     archivedReadOnlyBadge: 'Archived · Read-only',
+    lockedReadOnlyBadge: 'Space locked (checkout active) · Read-only',
+    guestReadOnlyBadge: 'Guest access · Read-only',
     seasonLabel: 'Season',
     allSeasons: 'All Seasons',
     storageSynced: 'Synced to Storage (.play.md)',
@@ -522,7 +528,7 @@ export const PLAYBOOK_WOERTERBUCH: Record<UnterstuetzteSprache, Record<PlaybookT
     loadTemplateLabel: 'Load template',
     addPlayer: 'Player',
     workspacePersonal: 'Personal Workspace',
-    workspaceTeam: 'Team Workspace',
+    workspaceTeam: 'Space',
     cloneToWorkspace: 'Clone',
     cloneTitle: 'Clone Playbook to Workspace',
     cloneTargetLabel: 'Target Workspace',

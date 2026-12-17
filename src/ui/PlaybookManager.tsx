@@ -126,7 +126,7 @@ export function PlaybookManager({
   onImportPlaybook,
   onImportPlayFile,
   onOpenExport,
-  workspaceType = 'team',
+  workspaceType = 'space',
   workspaceLabel,
   workspaces = [],
   onClonePlaybook,

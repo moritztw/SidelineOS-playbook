@@ -1,8 +1,8 @@
 {
   "name": "sidelineos-playbook",
   "private": true,
-  "version": "2.0.0",
-  "description": "American-Football-Playbook- & Taktik-Editor-Plugin für SidelineOS-Core",
+  "version": "3.0.0",
+  "description": "Multi-Sport-Playbook-, Drillbook- & Taktik-Editor-Plugin für SidelineOS-Core (SDK v3.0)",
   "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
