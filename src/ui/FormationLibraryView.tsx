@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Copy, GitBranch, Pencil, Plus, Trash2 } from 'lucide-react';
+import { Copy, Pencil, Plus, Trash2 } from 'lucide-react';
 import {
   buildInitialDiagram,
   FORMATS,
@@ -9,6 +9,11 @@ import {
 import type { FormationRecord, PlayFormatKey, PlaySide } from '../domain/types.ts';
 import { FieldSvg } from './FieldSvg.tsx';
 import { FormationEditor, type FormationDraftPayload } from './FormationEditor.tsx';
+import {
+  TransferMenu,
+  type TransferActionId,
+  type TransferMenuContext,
+} from './TransferMenu.tsx';
 
 interface FormationLibraryViewProps {
   formations: FormationRecord[];
@@ -19,7 +24,8 @@ interface FormationLibraryViewProps {
   onCreateFormation: (payload: FormationDraftPayload) => Promise<void>;
   onUpdateFormation: (formationId: string, payload: FormationDraftPayload) => Promise<void>;
   onDeleteCustomFormation: (formationId: string) => Promise<void>;
-  onOpenGitHubFormations?: () => void;
+  transferContext: TransferMenuContext;
+  onTransferAction: (action: TransferActionId) => void;
 }
 
 type EditorState =
@@ -36,7 +42,8 @@ export function FormationLibraryView({
   onCreateFormation,
   onUpdateFormation,
   onDeleteCustomFormation,
-  onOpenGitHubFormations,
+  transferContext,
+  onTransferAction,
 }: FormationLibraryViewProps) {
   const [formatFilter, setFormatFilter] = useState<PlayFormatKey>('11-man tackle');
   const [sideFilter, setSideFilter] = useState<PlaySide>('offense');
@@ -125,16 +132,11 @@ export function FormationLibraryView({
             ))}
           </div>
 
-          {!readOnly && onOpenGitHubFormations && (
-            <button
-              type="button"
-              onClick={onOpenGitHubFormations}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-sl-border bg-sl-surface px-3 py-1.5 text-xs font-medium text-sl-primary hover:bg-sl-elevated transition-colors whitespace-nowrap"
-            >
-              <GitBranch className="h-3.5 w-3.5" />
-              {t('githubLoadFormations')}
-            </button>
-          )}
+          <TransferMenu
+            context={transferContext}
+            t={t}
+            onAction={onTransferAction}
+          />
 
           {!readOnly && (
             <button

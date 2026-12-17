@@ -33,8 +33,10 @@ import {
 } from './ui/GitHubSyncModal.tsx';
 import { translatePlaybook } from './ui/i18n.ts';
 import { PlaybookManager } from './ui/PlaybookManager.tsx';
+import { ClonePlaybookModal, PlaybookVisibilityModal } from './ui/PlaybookShareModals.tsx';
 import { PrintPlaybookView } from './ui/PrintPlaybookView.tsx';
 import { ProfilePlaybooksTab } from './ui/ProfilePlaybooksTab.tsx';
+import type { TransferActionId, TransferMenuContext } from './ui/TransferMenu.tsx';
 
 function PlaybookMainView({ ctx }: PluginAnsichtProps) {
   const t = useCallback(
@@ -110,6 +112,11 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
   const [loading, setLoading] = useState(true);
   const [playsLoading, setPlaysLoading] = useState(Boolean(initialNav.playbookId));
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [infoMsg, setInfoMsg] = useState<string | null>(null);
+  const [cloneModalOpen, setCloneModalOpen] = useState(false);
+  const [visibilityModalOpen, setVisibilityModalOpen] = useState(false);
+  const jsonImportInputRef = useRef<HTMLInputElement | null>(null);
+  const playMdImportInputRef = useRef<HTMLInputElement | null>(null);
   const [printTargets, setPrintTargets] = useState<{
     playbook: PlaybookRecord | null;
     plays: PlayRecord[];
@@ -453,6 +460,124 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
     );
     await loadPlaybooksAndFormations();
     setActivePlaybookId(res.playbookId);
+    ctx.navigateToView('playbooks');
+  };
+
+  const MAX_IMPORT_BYTES = 5 * 1024 * 1024;
+
+  const handleGlobalJsonImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > MAX_IMPORT_BYTES) {
+      setErrorMsg('Import-Datei ist zu groß (maximal 5 MB).');
+      return;
+    }
+    setErrorMsg(null);
+    setInfoMsg(null);
+    try {
+      const text = await file.text();
+      await handleImportPlaybook(text);
+      setInfoMsg('Playbook erfolgreich importiert.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Import fehlgeschlagen.');
+    }
+  };
+
+  const handleGlobalPlayMdImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !activePlaybook) return;
+    if (file.size > MAX_IMPORT_BYTES) {
+      setErrorMsg('Import-Datei ist zu groß (maximal 5 MB).');
+      return;
+    }
+    setErrorMsg(null);
+    setInfoMsg(null);
+    try {
+      const text = await file.text();
+      await handleImportPlayFile(activePlaybook.id, text);
+      setInfoMsg('Play erfolgreich importiert.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '.play.md-Import fehlgeschlagen.');
+    }
+  };
+
+  const writableWorkspaces = workspaces.filter((w) => w.canWrite);
+
+  const makeTransferContext = (screen: TransferMenuContext['screen']): TransferMenuContext => ({
+    screen,
+    hasPlaybook: Boolean(activePlaybook),
+    hasPlay: Boolean(activePlay),
+    readOnly,
+    workspaceType: scopeType,
+    canClone: writableWorkspaces.length > 0,
+  });
+
+  const handleTransferAction = (
+    action: TransferActionId,
+    options?: {
+      playSnapshot?: PlayRecord;
+      bookPlays?: PlayRecord[];
+      githubKindFilter?: GitHubKindFilter;
+    }
+  ) => {
+    setErrorMsg(null);
+    switch (action) {
+      case 'export_play': {
+        const targetPlay = options?.playSnapshot ?? activePlay;
+        if (!targetPlay) return;
+        setExportDialog({
+          open: true,
+          mode: 'play',
+          playbook: activePlaybook,
+          plays: [targetPlay],
+        });
+        break;
+      }
+      case 'export_book': {
+        if (!activePlaybook) return;
+        setExportDialog({
+          open: true,
+          mode: 'playbook',
+          playbook: activePlaybook,
+          plays: options?.bookPlays ?? plays,
+        });
+        break;
+      }
+      case 'import_book_json':
+        if (readOnly) return;
+        jsonImportInputRef.current?.click();
+        break;
+      case 'import_play_md':
+        if (readOnly || !activePlaybook) return;
+        playMdImportInputRef.current?.click();
+        break;
+      case 'clone_book':
+        if (!activePlaybook || writableWorkspaces.length === 0) return;
+        setCloneModalOpen(true);
+        break;
+      case 'share_visibility':
+        if (scopeType !== 'user' || readOnly || !activePlaybook) return;
+        setVisibilityModalOpen(true);
+        break;
+      case 'github_public':
+        if (readOnly) return;
+        setGithubDialog({
+          open: true,
+          initialTab: 'public',
+          initialKindFilter: options?.githubKindFilter ?? 'all',
+        });
+        break;
+      case 'github_sync':
+        if (readOnly) return;
+        setGithubDialog({
+          open: true,
+          initialTab: 'sync',
+          initialKindFilter: 'all',
+        });
+        break;
+    }
   };
 
   if (!scopeId) {
@@ -467,6 +592,22 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
 
   return (
     <div className="playbook-plugin-root">
+      {/* Zentrale versteckte Datei-Inputs für das einheitliche Import-/Export-Menü */}
+      <input
+        ref={jsonImportInputRef}
+        type="file"
+        accept="application/json,.json"
+        onChange={handleGlobalJsonImport}
+        className="hidden"
+      />
+      <input
+        ref={playMdImportInputRef}
+        type="file"
+        accept=".md,.play.md,text/markdown,text/plain"
+        onChange={handleGlobalPlayMdImport}
+        className="hidden"
+      />
+
       <div className="playbook-screen-root space-y-3">
         {(ctx.isReadOnly || isLocked || isArchived || isGuest) && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sl-border bg-sl-elevated px-3.5 py-2 text-xs text-sl-warning-text">
@@ -481,8 +622,28 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
         )}
 
         {errorMsg && (
-          <div className="rounded-lg border border-sl-danger bg-sl-surface px-4 py-2.5 text-xs text-sl-danger-text">
-            {errorMsg}
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-sl-danger bg-sl-surface px-4 py-2.5 text-xs text-sl-danger-text">
+            <span>{errorMsg}</span>
+            <button
+              type="button"
+              onClick={() => setErrorMsg(null)}
+              className="text-sl-muted hover:text-sl-primary shrink-0"
+            >
+              ×
+            </button>
+          </div>
+        )}
+
+        {infoMsg && (
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-sl-border bg-sl-elevated px-4 py-2.5 text-xs text-sl-success-text">
+            <span>{infoMsg}</span>
+            <button
+              type="button"
+              onClick={() => setInfoMsg(null)}
+              className="text-sl-muted hover:text-sl-primary shrink-0"
+            >
+              ×
+            </button>
           </div>
         )}
 
@@ -495,19 +656,15 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
               locale={ctx.locale}
               readOnly={readOnly}
               t={t}
+              transferContext={makeTransferContext('editor')}
+              onTransferAction={(action, snapshot) =>
+                handleTransferAction(action, { playSnapshot: snapshot })
+              }
               onBack={() => ctx.navigateToView('playbooks')}
               onSave={handleSavePlay}
               onMirrorCopy={() => handleMirrorPlay(activePlay.id)}
               onDelete={() => handleDeletePlay(activePlay.id)}
               onSaveFormation={handleSaveCustomFormation}
-              onOpenExport={(p) =>
-                setExportDialog({
-                  open: true,
-                  mode: 'play',
-                  playbook: activePlaybook,
-                  plays: [p],
-                })
-              }
             />
           ) : activePlayId && (loading || playsLoading) ? (
             <section className="rounded-xl border border-sl-border bg-sl-surface p-10 text-center text-sm text-sl-muted">
@@ -532,17 +689,14 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
             readOnly={readOnly}
             canCreatePlay={!readOnly}
             t={t}
+            transferContext={makeTransferContext('formations')}
+            onTransferAction={(action) =>
+              handleTransferAction(action, { githubKindFilter: 'formation' })
+            }
             onCreatePlayFromFormation={handleCreatePlayFromFormation}
             onCreateFormation={handleSaveCustomFormation}
             onUpdateFormation={handleUpdateCustomFormation}
             onDeleteCustomFormation={handleDeleteCustomFormation}
-            onOpenGitHubFormations={() =>
-              setGithubDialog({
-                open: true,
-                initialTab: 'public',
-                initialKindFilter: 'formation',
-              })
-            }
           />
         ) : (
           <PlaybookManager
@@ -558,7 +712,10 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
             t={t}
             workspaceType={scopeType}
             workspaceLabel={workspaceLabel}
-            workspaces={workspaces}
+            transferContext={makeTransferContext('playbooks')}
+            onTransferAction={(action, filtered) =>
+              handleTransferAction(action, { bookPlays: filtered })
+            }
             onChangeSeason={setSelectedSeason}
             onSelectPlaybook={(id) => {
               setActivePlaybookId(id);
@@ -571,28 +728,9 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
             }}
             onCreatePlaybook={handleCreatePlaybook}
             onDeletePlaybook={handleDeletePlaybook}
-            onClonePlaybook={handleClonePlaybook}
-            onUpdatePlaybookVisibility={handleUpdatePlaybookVisibility}
             onCreatePlay={handleCreatePlay}
             onMirrorPlay={handleMirrorPlay}
             onDeletePlay={handleDeletePlay}
-            onImportPlaybook={handleImportPlaybook}
-            onImportPlayFile={handleImportPlayFile}
-            onOpenExport={(pb, list) =>
-              setExportDialog({
-                open: true,
-                mode: 'playbook',
-                playbook: pb,
-                plays: list,
-              })
-            }
-            onOpenGitHub={(tab) =>
-              setGithubDialog({
-                open: true,
-                initialTab: tab,
-                initialKindFilter: 'all',
-              })
-            }
           />
         )}
       </div>
@@ -618,6 +756,26 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
         onTriggerBrowserPrint={triggerPrint}
         onExportPlaybookJson={handleExportPlaybook}
         onDownloadPlayFile={handleDownloadPlayFile}
+      />
+
+      {/* Klonen- & Sichtbarkeits-Modals (überall im einheitlichen Import-/Export-Menü verfügbar) */}
+      <ClonePlaybookModal
+        open={cloneModalOpen}
+        playbook={activePlaybook}
+        writableWorkspaces={writableWorkspaces}
+        t={t}
+        onClose={() => setCloneModalOpen(false)}
+        onClone={handleClonePlaybook}
+        onSuccessMessage={(msg) => setInfoMsg(msg)}
+      />
+
+      <PlaybookVisibilityModal
+        open={visibilityModalOpen}
+        playbook={activePlaybook}
+        t={t}
+        onClose={() => setVisibilityModalOpen(false)}
+        onSaveVisibility={handleUpdatePlaybookVisibility}
+        onSuccessMessage={(msg) => setInfoMsg(msg)}
       />
 
       {/* GitHub-Sync & Base-Plays-Import (#16) */}

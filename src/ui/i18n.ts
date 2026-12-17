@@ -238,7 +238,25 @@ export type PlaybookTextKey =
   | 'githubSyncStatusTitle'
   | 'githubCheckStatus'
   | 'githubPushNow'
-  | 'githubPullNow';
+  | 'githubPullNow'
+  | 'transferMenuLabel'
+  | 'transferSectionExport'
+  | 'transferSectionImport'
+  | 'transferSectionShare'
+  | 'transferSectionGitHub'
+  | 'transferExportPlay'
+  | 'transferExportBook'
+  | 'transferImportBookJson'
+  | 'transferImportPlayMd'
+  | 'transferCloneBook'
+  | 'transferShareVisibility'
+  | 'transferGitHubPublic'
+  | 'transferGitHubSync'
+  | 'transferReasonEditorOnly'
+  | 'transferReasonSelectBook'
+  | 'transferReasonReadOnly'
+  | 'transferReasonNoTargetWorkspace'
+  | 'transferReasonPersonalOnly';
 
 export const PLAYBOOK_WOERTERBUCH: Record<UnterstuetzteSprache, Record<PlaybookTextKey, string>> = {
   de: {
@@ -480,6 +498,24 @@ export const PLAYBOOK_WOERTERBUCH: Record<UnterstuetzteSprache, Record<PlaybookT
     githubCheckStatus: 'Status prüfen',
     githubPushNow: 'Jetzt zu GitHub pushen (1 Commit)',
     githubPullNow: 'Von GitHub pullen',
+    transferMenuLabel: 'Import / Export',
+    transferSectionExport: 'Export & Drucken',
+    transferSectionImport: 'Import',
+    transferSectionShare: 'Freigabe & Übertragen',
+    transferSectionGitHub: 'GitHub',
+    transferExportPlay: 'Aktuelles Play drucken / exportieren',
+    transferExportBook: 'Ganzes Buch drucken / exportieren',
+    transferImportBookJson: 'Buch importieren (.json)',
+    transferImportPlayMd: 'Einzelnes Play importieren (.play.md)',
+    transferCloneBook: 'In Workspace klonen',
+    transferShareVisibility: 'Sichtbarkeit & Profil-Freigabe',
+    transferGitHubPublic: 'Base-Plays & Formationen laden',
+    transferGitHubSync: 'Repository synchronisieren (Push / Pull)',
+    transferReasonEditorOnly: 'Nur im Editor',
+    transferReasonSelectBook: 'Zuerst Buch wählen',
+    transferReasonReadOnly: 'Schreibschutz aktiv',
+    transferReasonNoTargetWorkspace: 'Kein Ziel-Workspace',
+    transferReasonPersonalOnly: 'Nur im pers. Workspace',
   },
   en: {
     tabPlaybooks: 'Playbooks',
@@ -720,6 +756,24 @@ export const PLAYBOOK_WOERTERBUCH: Record<UnterstuetzteSprache, Record<PlaybookT
     githubCheckStatus: 'Check Status',
     githubPushNow: 'Push to GitHub (1 Commit)',
     githubPullNow: 'Pull from GitHub',
+    transferMenuLabel: 'Import / Export',
+    transferSectionExport: 'Export & Print',
+    transferSectionImport: 'Import',
+    transferSectionShare: 'Share & Transfer',
+    transferSectionGitHub: 'GitHub',
+    transferExportPlay: 'Print / export current play',
+    transferExportBook: 'Print / export entire book',
+    transferImportBookJson: 'Import book (.json)',
+    transferImportPlayMd: 'Import single play (.play.md)',
+    transferCloneBook: 'Clone to workspace',
+    transferShareVisibility: 'Visibility & profile sharing',
+    transferGitHubPublic: 'Load base plays & formations',
+    transferGitHubSync: 'Sync repository (Push / Pull)',
+    transferReasonEditorOnly: 'Editor only',
+    transferReasonSelectBook: 'Select a book first',
+    transferReasonReadOnly: 'Read-only',
+    transferReasonNoTargetWorkspace: 'No writable workspace',
+    transferReasonPersonalOnly: 'Personal workspace only',
   },
 };
 

@@ -46,6 +46,7 @@ import {
   renderPdfmeDirectPdf,
   resolvePdfmeAppUrl,
 } from '../src/ui/pdfmeExport.ts';
+import { buildTransferMenuSections } from '../src/ui/transferMenuModel.ts';
 import {
   buildInitialDiagram,
   clampFieldSpanYards,
@@ -1636,6 +1637,66 @@ test('Paket 3: Allgemeine Grafik-Annotationen (Pfeil, Linie, T-Linie, Text, Nr.,
   assert.equal(parsedBundle.bundle.plays[0].diagram.annotations?.length, 8);
   assert.equal(parsedBundle.bundle.plays[0].blocks?.[0].kind, 'football_meta');
 });
+
+test('Paket 3.5: Einheitliches Import-/Export-Menü hat überall denselben Aufbau und graut nicht verfügbare Optionen aus', () => {
+  const flatten = (ctx) => {
+    const sections = buildTransferMenuSections(ctx);
+    assert.deepEqual(
+      sections.map((s) => s.id),
+      ['export', 'import', 'share', 'github']
+    );
+    return Object.fromEntries(sections.flatMap((s) => s.items).map((i) => [i.id, i]));
+  };
+
+  // 1. Playbook-Übersicht im Team-Space mit gewähltem Buch & Schreibrechten
+  const spaceOverview = flatten({
+    screen: 'playbooks',
+    hasPlaybook: true,
+    hasPlay: false,
+    readOnly: false,
+    workspaceType: 'space',
+    canClone: true,
+  });
+  assert.equal(spaceOverview.export_play.enabled, false);
+  assert.equal(spaceOverview.export_play.disabledReasonKey, 'transferReasonEditorOnly');
+  assert.equal(spaceOverview.export_book.enabled, true);
+  assert.equal(spaceOverview.import_book_json.enabled, true);
+  assert.equal(spaceOverview.import_play_md.enabled, true);
+  assert.equal(spaceOverview.clone_book.enabled, true);
+  assert.equal(spaceOverview.share_visibility.enabled, false);
+  assert.equal(spaceOverview.share_visibility.disabledReasonKey, 'transferReasonPersonalOnly');
+  assert.equal(spaceOverview.github_public.enabled, true);
+  assert.equal(spaceOverview.github_sync.enabled, true);
+
+  // 2. Play-Editor im persönlichen Workspace: alle 8 Aktionen aktiv
+  const userEditor = flatten({
+    screen: 'editor',
+    hasPlaybook: true,
+    hasPlay: true,
+    readOnly: false,
+    workspaceType: 'user',
+    canClone: true,
+  });
+  for (const item of Object.values(userEditor)) {
+    assert.equal(item.enabled, true, `${item.id} sollte im persönlichen Editor aktiv sein`);
+  }
+
+  // 3. Formationen-Ansicht im Schreibschutz (Read-Only) ohne Buch: alles außer nichts aktiv, aber alle 8 Einträge sichtbar
+  const readOnlyFormations = flatten({
+    screen: 'formations',
+    hasPlaybook: false,
+    hasPlay: false,
+    readOnly: true,
+    workspaceType: 'space',
+    canClone: false,
+  });
+  assert.equal(Object.keys(readOnlyFormations).length, 8);
+  assert.equal(readOnlyFormations.export_book.enabled, false);
+  assert.equal(readOnlyFormations.import_book_json.disabledReasonKey, 'transferReasonReadOnly');
+  assert.equal(readOnlyFormations.github_public.enabled, false);
+  assert.equal(readOnlyFormations.github_sync.enabled, false);
+});
+
 
 
 

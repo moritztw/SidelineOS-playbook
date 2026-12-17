@@ -13,7 +13,6 @@ import {
   Maximize2,
   MoreHorizontal,
   Plus,
-  Printer,
   Redo2,
   RotateCcw,
   Save,
@@ -94,6 +93,11 @@ import { BlockEditor } from './BlockEditor.tsx';
 import { FieldSvg, type DraftAnnotationPreview, type ZoneUpdatePatch } from './FieldSvg.tsx';
 import { GeneralToolPanel } from './GeneralToolPanel.tsx';
 import { RouteToolPanel, type DrawModeOption } from './RouteToolPanel.tsx';
+import {
+  TransferMenu,
+  type TransferActionId,
+  type TransferMenuContext,
+} from './TransferMenu.tsx';
 
 type SidebarTab = 'graphics' | 'text';
 
@@ -126,7 +130,8 @@ interface FieldEditorProps {
     side: PlaySide;
     players: PlayerTuple[];
   }) => Promise<void>;
-  onOpenExport: (play: PlayRecord) => void;
+  transferContext: TransferMenuContext;
+  onTransferAction: (action: TransferActionId, playSnapshot: PlayRecord) => void;
 }
 
 export function FieldEditor({
@@ -141,7 +146,8 @@ export function FieldEditor({
   onMirrorCopy,
   onDelete,
   onSaveFormation,
-  onOpenExport,
+  transferContext,
+  onTransferAction,
 }: FieldEditorProps) {
   const [name, setName] = useState(play.name);
   const [formationName, setFormationName] = useState(play.formationName);
@@ -1257,14 +1263,11 @@ export function FieldEditor({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => onOpenExport(activePlaySnapshot)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-sl-border bg-sl-surface px-3 py-1.5 text-xs font-medium text-sl-primary hover:bg-sl-elevated transition-colors whitespace-nowrap shrink-0"
-          >
-            <Printer className="h-3.5 w-3.5" />
-            {t('printAndExport')}
-          </button>
+          <TransferMenu
+            context={transferContext}
+            t={t}
+            onAction={(action) => onTransferAction(action, activePlaySnapshot)}
+          />
 
           {!readOnly && (
             <>
