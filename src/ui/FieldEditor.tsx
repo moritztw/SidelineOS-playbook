@@ -38,11 +38,19 @@ import {
   resolveFieldGeometry,
 } from '../domain/formations.ts';
 import {
+  adjustAnchorsForPointInsert,
+  adjustAnchorsForPointRemove,
+  cascadeDeleteAnnotations,
+  cascadeDeletePlayerRouteBranches,
   createAnnotationId,
   DEFAULT_ANNOTATION_COLOR,
   DEFAULT_ANNOTATION_STROKE_WIDTH,
+  insertPointOnPolyline,
   isPathAnnotation,
   nextBadgeNumber,
+  resolveAnchorPoint,
+  syncAnchoredAnnotations,
+  type AnnotationAnchor,
   type AnnotationKind,
   type AnnotationStrokeStyle,
   type DiagramAnnotation,
@@ -90,7 +98,12 @@ import {
   type RouteKind,
 } from '../domain/types.ts';
 import { BlockEditor } from './BlockEditor.tsx';
-import { FieldSvg, type DraftAnnotationPreview, type ZoneUpdatePatch } from './FieldSvg.tsx';
+import {
+  FieldSvg,
+  type DraftAnnotationPreview,
+  type ShapeResizePatch,
+  type ZoneUpdatePatch,
+} from './FieldSvg.tsx';
 import { GeneralToolPanel } from './GeneralToolPanel.tsx';
 import { RouteToolPanel, type DrawModeOption } from './RouteToolPanel.tsx';
 import {
@@ -168,6 +181,7 @@ export function FieldEditor({
     play.diagram.players.find((p) => p.side === play.diagram.primarySide)?.id ?? null
   );
   const [selectedAnnotationId, setSelectedAnnotationId] = useState<string | null>(null);
+  const [selectedJoint, setSelectedJoint] = useState<AnnotationAnchor | null>(null);
 
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>(
     readOnly ? 'text' : 'graphics'
@@ -179,13 +193,14 @@ export function FieldEditor({
   const [manCoverageTag, setManCoverageTag] = useState<ManCoverageTag>('LOCK');
   const [draftWaypoints, setDraftWaypoints] = useState<[number, number][]>([]);
 
-  // Allgemeine Grafik-Werkzeuge (Paket 3)
+  // Allgemeine Grafik-Werkzeuge (Paket 3 / 3.6)
   const [activeAnnotationTool, setActiveAnnotationTool] = useState<AnnotationKind | null>(null);
   const [annStrokeStyle, setAnnStrokeStyle] = useState<AnnotationStrokeStyle>('solid');
   const [annColor, setAnnColor] = useState<string>(DEFAULT_ANNOTATION_COLOR);
   const [annStrokeWidth, setAnnStrokeWidth] = useState<number>(DEFAULT_ANNOTATION_STROKE_WIDTH);
   const [annFilled, setAnnFilled] = useState<boolean>(false);
   const [draftAnnotationPoints, setDraftAnnotationPoints] = useState<[number, number][]>([]);
+  const [draftAnnotationAnchor, setDraftAnnotationAnchor] = useState<AnnotationAnchor | null>(null);
 
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
@@ -216,12 +231,14 @@ export function FieldEditor({
       play.diagram.players.find((p) => p.side === play.diagram.primarySide)?.id ?? null
     );
     setSelectedAnnotationId(null);
+    setSelectedJoint(null);
     setDrawingMode(false);
     setPanMode(false);
     setDrawingRouteKind('pass');
     setDraftWaypoints([]);
     setActiveAnnotationTool(null);
     setDraftAnnotationPoints([]);
+    setDraftAnnotationAnchor(null);
     setBlockDirection('auto');
     setManCoverageTag('LOCK');
     setDirty(false);
@@ -278,6 +295,19 @@ export function FieldEditor({
     [diagram.annotations, selectedAnnotationId]
   );
 
+  const canRemoveSelectedJoint = useMemo(() => {
+    if (!selectedJoint) return false;
+    if (selectedJoint.kind === 'annotation') {
+      const ann = (diagram.annotations ?? []).find((a) => a.id === selectedJoint.targetId);
+      if (!ann || !isPathAnnotation(ann) || ann.points.length <= 2) return false;
+      if (selectedJoint.pointIndex === 0 && ann.anchor) return false;
+      return selectedJoint.pointIndex >= 0 && selectedJoint.pointIndex < ann.points.length;
+    }
+    const player = diagram.players.find((p) => p.id === selectedJoint.targetId);
+    if (!player?.route || player.route.points.length <= 2) return false;
+    return selectedJoint.pointIndex > 0 && selectedJoint.pointIndex < player.route.points.length;
+  }, [diagram.annotations, diagram.players, selectedJoint]);
+
   const primaryPlayers = useMemo(
     () => diagram.players.filter((p) => p.side === diagram.primarySide),
     [diagram.players, diagram.primarySide]
@@ -323,6 +353,8 @@ export function FieldEditor({
     setDiagram(previous);
     setDrawingMode(false);
     setDraftWaypoints([]);
+    setSelectedJoint(null);
+    setDraftAnnotationAnchor(null);
     markDirty();
   }, [diagram, historyPast, markDirty, readOnly]);
 
@@ -334,55 +366,18 @@ export function FieldEditor({
     setDiagram(next);
     setDrawingMode(false);
     setDraftWaypoints([]);
+    setSelectedJoint(null);
+    setDraftAnnotationAnchor(null);
     markDirty();
   }, [diagram, historyFuture, markDirty, readOnly]);
 
-  // Tastenkürzel Strg/Cmd+Z und Strg/Cmd+Shift+Z / Strg+Y außerhalb von Textfeldern
-  useEffect(() => {
-    if (readOnly) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
-      if (e.key === 'Escape') {
-        if (drawingMode || panMode) {
-          e.preventDefault();
-          setDrawingMode(false);
-          setDraftWaypoints([]);
-          setPanMode(false);
-        }
-        return;
-      }
-      const mod = e.metaKey || e.ctrlKey;
-      if (!mod) return;
-      if (e.key.toLowerCase() === 'z' && !e.shiftKey) {
-        if (historyPast.length > 0) {
-          e.preventDefault();
-          handleUndo();
-        }
-      } else if ((e.key.toLowerCase() === 'z' && e.shiftKey) || e.key.toLowerCase() === 'y') {
-        if (historyFuture.length > 0) {
-          e.preventDefault();
-          handleRedo();
-        }
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [drawingMode, handleRedo, handleUndo, historyFuture.length, historyPast.length, panMode, readOnly]);
-
   const handleMovePlayer = (playerId: string, x: number, y: number) => {
-    commitDiagram((prev) => ({
-      ...prev,
-      players: prev.players.map((p) => (p.id === playerId ? { ...p, x, y } : p)),
-    }));
+    commitDiagram((prev) =>
+      syncAnchoredAnnotations({
+        ...prev,
+        players: prev.players.map((p) => (p.id === playerId ? { ...p, x, y } : p)),
+      })
+    );
   };
 
   const handleRenamePlayerLabel = (playerId: string, newLabel: string) => {
@@ -454,12 +449,18 @@ export function FieldEditor({
           return { ...p, route: restRoute };
         });
       const stillHasOpposing = remaining.some((p) => p.side === opposingSide);
+      const nextAnnotations = cascadeDeletePlayerRouteBranches(prev.annotations, playerId) ?? [];
+      const { annotations: _oldAnn, ...restPrev } = prev;
       return {
-        ...prev,
+        ...restPrev,
         ...(stillHasOpposing ? {} : { opposingFormation: undefined }),
         players: remaining,
+        ...(nextAnnotations.length > 0 ? { annotations: nextAnnotations } : {}),
       };
     });
+    if (selectedJoint?.kind === 'playerRoute' && selectedJoint.targetId === playerId) {
+      setSelectedJoint(null);
+    }
     const fallbackPrimary = diagram.players.find((p) => p.side === diagram.primarySide)?.id ?? null;
     setSelectedPlayerId(fallbackPrimary);
   };
@@ -472,9 +473,8 @@ export function FieldEditor({
     const effectiveDir = overrideOptions?.direction ?? blockDirection;
     const isMotionTemplate = FOOTBALL_ACTIONS[templateName]?.kind === 'motion';
 
-    commitDiagram((prev) => ({
-      ...prev,
-      players: prev.players.map((p) => {
+    commitDiagram((prev) => {
+      const nextPlayers = prev.players.map((p) => {
         if (p.id !== selectedPlayer.id) return p;
 
         if (isMotionTemplate) {
@@ -504,8 +504,22 @@ export function FieldEditor({
           ...(effectiveMotion ? { preSnapMotion: effectiveMotion } : {}),
           route,
         };
-      }),
-    }));
+      });
+
+      if (isMotionTemplate) {
+        return syncAnchoredAnnotations({ ...prev, players: nextPlayers });
+      }
+      const nextAnnotations = cascadeDeletePlayerRouteBranches(prev.annotations, selectedPlayer.id) ?? [];
+      const { annotations: _oldAnn, ...restPrev } = prev;
+      return {
+        ...restPrev,
+        players: nextPlayers,
+        ...(nextAnnotations.length > 0 ? { annotations: nextAnnotations } : {}),
+      };
+    });
+    if (!isMotionTemplate && selectedJoint?.kind === 'playerRoute' && selectedJoint.targetId === selectedPlayer.id) {
+      setSelectedJoint(null);
+    }
     const tplTag = FOOTBALL_ACTIONS[templateName]?.manTag;
     if (tplTag) {
       setManCoverageTag(tplTag);
@@ -538,50 +552,94 @@ export function FieldEditor({
 
   const handleClearMotionOnly = () => {
     if (!selectedPlayer || readOnly) return;
-    commitDiagram((prev) => ({
-      ...prev,
-      players: prev.players.map((p) => {
-        if (p.id !== selectedPlayer.id) return p;
-        const { preSnapMotion: _removed, ...rest } = p;
-        return rest;
-      }),
-    }));
+    commitDiagram((prev) =>
+      syncAnchoredAnnotations({
+        ...prev,
+        players: prev.players.map((p) => {
+          if (p.id !== selectedPlayer.id) return p;
+          const { preSnapMotion: _removed, ...rest } = p;
+          return rest;
+        }),
+      })
+    );
   };
 
   const handleClearPostSnapOnly = () => {
     if (!selectedPlayer || readOnly) return;
-    commitDiagram((prev) => ({
-      ...prev,
-      players: prev.players.map((p) => {
-        if (p.id !== selectedPlayer.id) return p;
-        const { route: _removed, ...rest } = p;
-        return rest;
-      }),
-    }));
+    commitDiagram((prev) => {
+      const nextAnnotations = cascadeDeletePlayerRouteBranches(prev.annotations, selectedPlayer.id) ?? [];
+      const { annotations: _oldAnn, ...restPrev } = prev;
+      return {
+        ...restPrev,
+        players: prev.players.map((p) => {
+          if (p.id !== selectedPlayer.id) return p;
+          const { route: _removed, ...rest } = p;
+          return rest;
+        }),
+        ...(nextAnnotations.length > 0 ? { annotations: nextAnnotations } : {}),
+      };
+    });
+    if (selectedJoint?.kind === 'playerRoute' && selectedJoint.targetId === selectedPlayer.id) {
+      setSelectedJoint(null);
+    }
   };
 
   const handleClearRoute = () => {
     if (!selectedPlayer || readOnly) return;
-    commitDiagram((prev) => ({
-      ...prev,
-      players: prev.players.map((p) => {
-        if (p.id !== selectedPlayer.id) return p;
-        const { route: _removedRoute, preSnapMotion: _removedMotion, ...rest } = p;
-        return rest;
-      }),
-    }));
+    commitDiagram((prev) => {
+      const nextAnnotations = cascadeDeletePlayerRouteBranches(prev.annotations, selectedPlayer.id) ?? [];
+      const { annotations: _oldAnn, ...restPrev } = prev;
+      return {
+        ...restPrev,
+        players: prev.players.map((p) => {
+          if (p.id !== selectedPlayer.id) return p;
+          const { route: _removedRoute, preSnapMotion: _removedMotion, ...rest } = p;
+          return rest;
+        }),
+        ...(nextAnnotations.length > 0 ? { annotations: nextAnnotations } : {}),
+      };
+    });
+    if (selectedJoint?.kind === 'playerRoute' && selectedJoint.targetId === selectedPlayer.id) {
+      setSelectedJoint(null);
+    }
     setDrawingMode(false);
     setDraftWaypoints([]);
   };
 
+  /** Startet nahtlos eine verankerte Abzweigung ab dem gewählten Gelenk (ohne Extra-Button). */
+  const startBranchFromJoint = (
+    joint: AnnotationAnchor,
+    tool: 'arrow' | 'line' | 'tbar'
+  ): boolean => {
+    const anchorPt = resolveAnchorPoint(diagram, joint);
+    if (!anchorPt) return false;
+    setActiveAnnotationTool(tool);
+    setDraftAnnotationPoints([anchorPt]);
+    setDraftAnnotationAnchor(joint);
+    setDrawingMode(false);
+    setPanMode(false);
+    setDraftWaypoints([]);
+    setSelectedAnnotationId(null);
+    return true;
+  };
+
   const handleSelectGeneralTool = (tool: AnnotationKind | null) => {
+    if (
+      selectedJoint &&
+      (tool === 'arrow' || tool === 'line' || tool === 'tbar') &&
+      startBranchFromJoint(selectedJoint, tool)
+    ) {
+      return;
+    }
     setActiveAnnotationTool(tool);
     setDraftAnnotationPoints([]);
+    setDraftAnnotationAnchor(null);
     if (tool) {
       setDrawingMode(false);
       setPanMode(false);
       setDraftWaypoints([]);
       setSelectedAnnotationId(null);
+      setSelectedJoint(null);
     }
   };
 
@@ -594,6 +652,7 @@ export function FieldEditor({
       draftAnnotationPoints.length < 2
     ) {
       setDraftAnnotationPoints([]);
+      setDraftAnnotationAnchor(null);
       return;
     }
     const id = createAnnotationId('ann');
@@ -601,6 +660,7 @@ export function FieldEditor({
       id,
       kind: activeAnnotationTool,
       points: draftAnnotationPoints,
+      ...(draftAnnotationAnchor ? { anchor: draftAnnotationAnchor } : {}),
       ...(annStrokeStyle !== 'solid' ? { strokeStyle: annStrokeStyle } : {}),
       ...(annColor !== DEFAULT_ANNOTATION_COLOR ? { color: annColor } : {}),
       ...(annStrokeWidth !== DEFAULT_ANNOTATION_STROKE_WIDTH ? { strokeWidth: annStrokeWidth } : {}),
@@ -610,6 +670,8 @@ export function FieldEditor({
       annotations: [...(prev.annotations ?? []), created],
     }));
     setDraftAnnotationPoints([]);
+    setDraftAnnotationAnchor(null);
+    setSelectedJoint(null);
     setSelectedAnnotationId(id);
     setSelectedPlayerId(null);
     setActiveAnnotationTool(null);
@@ -617,27 +679,208 @@ export function FieldEditor({
 
   const handleMoveAnnotation = (annotationId: string, deltaX: number, deltaY: number) => {
     if (readOnly) return;
+    setDiagram((prev) =>
+      syncAnchoredAnnotations({
+        ...prev,
+        annotations: (prev.annotations ?? []).map((ann): DiagramAnnotation => {
+          if (ann.id !== annotationId) return ann;
+          if (isPathAnnotation(ann)) {
+            return {
+              ...ann,
+              points: ann.points.map(([px, py]) => [
+                Math.round((px + deltaX) * 2) / 2,
+                Math.round((py + deltaY) * 2) / 2,
+              ]),
+            };
+          }
+          return {
+            ...ann,
+            x: Math.round((ann.x + deltaX) * 2) / 2,
+            y: Math.round((ann.y + deltaY) * 2) / 2,
+          };
+        }),
+      })
+    );
+    markDirty();
+  };
+
+  const handleResizeShapeAnnotation = (annotationId: string, patch: ShapeResizePatch) => {
+    if (readOnly) return;
     setDiagram((prev) => ({
       ...prev,
       annotations: (prev.annotations ?? []).map((ann): DiagramAnnotation => {
-        if (ann.id !== annotationId) return ann;
-        if (isPathAnnotation(ann)) {
-          return {
-            ...ann,
-            points: ann.points.map(([px, py]) => [
-              Math.round((px + deltaX) * 2) / 2,
-              Math.round((py + deltaY) * 2) / 2,
-            ]),
-          };
+        if (
+          ann.id !== annotationId ||
+          (ann.kind !== 'rect' && ann.kind !== 'triangle' && ann.kind !== 'ellipse')
+        ) {
+          return ann;
         }
         return {
           ...ann,
-          x: Math.round((ann.x + deltaX) * 2) / 2,
-          y: Math.round((ann.y + deltaY) * 2) / 2,
+          x: patch.x,
+          y: patch.y,
+          width: patch.width,
+          height: patch.height,
         };
       }),
     }));
     markDirty();
+  };
+
+  const handleMoveAnnotationPoint = (
+    annotationId: string,
+    pointIndex: number,
+    yardX: number,
+    yardY: number
+  ) => {
+    if (readOnly) return;
+    setDiagram((prev) =>
+      syncAnchoredAnnotations({
+        ...prev,
+        annotations: (prev.annotations ?? []).map((ann): DiagramAnnotation => {
+          if (ann.id !== annotationId || !isPathAnnotation(ann)) return ann;
+          if (pointIndex < 0 || pointIndex >= ann.points.length) return ann;
+          if (pointIndex === 0 && ann.anchor) return ann;
+          const nextPts = ann.points.map((pt, idx): [number, number] =>
+            idx === pointIndex ? [yardX, yardY] : pt
+          );
+          return { ...ann, points: nextPts };
+        }),
+      })
+    );
+    markDirty();
+  };
+
+  const handleInsertAnnotationPoint = (annotationId: string, yardX: number, yardY: number) => {
+    if (readOnly) return;
+    let createdIndex: number | null = null;
+    commitDiagram((prev) => {
+      const target = (prev.annotations ?? []).find((a) => a.id === annotationId);
+      if (!target || !isPathAnnotation(target)) return prev;
+      const inserted = insertPointOnPolyline(target.points, [yardX, yardY]);
+      if (!inserted || inserted.insertedIndex < 0) return prev;
+      const { points: nextPts, insertedIndex } = inserted;
+      createdIndex = insertedIndex;
+      const withInserted = (prev.annotations ?? []).map((ann): DiagramAnnotation =>
+        ann.id === annotationId && isPathAnnotation(ann) ? { ...ann, points: nextPts } : ann
+      );
+      const adjusted = adjustAnchorsForPointInsert(
+        withInserted,
+        'annotation',
+        annotationId,
+        insertedIndex
+      );
+      return syncAnchoredAnnotations({ ...prev, annotations: adjusted });
+    });
+    if (createdIndex !== null) {
+      setSelectedAnnotationId(annotationId);
+      setSelectedPlayerId(null);
+      setSelectedJoint({ kind: 'annotation', targetId: annotationId, pointIndex: createdIndex });
+    }
+  };
+
+  const handleMovePlayerRoutePoint = (
+    playerId: string,
+    pointIndex: number,
+    relX: number,
+    relY: number
+  ) => {
+    if (readOnly) return;
+    setDiagram((prev) =>
+      syncAnchoredAnnotations({
+        ...prev,
+        players: prev.players.map((p) => {
+          if (p.id !== playerId || !p.route) return p;
+          if (pointIndex <= 0 || pointIndex >= p.route.points.length) return p;
+          const nextPts = p.route.points.map((pt, idx): [number, number] =>
+            idx === pointIndex ? [relX, relY] : pt
+          );
+          return {
+            ...p,
+            route: {
+              ...p.route,
+              points: nextPts,
+            },
+          };
+        }),
+      })
+    );
+    markDirty();
+  };
+
+  const handleInsertPlayerRoutePoint = (playerId: string, relX: number, relY: number) => {
+    if (readOnly) return;
+    let createdIndex: number | null = null;
+    commitDiagram((prev) => {
+      const target = prev.players.find((p) => p.id === playerId);
+      if (!target?.route) return prev;
+      const inserted = insertPointOnPolyline(target.route.points, [relX, relY]);
+      if (!inserted || inserted.insertedIndex <= 0) return prev;
+      const { points: nextPts, insertedIndex } = inserted;
+      createdIndex = insertedIndex;
+      const nextPlayers = prev.players.map((p) =>
+        p.id === playerId && p.route ? { ...p, route: { ...p.route, points: nextPts } } : p
+      );
+      const adjusted =
+        adjustAnchorsForPointInsert(prev.annotations, 'playerRoute', playerId, insertedIndex) ?? [];
+      return syncAnchoredAnnotations({
+        ...prev,
+        players: nextPlayers,
+        ...(adjusted.length > 0 ? { annotations: adjusted } : {}),
+      });
+    });
+    if (createdIndex !== null) {
+      setSelectedPlayerId(playerId);
+      setSelectedAnnotationId(null);
+      setSelectedJoint({ kind: 'playerRoute', targetId: playerId, pointIndex: createdIndex });
+    }
+  };
+
+  const handleRemoveSelectedJoint = () => {
+    if (readOnly || !selectedJoint || !canRemoveSelectedJoint) return;
+    commitDiagram((prev) => {
+      if (selectedJoint.kind === 'annotation') {
+        const withRemoved = (prev.annotations ?? []).map((ann): DiagramAnnotation => {
+          if (ann.id !== selectedJoint.targetId || !isPathAnnotation(ann)) return ann;
+          return {
+            ...ann,
+            points: ann.points.filter((_, idx) => idx !== selectedJoint.pointIndex),
+          };
+        });
+        const adjusted = adjustAnchorsForPointRemove(
+          withRemoved,
+          'annotation',
+          selectedJoint.targetId,
+          selectedJoint.pointIndex
+        );
+        return syncAnchoredAnnotations({ ...prev, annotations: adjusted });
+      }
+
+      const nextPlayers = prev.players.map((p) => {
+        if (p.id !== selectedJoint.targetId || !p.route) return p;
+        return {
+          ...p,
+          route: {
+            ...p.route,
+            points: p.route.points.filter((_, idx) => idx !== selectedJoint.pointIndex),
+          },
+        };
+      });
+      const adjusted =
+        adjustAnchorsForPointRemove(
+          prev.annotations,
+          'playerRoute',
+          selectedJoint.targetId,
+          selectedJoint.pointIndex
+        ) ?? [];
+      const { annotations: _oldAnn, ...restPrev } = prev;
+      return syncAnchoredAnnotations({
+        ...restPrev,
+        players: nextPlayers,
+        ...(adjusted.length > 0 ? { annotations: adjusted } : {}),
+      });
+    });
+    setSelectedJoint(null);
   };
 
   const handleUpdateAnnotation = (
@@ -656,14 +899,97 @@ export function FieldEditor({
   const handleDeleteAnnotation = (annotationId: string) => {
     if (readOnly) return;
     commitDiagram((prev) => {
-      const next = (prev.annotations ?? []).filter((ann) => ann.id !== annotationId);
+      const next = cascadeDeleteAnnotations(prev.annotations, [annotationId]) ?? [];
       const { annotations: _old, ...rest } = prev;
       return next.length > 0 ? { ...rest, annotations: next } : rest;
     });
     if (selectedAnnotationId === annotationId) {
       setSelectedAnnotationId(null);
     }
+    if (selectedJoint?.kind === 'annotation') {
+      const remaining = cascadeDeleteAnnotations(diagram.annotations, [annotationId]) ?? [];
+      if (!remaining.some((a) => a.id === selectedJoint.targetId)) {
+        setSelectedJoint(null);
+      }
+    }
   };
+
+  // Tastenkürzel: Entf (Löschen), Escape, Strg/Cmd+Z & Strg/Cmd+Shift+Z / Strg+Y außerhalb von Eingabefeldern
+  useEffect(() => {
+    if (readOnly) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === 'Escape') {
+        if (drawingMode || panMode || activeAnnotationTool || selectedJoint) {
+          e.preventDefault();
+          setDrawingMode(false);
+          setDraftWaypoints([]);
+          setPanMode(false);
+          setActiveAnnotationTool(null);
+          setDraftAnnotationPoints([]);
+          setDraftAnnotationAnchor(null);
+          setSelectedJoint(null);
+        }
+        return;
+      }
+      if (e.key === 'Delete') {
+        if (selectedAnnotationId) {
+          e.preventDefault();
+          handleDeleteAnnotation(selectedAnnotationId);
+          return;
+        }
+        if (selectedPlayer && selectedPlayer.side !== diagram.primarySide) {
+          e.preventDefault();
+          handleRemoveOpposingDummy(selectedPlayer.id);
+          return;
+        }
+        if (selectedPlayer && (selectedPlayer.route || selectedPlayer.preSnapMotion)) {
+          e.preventDefault();
+          handleClearRoute();
+          return;
+        }
+        return;
+      }
+      const mod = e.metaKey || e.ctrlKey;
+      if (!mod) return;
+      if (e.key.toLowerCase() === 'z' && !e.shiftKey) {
+        if (historyPast.length > 0) {
+          e.preventDefault();
+          handleUndo();
+        }
+      } else if ((e.key.toLowerCase() === 'z' && e.shiftKey) || e.key.toLowerCase() === 'y') {
+        if (historyFuture.length > 0) {
+          e.preventDefault();
+          handleRedo();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    activeAnnotationTool,
+    diagram.annotations,
+    diagram.primarySide,
+    drawingMode,
+    handleRedo,
+    handleUndo,
+    historyFuture.length,
+    historyPast.length,
+    panMode,
+    readOnly,
+    selectedAnnotationId,
+    selectedJoint,
+    selectedPlayer,
+  ]);
 
   const handleFieldClickWaypoint = (yardX: number, yardY: number) => {
     if (readOnly) return;
@@ -747,23 +1073,25 @@ export function FieldEditor({
           Math.round((wy - selectedPlayer.y) * 10) / 10,
         ]),
       ];
-      commitDiagram((prev) => ({
-        ...prev,
-        players: prev.players.map((p) => {
-          if (p.id !== selectedPlayer.id) return p;
-          const keptRoute = p.route && p.route.kind !== 'motion' ? p.route : undefined;
-          const { route: _old, ...base } = p;
-          return {
-            ...base,
-            preSnapMotion: {
-              kind: 'motion',
-              name: 'Motion',
-              points: motionPoints,
-            },
-            ...(keptRoute ? { route: keptRoute } : {}),
-          };
-        }),
-      }));
+      commitDiagram((prev) =>
+        syncAnchoredAnnotations({
+          ...prev,
+          players: prev.players.map((p) => {
+            if (p.id !== selectedPlayer.id) return p;
+            const keptRoute = p.route && p.route.kind !== 'motion' ? p.route : undefined;
+            const { route: _old, ...base } = p;
+            return {
+              ...base,
+              preSnapMotion: {
+                kind: 'motion',
+                name: 'Motion',
+                points: motionPoints,
+              },
+              ...(keptRoute ? { route: keptRoute } : {}),
+            };
+          }),
+        })
+      );
     } else {
       const effectiveMotion =
         selectedPlayer.preSnapMotion ??
@@ -790,24 +1118,33 @@ export function FieldEditor({
               ? 'Block'
               : 'Custom';
 
-      commitDiagram((prev) => ({
-        ...prev,
-        players: prev.players.map((p) =>
-          p.id === selectedPlayer.id
-            ? {
-                ...p,
-                ...(effectiveMotion ? { preSnapMotion: effectiveMotion } : {}),
-                route: {
-                  kind: drawingRouteKind,
-                  name: customLabel,
-                  points: relPoints,
-                  ...(drawingRouteKind === 'zone' ? { zoneRadius: 4.5, zoneRadiusY: 3.5 } : {}),
-                  ...(drawingRouteKind === 'man' ? { manTag: manCoverageTag } : {}),
-                },
-              }
-            : p
-        ),
-      }));
+      commitDiagram((prev) => {
+        const nextAnnotations =
+          cascadeDeletePlayerRouteBranches(prev.annotations, selectedPlayer.id) ?? [];
+        const { annotations: _oldAnn, ...restPrev } = prev;
+        return {
+          ...restPrev,
+          players: prev.players.map((p) =>
+            p.id === selectedPlayer.id
+              ? {
+                  ...p,
+                  ...(effectiveMotion ? { preSnapMotion: effectiveMotion } : {}),
+                  route: {
+                    kind: drawingRouteKind,
+                    name: customLabel,
+                    points: relPoints,
+                    ...(drawingRouteKind === 'zone' ? { zoneRadius: 4.5, zoneRadiusY: 3.5 } : {}),
+                    ...(drawingRouteKind === 'man' ? { manTag: manCoverageTag } : {}),
+                  },
+                }
+              : p
+          ),
+          ...(nextAnnotations.length > 0 ? { annotations: nextAnnotations } : {}),
+        };
+      });
+      if (selectedJoint?.kind === 'playerRoute' && selectedJoint.targetId === selectedPlayer.id) {
+        setSelectedJoint(null);
+      }
     }
 
     setDrawingMode(false);
@@ -1704,6 +2041,7 @@ export function FieldEditor({
               readOnly={readOnly}
               selectedPlayerId={selectedPlayerId}
               selectedAnnotationId={selectedAnnotationId}
+              selectedJoint={selectedJoint}
               drawingMode={drawingMode}
               annotationToolActive={Boolean(activeAnnotationTool)}
               panMode={panMode}
@@ -1720,19 +2058,32 @@ export function FieldEditor({
               onSelectPlayer={(id) => {
                 setSelectedPlayerId(id);
                 if (id) setSelectedAnnotationId(null);
+                setSelectedJoint(null);
+                setDraftAnnotationAnchor(null);
                 setDrawingMode(false);
                 setDraftWaypoints([]);
               }}
               onSelectAnnotation={(id) => {
                 setSelectedAnnotationId(id);
+                setSelectedJoint(null);
+                setDraftAnnotationAnchor(null);
                 if (id) {
                   setSelectedPlayerId(null);
                   setDrawingMode(false);
                   setDraftWaypoints([]);
                 }
               }}
+              onSelectJoint={(joint) => {
+                setSelectedJoint(joint);
+                setDraftAnnotationAnchor(null);
+              }}
               onMovePlayer={handleMovePlayer}
               onMoveAnnotation={handleMoveAnnotation}
+              onResizeShapeAnnotation={handleResizeShapeAnnotation}
+              onMoveAnnotationPoint={handleMoveAnnotationPoint}
+              onInsertAnnotationPoint={handleInsertAnnotationPoint}
+              onMovePlayerRoutePoint={handleMovePlayerRoutePoint}
+              onInsertPlayerRoutePoint={handleInsertPlayerRoutePoint}
               onUpdateZone={handleUpdateZone}
               onLinkManTarget={handleLinkManTarget}
               onFieldClick={handleFieldClickWaypoint}
@@ -1786,6 +2137,9 @@ export function FieldEditor({
                   filled={annFilled}
                   draftPointCount={draftAnnotationPoints.length}
                   selectedAnnotation={selectedAnnotation}
+                  selectedJoint={selectedJoint}
+                  canRemoveSelectedJoint={canRemoveSelectedJoint}
+                  branchingActive={Boolean(draftAnnotationAnchor)}
                   locale={effectiveLocale}
                   t={t}
                   onSelectTool={handleSelectGeneralTool}
@@ -1794,9 +2148,13 @@ export function FieldEditor({
                   onChangeStrokeWidth={setAnnStrokeWidth}
                   onToggleFilled={() => setAnnFilled((prev) => !prev)}
                   onFinishDraft={handleFinishGeneralPath}
-                  onCancelDraft={() => setDraftAnnotationPoints([])}
+                  onCancelDraft={() => {
+                    setDraftAnnotationPoints([]);
+                    setDraftAnnotationAnchor(null);
+                  }}
                   onUpdateAnnotation={handleUpdateAnnotation}
                   onDeleteAnnotation={handleDeleteAnnotation}
+                  onRemoveSelectedJoint={handleRemoveSelectedJoint}
                 />
 
                 {/* Unten: Sportart-spezifische Werkzeuge (Football Routen, Blocks, Motion, Zonen) */}
@@ -1822,8 +2180,13 @@ export function FieldEditor({
                     formatRouteLabel={formatRouteLabel}
                     t={t}
                     onSelectDrawMode={(kind) => {
+                      if (selectedJoint) {
+                        const branchTool = kind === 'block' ? 'tbar' : 'arrow';
+                        if (startBranchFromJoint(selectedJoint, branchTool)) return;
+                      }
                       setActiveAnnotationTool(null);
                       setDraftAnnotationPoints([]);
+                      setDraftAnnotationAnchor(null);
                       setDrawingRouteKind(kind);
                       setDraftWaypoints([]);
                       if (selectedPlayer && selectedPlayer.side === diagram.primarySide) {
@@ -1832,8 +2195,13 @@ export function FieldEditor({
                       }
                     }}
                     onStartDrawing={() => {
+                      if (selectedJoint) {
+                        const branchTool = drawingRouteKind === 'block' ? 'tbar' : 'arrow';
+                        if (startBranchFromJoint(selectedJoint, branchTool)) return;
+                      }
                       setActiveAnnotationTool(null);
                       setDraftAnnotationPoints([]);
+                      setDraftAnnotationAnchor(null);
                       setPanMode(false);
                       setDrawingMode(true);
                       setDraftWaypoints([]);

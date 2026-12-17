@@ -16,6 +16,7 @@ import {
   DEFAULT_ANNOTATION_COLOR,
   DEFAULT_ANNOTATION_FONT_SIZE,
   DEFAULT_ANNOTATION_STROKE_WIDTH,
+  type AnnotationAnchor,
   type AnnotationKind,
   type AnnotationStrokeStyle,
   type DiagramAnnotation,
@@ -29,6 +30,9 @@ interface GeneralToolPanelProps {
   filled: boolean;
   draftPointCount: number;
   selectedAnnotation: DiagramAnnotation | null;
+  selectedJoint?: AnnotationAnchor | null;
+  canRemoveSelectedJoint?: boolean;
+  branchingActive?: boolean;
   locale: 'de' | 'en';
   t: (key: string) => string;
   onSelectTool: (tool: AnnotationKind | null) => void;
@@ -40,6 +44,7 @@ interface GeneralToolPanelProps {
   onCancelDraft: () => void;
   onUpdateAnnotation: (id: string, updater: (ann: DiagramAnnotation) => DiagramAnnotation) => void;
   onDeleteAnnotation: (id: string) => void;
+  onRemoveSelectedJoint?: () => void;
 }
 
 function TLineIcon({ className }: { className?: string }) {
@@ -71,6 +76,9 @@ export function GeneralToolPanel({
   filled,
   draftPointCount,
   selectedAnnotation,
+  selectedJoint,
+  canRemoveSelectedJoint,
+  branchingActive,
   locale,
   t,
   onSelectTool,
@@ -82,6 +90,7 @@ export function GeneralToolPanel({
   onCancelDraft,
   onUpdateAnnotation,
   onDeleteAnnotation,
+  onRemoveSelectedJoint,
 }: GeneralToolPanelProps) {
   const tools: Array<{
     kind: AnnotationKind;
@@ -111,7 +120,7 @@ export function GeneralToolPanel({
 
   const showStrokeOptions = isPathTool || isShapeTool || selectedIsPath || selectedIsShape;
   const showFillToggle = isShapeTool || selectedIsShape;
-  const showControls = Boolean(activeTool || selectedAnnotation);
+  const showControls = Boolean(activeTool || selectedAnnotation || selectedJoint);
 
   const effectiveStyle: AnnotationStrokeStyle =
     selectedAnnotation && (selectedIsPath || selectedIsShape)
@@ -216,13 +225,15 @@ export function GeneralToolPanel({
       {/* Aktiver Zeichenhinweis / Optionen / Selektierte Annotation */}
       {showControls && (
         <div className="rounded-lg border border-sl-border bg-sl-canvas/70 p-2 space-y-2">
-          {/* Zeichenstatus für Polylinien */}
+          {/* Zeichenstatus für Polylinien / Abzweigungen */}
           {isPathTool && (
             <div className="flex items-center justify-between gap-1.5">
               <span className="text-[10px] text-sl-muted">
-                {draftPointCount === 0
-                  ? t('drawGeneralPathHint')
-                  : `${draftPointCount} ${t('drawGeneralPoints')}`}
+                {branchingActive && draftPointCount === 1
+                  ? t('jointBranchingHint')
+                  : draftPointCount === 0
+                    ? t('drawGeneralPathHint')
+                    : `${draftPointCount} ${t('drawGeneralPoints')}`}
               </span>
               <div className="flex items-center gap-1 shrink-0">
                 <button
@@ -244,6 +255,22 @@ export function GeneralToolPanel({
                   </button>
                 )}
               </div>
+            </div>
+          )}
+
+          {/* Aktives Gelenk (auf Linie oder Spieler-Route) -> nahtlose Abzweigung */}
+          {selectedJoint && !isPathTool && (
+            <div className="flex items-center justify-between gap-2 rounded border border-sl-accent/40 bg-sl-surface/80 px-2 py-1">
+              <span className="text-[10px] text-sl-primary">{t('jointSelectedHint')}</span>
+              {canRemoveSelectedJoint && onRemoveSelectedJoint && (
+                <button
+                  type="button"
+                  onClick={onRemoveSelectedJoint}
+                  className="shrink-0 rounded border border-sl-border px-1.5 py-0.5 text-[10px] text-sl-danger-text hover:bg-sl-elevated"
+                >
+                  {t('removeJoint')}
+                </button>
+              )}
             </div>
           )}
 
@@ -444,6 +471,10 @@ export function GeneralToolPanel({
                   </div>
                 )}
 
+              {selectedIsPath && (
+                <p className="text-[10px] text-sl-muted">{t('jointInsertHint')}</p>
+              )}
+
               <div className="flex justify-end">
                 <button
                   type="button"
@@ -451,7 +482,10 @@ export function GeneralToolPanel({
                   className="inline-flex items-center gap-1 rounded border border-sl-border px-2 py-0.5 text-[10px] text-sl-danger-text hover:bg-sl-elevated"
                 >
                   <Trash2 className="h-3 w-3" />
-                  {t('deleteBlock')}
+                  <span>{t('deleteBlock')}</span>
+                  <kbd className="ml-0.5 rounded border border-sl-border bg-sl-canvas px-1 text-[9px] font-mono text-sl-muted">
+                    {t('deleteHotkeyHint')}
+                  </kbd>
                 </button>
               </div>
             </div>

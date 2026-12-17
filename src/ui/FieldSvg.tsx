@@ -4,9 +4,12 @@ import {
   DEFAULT_ANNOTATION_COLOR,
   DEFAULT_ANNOTATION_FONT_SIZE,
   DEFAULT_ANNOTATION_STROKE_WIDTH,
+  isPathAnnotation,
+  type AnnotationAnchor,
   type AnnotationPathKind,
   type AnnotationStrokeStyle,
   type DiagramAnnotation,
+  type ShapeAnnotation,
 } from '../domain/annotations.ts';
 import {
   computeFieldViewport,
@@ -42,12 +45,20 @@ export interface DraftAnnotationPreview {
   points: [number, number][];
 }
 
+export interface ShapeResizePatch {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 interface FieldSvgProps {
   diagram: PlayDiagram;
   interactive?: boolean;
   readOnly?: boolean;
   selectedPlayerId?: string | null;
   selectedAnnotationId?: string | null;
+  selectedJoint?: AnnotationAnchor | null;
   drawingMode?: boolean;
   annotationToolActive?: boolean;
   panMode?: boolean;
@@ -61,8 +72,24 @@ interface FieldSvgProps {
   className?: string;
   onSelectPlayer?: (playerId: string | null) => void;
   onSelectAnnotation?: (annotationId: string | null) => void;
+  onSelectJoint?: (joint: AnnotationAnchor | null) => void;
   onMovePlayer?: (playerId: string, x: number, y: number) => void;
   onMoveAnnotation?: (annotationId: string, deltaX: number, deltaY: number) => void;
+  onResizeShapeAnnotation?: (annotationId: string, patch: ShapeResizePatch) => void;
+  onMoveAnnotationPoint?: (
+    annotationId: string,
+    pointIndex: number,
+    yardX: number,
+    yardY: number
+  ) => void;
+  onInsertAnnotationPoint?: (annotationId: string, yardX: number, yardY: number) => void;
+  onMovePlayerRoutePoint?: (
+    playerId: string,
+    pointIndex: number,
+    relX: number,
+    relY: number
+  ) => void;
+  onInsertPlayerRoutePoint?: (playerId: string, relX: number, relY: number) => void;
   onUpdateZone?: (playerId: string, patch: ZoneUpdatePatch) => void;
   onLinkManTarget?: (targetPlayerId: string) => void;
   onFieldClick?: (yardX: number, yardY: number) => void;
@@ -119,12 +146,35 @@ type AnnotationDragState = {
   moved: boolean;
 };
 
+type ShapeHandleKey = 'nw' | 'ne' | 'sw' | 'se' | 'top' | 'bl' | 'br';
+
+type ShapeHandleDragState = {
+  annotationId: string;
+  handle: ShapeHandleKey;
+  pointerId: number;
+  anchorLeft: number;
+  anchorRight: number;
+  anchorTop: number;
+  anchorBottom: number;
+  origX: number;
+  origW: number;
+};
+
+type JointDragState = {
+  kind: 'annotation' | 'playerRoute';
+  targetId: string;
+  pointIndex: number;
+  pointerId: number;
+  moved: boolean;
+};
+
 export function FieldSvg({
   diagram,
   interactive = false,
   readOnly = false,
   selectedPlayerId = null,
   selectedAnnotationId = null,
+  selectedJoint = null,
   drawingMode = false,
   annotationToolActive = false,
   panMode = false,
@@ -138,8 +188,14 @@ export function FieldSvg({
   className = '',
   onSelectPlayer,
   onSelectAnnotation,
+  onSelectJoint,
   onMovePlayer,
   onMoveAnnotation,
+  onResizeShapeAnnotation,
+  onMoveAnnotationPoint,
+  onInsertAnnotationPoint,
+  onMovePlayerRoutePoint,
+  onInsertPlayerRoutePoint,
   onUpdateZone,
   onLinkManTarget,
   onFieldClick,
@@ -150,6 +206,8 @@ export function FieldSvg({
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [zoneDrag, setZoneDrag] = useState<ZoneDragState | null>(null);
   const [annDrag, setAnnDrag] = useState<AnnotationDragState | null>(null);
+  const [shapeHandleDrag, setShapeHandleDrag] = useState<ShapeHandleDragState | null>(null);
+  const [jointDrag, setJointDrag] = useState<JointDragState | null>(null);
   const [panning, setPanning] = useState(false);
   const panStateRef = useRef<{
     pointerId: number;
@@ -368,6 +426,183 @@ export function FieldSvg({
     setAnnDrag(null);
   };
 
+  const handlePointerDownShapeHandle = (
+    e: React.PointerEvent,
+    ann: ShapeAnnotation,
+    handle: ShapeHandleKey
+  ) => {
+    if (!interactive || readOnly || drawingMode || annotationToolActive || !onResizeShapeAnnotation) {
+      return;
+    }
+    e.stopPropagation();
+    (e.currentTarget as Element).setPointerCapture(e.pointerId);
+    setShapeHandleDrag({
+      annotationId: ann.id,
+      handle,
+      pointerId: e.pointerId,
+      anchorLeft: ann.x - ann.width / 2,
+      anchorRight: ann.x + ann.width / 2,
+      anchorTop: ann.y - ann.height / 2,
+      anchorBottom: ann.y + ann.height / 2,
+      origX: ann.x,
+      origW: ann.width,
+    });
+  };
+
+  const handlePointerMoveShapeHandle = (e: React.PointerEvent, ann: ShapeAnnotation) => {
+    if (!shapeHandleDrag || shapeHandleDrag.annotationId !== ann.id || !onResizeShapeAnnotation) {
+      return;
+    }
+    const svgCoords = clientToSvgCoords(e.clientX, e.clientY);
+    if (!svgCoords) return;
+    const [rawYx, rawYy] = toYards(svgCoords[0], svgCoords[1]);
+    const curX = Math.max(-halfW, Math.min(halfW, roundHalfYard(rawYx)));
+    const curY = clampYardY(rawYy, 0.5);
+    const { handle, anchorLeft, anchorRight, anchorTop, anchorBottom, origX, origW } =
+      shapeHandleDrag;
+
+    const clampW = (w: number) => Math.max(1.5, Math.min(50, roundHalfYard(w)));
+    const clampH = (h: number) => Math.max(1.5, Math.min(80, roundHalfYard(h)));
+
+    let nextX = ann.x;
+    let nextY = ann.y;
+    let nextW = ann.width;
+    let nextH = ann.height;
+
+    if (handle === 'nw') {
+      nextW = clampW(anchorRight - curX);
+      nextH = clampH(anchorBottom - curY);
+      nextX = roundHalfYard(anchorRight - nextW / 2);
+      nextY = roundHalfYard(anchorBottom - nextH / 2);
+    } else if (handle === 'ne') {
+      nextW = clampW(curX - anchorLeft);
+      nextH = clampH(anchorBottom - curY);
+      nextX = roundHalfYard(anchorLeft + nextW / 2);
+      nextY = roundHalfYard(anchorBottom - nextH / 2);
+    } else if (handle === 'sw' || handle === 'bl') {
+      nextW = clampW(anchorRight - curX);
+      nextH = clampH(curY - anchorTop);
+      nextX = roundHalfYard(anchorRight - nextW / 2);
+      nextY = roundHalfYard(anchorTop + nextH / 2);
+    } else if (handle === 'se' || handle === 'br') {
+      nextW = clampW(curX - anchorLeft);
+      nextH = clampH(curY - anchorTop);
+      nextX = roundHalfYard(anchorLeft + nextW / 2);
+      nextY = roundHalfYard(anchorTop + nextH / 2);
+    } else if (handle === 'top') {
+      nextW = origW;
+      nextH = clampH(anchorBottom - curY);
+      nextX = origX;
+      nextY = roundHalfYard(anchorBottom - nextH / 2);
+    }
+
+    onResizeShapeAnnotation(ann.id, { x: nextX, y: nextY, width: nextW, height: nextH });
+  };
+
+  const handlePointerUpShapeHandle = (e: React.PointerEvent) => {
+    if (!shapeHandleDrag) return;
+    suppressClickRef.current = true;
+    try {
+      (e.currentTarget as Element).releasePointerCapture(shapeHandleDrag.pointerId);
+    } catch {
+      // Bereits freigegeben
+    }
+    setShapeHandleDrag(null);
+  };
+
+  const handlePointerDownJoint = (
+    e: React.PointerEvent,
+    kind: 'annotation' | 'playerRoute',
+    targetId: string,
+    pointIndex: number,
+    locked = false
+  ) => {
+    if (!interactive || drawingMode || annotationToolActive) return;
+    e.stopPropagation();
+    onSelectJoint?.({ kind, targetId, pointIndex });
+    if (readOnly || locked) return;
+    (e.currentTarget as Element).setPointerCapture(e.pointerId);
+    setJointDrag({
+      kind,
+      targetId,
+      pointIndex,
+      pointerId: e.pointerId,
+      moved: false,
+    });
+  };
+
+  const handlePointerMoveJoint = (e: React.PointerEvent) => {
+    if (!jointDrag) return;
+    const svgCoords = clientToSvgCoords(e.clientX, e.clientY);
+    if (!svgCoords) return;
+    const [rawYx, rawYy] = toYards(svgCoords[0], svgCoords[1]);
+    const clampedX = Math.max(-halfW, Math.min(halfW, roundHalfYard(rawYx)));
+    const clampedY = clampYardY(rawYy, 0.5);
+
+    if (jointDrag.kind === 'annotation' && onMoveAnnotationPoint) {
+      onMoveAnnotationPoint(jointDrag.targetId, jointDrag.pointIndex, clampedX, clampedY);
+      if (!jointDrag.moved) {
+        setJointDrag((prev) => (prev ? { ...prev, moved: true } : null));
+      }
+      return;
+    }
+
+    if (jointDrag.kind === 'playerRoute' && onMovePlayerRoutePoint) {
+      const player = diagram.players.find((p) => p.id === jointDrag.targetId);
+      if (!player) return;
+      const [ox, oy] = getRouteOrigin(player);
+      const relX = roundHalfYard(clampedX - ox);
+      const relY = roundHalfYard(clampedY - oy);
+      onMovePlayerRoutePoint(jointDrag.targetId, jointDrag.pointIndex, relX, relY);
+      if (!jointDrag.moved) {
+        setJointDrag((prev) => (prev ? { ...prev, moved: true } : null));
+      }
+    }
+  };
+
+  const handlePointerUpJoint = (e: React.PointerEvent) => {
+    if (!jointDrag) return;
+    if (jointDrag.moved) {
+      suppressClickRef.current = true;
+    }
+    try {
+      (e.currentTarget as Element).releasePointerCapture(jointDrag.pointerId);
+    } catch {
+      // Bereits freigegeben
+    }
+    setJointDrag(null);
+  };
+
+  const handleDoubleClickAnnotationPath = (
+    e: React.MouseEvent,
+    annotationId: string
+  ) => {
+    if (!interactive || readOnly || drawingMode || annotationToolActive || !onInsertAnnotationPoint) {
+      return;
+    }
+    e.stopPropagation();
+    const svgCoords = clientToSvgCoords(e.clientX, e.clientY);
+    if (!svgCoords) return;
+    const [rawYx, rawYy] = toYards(svgCoords[0], svgCoords[1]);
+    const clampedX = Math.max(-halfW, Math.min(halfW, roundHalfYard(rawYx)));
+    const clampedY = clampYardY(rawYy, 0.5);
+    onInsertAnnotationPoint(annotationId, clampedX, clampedY);
+  };
+
+  const handleDoubleClickPlayerRoute = (e: React.MouseEvent, player: DiagramPlayer) => {
+    if (!interactive || readOnly || drawingMode || annotationToolActive || !onInsertPlayerRoutePoint) {
+      return;
+    }
+    e.stopPropagation();
+    const svgCoords = clientToSvgCoords(e.clientX, e.clientY);
+    if (!svgCoords) return;
+    const [rawYx, rawYy] = toYards(svgCoords[0], svgCoords[1]);
+    const clampedX = Math.max(-halfW, Math.min(halfW, roundHalfYard(rawYx)));
+    const clampedY = clampYardY(rawYy, 0.5);
+    const [ox, oy] = getRouteOrigin(player);
+    onInsertPlayerRoutePoint(player.id, roundHalfYard(clampedX - ox), roundHalfYard(clampedY - oy));
+  };
+
   const handlePointerDownField = (e: React.PointerEvent<SVGSVGElement>) => {
     if (
       !interactive ||
@@ -378,7 +613,9 @@ export function FieldSvg({
       !onPanView ||
       draggingId ||
       zoneDrag ||
-      annDrag
+      annDrag ||
+      shapeHandleDrag ||
+      jointDrag
     ) {
       return;
     }
@@ -442,6 +679,7 @@ export function FieldSvg({
     }
     onSelectPlayer?.(null);
     onSelectAnnotation?.(null);
+    onSelectJoint?.(null);
   };
 
   // Reales Footballfeld (100 yd + 2×10 yd Endzonen bei Tackle; 50 yd + 2×10 yd bei 5v5 Flag)
@@ -1225,6 +1463,26 @@ export function FieldSvg({
                 </>
               )}
 
+              {/* Unsichtbarer Doppelklick-Trefferbereich auf ausgewählter Route zum Einfügen eines Zwischengelenks */}
+              {interactive &&
+                !readOnly &&
+                !printMode &&
+                !compact &&
+                !drawingMode &&
+                !annotationToolActive &&
+                isSelected &&
+                r.kind !== 'zone' && (
+                  <path
+                    d={pathD}
+                    fill="none"
+                    stroke="transparent"
+                    strokeWidth={14}
+                    className="cursor-crosshair"
+                    onClick={(e) => e.stopPropagation()}
+                    onDoubleClick={(e) => handleDoubleClickPlayerRoute(e, player)}
+                  />
+                )}
+
               <path
                 d={pathD}
                 fill="none"
@@ -1520,6 +1778,9 @@ export function FieldSvg({
                 onPointerMove={(e) => handlePointerMoveAnnotation(e, ann)}
                 onPointerUp={handlePointerUpAnnotation}
                 onClick={(e) => e.stopPropagation()}
+                onDoubleClick={
+                  isSelected ? (e) => handleDoubleClickAnnotationPath(e, ann.id) : undefined
+                }
                 className={dragClass}
               >
                 {/* Breiter unsichtbarer Klick-Trefferbereich */}
@@ -1665,6 +1926,184 @@ export function FieldSvg({
 
           return null;
         })}
+
+      {/* Interaktive Eck-Handles für ausgewählte Form (Rechteck, Dreieck, Ellipse) */}
+      {interactive &&
+        !readOnly &&
+        !printMode &&
+        !compact &&
+        !drawingMode &&
+        !annotationToolActive &&
+        selectedAnnotationId &&
+        (() => {
+          const ann = (diagram.annotations ?? []).find((a) => a.id === selectedAnnotationId);
+          if (!ann || (ann.kind !== 'rect' && ann.kind !== 'triangle' && ann.kind !== 'ellipse')) {
+            return null;
+          }
+          const left = ann.x - ann.width / 2;
+          const right = ann.x + ann.width / 2;
+          const top = ann.y - ann.height / 2;
+          const bottom = ann.y + ann.height / 2;
+
+          const handles: Array<{ key: ShapeHandleKey; pt: [number, number]; cursor: string }> =
+            ann.kind === 'triangle'
+              ? [
+                  { key: 'top', pt: toSvg(ann.x, top), cursor: 'cursor-ns-resize' },
+                  { key: 'bl', pt: toSvg(left, bottom), cursor: 'cursor-nesw-resize' },
+                  { key: 'br', pt: toSvg(right, bottom), cursor: 'cursor-nwse-resize' },
+                ]
+              : [
+                  { key: 'nw', pt: toSvg(left, top), cursor: 'cursor-nwse-resize' },
+                  { key: 'ne', pt: toSvg(right, top), cursor: 'cursor-nesw-resize' },
+                  { key: 'sw', pt: toSvg(left, bottom), cursor: 'cursor-nesw-resize' },
+                  { key: 'se', pt: toSvg(right, bottom), cursor: 'cursor-nwse-resize' },
+                ];
+
+          return (
+            <g>
+              {handles.map((h) => (
+                <rect
+                  key={`shape-h-${ann.id}-${h.key}`}
+                  x={h.pt[0] - 5}
+                  y={h.pt[1] - 5}
+                  width={10}
+                  height={10}
+                  rx={2}
+                  fill="var(--sl-bg-canvas)"
+                  stroke="var(--sl-accent)"
+                  strokeWidth={2}
+                  className={h.cursor}
+                  onPointerDown={(e) => handlePointerDownShapeHandle(e, ann, h.key)}
+                  onPointerMove={(e) => handlePointerMoveShapeHandle(e, ann)}
+                  onPointerUp={handlePointerUpShapeHandle}
+                  onClick={(e) => e.stopPropagation()}
+                />
+              ))}
+            </g>
+          );
+        })()}
+
+      {/* Interaktive Gelenk-Handles für ausgewählte allgemeine Linie/Pfeil/T-Linie */}
+      {interactive &&
+        !printMode &&
+        !compact &&
+        !drawingMode &&
+        !annotationToolActive &&
+        selectedAnnotationId &&
+        (() => {
+          const ann = (diagram.annotations ?? []).find((a) => a.id === selectedAnnotationId);
+          if (!ann || !isPathAnnotation(ann)) return null;
+          return (
+            <g>
+              {ann.points.map(([px, py], idx) => {
+                const [sx, sy] = toSvg(px, py);
+                const isJointSelected =
+                  selectedJoint?.kind === 'annotation' &&
+                  selectedJoint.targetId === ann.id &&
+                  selectedJoint.pointIndex === idx;
+                const isLockedAnchorStart = idx === 0 && Boolean(ann.anchor);
+                return (
+                  <g
+                    key={`ann-joint-${ann.id}-${idx}`}
+                    onPointerDown={(e) =>
+                      handlePointerDownJoint(e, 'annotation', ann.id, idx, isLockedAnchorStart)
+                    }
+                    onPointerMove={handlePointerMoveJoint}
+                    onPointerUp={handlePointerUpJoint}
+                    onClick={(e) => e.stopPropagation()}
+                    className={
+                      readOnly || isLockedAnchorStart ? 'cursor-pointer' : 'cursor-move'
+                    }
+                  >
+                    <circle cx={sx} cy={sy} r={11} fill="transparent" />
+                    {isJointSelected && (
+                      <circle
+                        cx={sx}
+                        cy={sy}
+                        r={8.5}
+                        fill="none"
+                        stroke="var(--sl-accent)"
+                        strokeWidth={2.2}
+                      />
+                    )}
+                    <circle
+                      cx={sx}
+                      cy={sy}
+                      r={isJointSelected ? 5.2 : 4.6}
+                      fill={
+                        isJointSelected
+                          ? 'var(--sl-accent)'
+                          : isLockedAnchorStart
+                            ? '#94a3b8'
+                            : 'var(--sl-bg-canvas)'
+                      }
+                      stroke="var(--sl-accent)"
+                      strokeWidth={2}
+                    />
+                  </g>
+                );
+              })}
+            </g>
+          );
+        })()}
+
+      {/* Interaktive Gelenk-Handles für ausgewählte Spieler-Route (Startpunkt bleibt am Spieler) */}
+      {interactive &&
+        !printMode &&
+        !compact &&
+        !drawingMode &&
+        !annotationToolActive &&
+        selectedPlayerId &&
+        (() => {
+          const player = diagram.players.find((p) => p.id === selectedPlayerId);
+          const r = player?.route;
+          if (!player || !r || r.kind === 'zone' || r.points.length < 2) return null;
+          const [ox, oy] = getRouteOrigin(player);
+          return (
+            <g>
+              {r.points.slice(1).map(([dx, dy], relIdx) => {
+                const pointIndex = relIdx + 1;
+                const [sx, sy] = toSvg(ox + dx, oy + dy);
+                const isJointSelected =
+                  selectedJoint?.kind === 'playerRoute' &&
+                  selectedJoint.targetId === player.id &&
+                  selectedJoint.pointIndex === pointIndex;
+                return (
+                  <g
+                    key={`route-joint-${player.id}-${pointIndex}`}
+                    onPointerDown={(e) =>
+                      handlePointerDownJoint(e, 'playerRoute', player.id, pointIndex)
+                    }
+                    onPointerMove={handlePointerMoveJoint}
+                    onPointerUp={handlePointerUpJoint}
+                    onClick={(e) => e.stopPropagation()}
+                    className={readOnly ? 'cursor-pointer' : 'cursor-move'}
+                  >
+                    <circle cx={sx} cy={sy} r={11} fill="transparent" />
+                    {isJointSelected && (
+                      <circle
+                        cx={sx}
+                        cy={sy}
+                        r={8.5}
+                        fill="none"
+                        stroke="var(--sl-accent)"
+                        strokeWidth={2.2}
+                      />
+                    )}
+                    <circle
+                      cx={sx}
+                      cy={sy}
+                      r={isJointSelected ? 5.2 : 4.6}
+                      fill={isJointSelected ? 'var(--sl-accent)' : 'var(--sl-bg-canvas)'}
+                      stroke="var(--sl-accent)"
+                      strokeWidth={2}
+                    />
+                  </g>
+                );
+              })}
+            </g>
+          );
+        })()}
 
       {/* Live-Vorschau beim Zeichnen einer allgemeinen Linie/Pfeil/T-Linie */}
       {!printMode && draftAnnotation && draftAnnotation.points.length >= 1 && (() => {

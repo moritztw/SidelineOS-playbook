@@ -6,6 +6,7 @@
  */
 
 import type {
+  AnnotationAnchor,
   AnnotationKind,
   AnnotationPathKind,
   AnnotationShapeKind,
@@ -15,6 +16,7 @@ import type {
 import type { BoardBlock, BoardBlockKind } from './blocks.ts';
 
 export type {
+  AnnotationAnchor,
   AnnotationKind,
   AnnotationPathKind,
   AnnotationShapeKind,

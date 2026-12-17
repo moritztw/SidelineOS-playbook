@@ -12,6 +12,15 @@ export type AnnotationPathKind = 'arrow' | 'line' | 'tbar';
 export type AnnotationShapeKind = 'rect' | 'triangle' | 'ellipse';
 export type AnnotationKind = AnnotationPathKind | AnnotationShapeKind | 'text' | 'badge';
 
+export interface AnnotationAnchor {
+  /** Zieltyp des Ursprungs-Gelenks: allgemeine Linie oder Spieler-Route */
+  kind: 'annotation' | 'playerRoute';
+  /** ID der Ursprungs-Annotation oder des Spielers */
+  targetId: string;
+  /** Index des Gelenks (Wegpunkts) auf der Ursprungslinie/Route */
+  pointIndex: number;
+}
+
 export interface PathAnnotation {
   id: string;
   kind: AnnotationPathKind;
@@ -20,6 +29,8 @@ export interface PathAnnotation {
   strokeStyle?: AnnotationStrokeStyle;
   color?: string;
   strokeWidth?: number;
+  /** Optionale Verknüpfung des Startpunkts (`points[0]`) mit einem Gelenk einer anderen Linie/Route */
+  anchor?: AnnotationAnchor;
 }
 
 export interface TextAnnotation {
@@ -174,6 +185,22 @@ export function sanitizeAnnotations(raw: unknown): DiagramAnnotation[] {
         ? (rec.strokeStyle as AnnotationStrokeStyle)
         : undefined;
       const strokeWidth = sanitizeStrokeWidth(rec.strokeWidth);
+      let anchor: AnnotationAnchor | undefined;
+      if (rec.anchor && typeof rec.anchor === 'object') {
+        const a = rec.anchor as Record<string, unknown>;
+        const aKind = a.kind === 'annotation' || a.kind === 'playerRoute' ? a.kind : null;
+        const aTarget = cleanAnnotationText(a.targetId, 64);
+        const aIdx =
+          typeof a.pointIndex === 'number' &&
+          Number.isInteger(a.pointIndex) &&
+          a.pointIndex >= 0 &&
+          a.pointIndex <= 31
+            ? a.pointIndex
+            : null;
+        if (aKind && aTarget && aIdx !== null && !(aKind === 'annotation' && aTarget === id)) {
+          anchor = { kind: aKind, targetId: aTarget, pointIndex: aIdx };
+        }
+      }
       out.push({
         id,
         kind: kind as AnnotationPathKind,
@@ -181,6 +208,7 @@ export function sanitizeAnnotations(raw: unknown): DiagramAnnotation[] {
         ...(strokeStyle && strokeStyle !== 'solid' ? { strokeStyle } : {}),
         ...(color ? { color } : {}),
         ...(strokeWidth !== undefined ? { strokeWidth } : {}),
+        ...(anchor ? { anchor } : {}),
       });
       continue;
     }
@@ -324,3 +352,239 @@ export function buildWavySvgPath(
 
   return d;
 }
+
+type AnchorablePlayerLike = {
+  id: string;
+  x: number;
+  y: number;
+  preSnapMotion?: { points: [number, number][] };
+  route?: { points: [number, number][] };
+};
+
+type AnchorableDiagramLike = {
+  players: readonly AnchorablePlayerLike[];
+  annotations?: DiagramAnnotation[];
+};
+
+function playerRouteOriginCoords(player: AnchorablePlayerLike): [number, number] {
+  const mPts = player.preSnapMotion?.points;
+  if (mPts && mPts.length >= 2) {
+    const [dx, dy] = mPts[mPts.length - 1];
+    return [round2(player.x + dx), round2(player.y + dy)];
+  }
+  return [player.x, player.y];
+}
+
+/** Ermittelt die absoluten Yard-Koordinaten eines verankerten Gelenks im Diagramm. */
+export function resolveAnchorPoint(
+  diagram: AnchorableDiagramLike,
+  anchor: AnnotationAnchor
+): [number, number] | null {
+  if (anchor.kind === 'annotation') {
+    const target = (diagram.annotations ?? []).find((a) => a.id === anchor.targetId);
+    if (!target || !isPathAnnotation(target)) return null;
+    const pt = target.points[anchor.pointIndex];
+    return pt ? [pt[0], pt[1]] : null;
+  }
+  const player = diagram.players.find((p) => p.id === anchor.targetId);
+  const rPts = player?.route?.points;
+  if (!player || !rPts || anchor.pointIndex < 0 || anchor.pointIndex >= rPts.length) return null;
+  const [ox, oy] = playerRouteOriginCoords(player);
+  const [dx, dy] = rPts[anchor.pointIndex];
+  return [round2(ox + dx), round2(oy + dy)];
+}
+
+/**
+ * Führt Startpunkte (`points[0]`) aller angehängten Abzweigungen nach, wenn Ursprungs-Gelenke
+ * oder Spieler verschoben wurden (inkl. mehrstufiger Verzweigungen bis Tiefe 3).
+ */
+export function syncAnchoredAnnotations<T extends AnchorableDiagramLike>(diagram: T): T {
+  const list = diagram.annotations;
+  if (!list || list.length === 0) return diagram;
+  if (!list.some((a) => isPathAnnotation(a) && Boolean(a.anchor))) return diagram;
+
+  let current = list;
+  let anyChanged = false;
+  for (let pass = 0; pass < 3; pass += 1) {
+    let passChanged = false;
+    const next = current.map((ann): DiagramAnnotation => {
+      if (!isPathAnnotation(ann) || !ann.anchor || ann.points.length < 2) return ann;
+      const resolved = resolveAnchorPoint(
+        { players: diagram.players, annotations: current },
+        ann.anchor
+      );
+      if (!resolved) return ann;
+      const [sx, sy] = ann.points[0];
+      if (sx === resolved[0] && sy === resolved[1]) return ann;
+      passChanged = true;
+      anyChanged = true;
+      return {
+        ...ann,
+        points: [resolved, ...ann.points.slice(1)],
+      };
+    });
+    current = next;
+    if (!passChanged) break;
+  }
+  return anyChanged ? { ...diagram, annotations: current } : diagram;
+}
+
+/**
+ * Löscht Annotationen kaskadierend: Wird eine Ursprungslinie entfernt, werden alle direkt
+ * oder indirekt an ihr verankerten Abzweigungen ebenfalls gelöscht.
+ */
+export function cascadeDeleteAnnotations(
+  annotations: readonly DiagramAnnotation[] | undefined,
+  initialRemovedIds: Iterable<string>
+): DiagramAnnotation[] | undefined {
+  if (!annotations || annotations.length === 0) return undefined;
+  const removed = new Set<string>(initialRemovedIds);
+  if (removed.size === 0) return [...annotations];
+
+  let added = true;
+  while (added) {
+    added = false;
+    for (const ann of annotations) {
+      if (
+        !removed.has(ann.id) &&
+        isPathAnnotation(ann) &&
+        ann.anchor?.kind === 'annotation' &&
+        removed.has(ann.anchor.targetId)
+      ) {
+        removed.add(ann.id);
+        added = true;
+      }
+    }
+  }
+
+  const remaining = annotations.filter((a) => !removed.has(a.id));
+  return remaining.length > 0 ? remaining : undefined;
+}
+
+/**
+ * Entfernt kaskadierend alle Abzweigungen, die an der Route eines Spielers verankert sind.
+ */
+export function cascadeDeletePlayerRouteBranches(
+  annotations: readonly DiagramAnnotation[] | undefined,
+  playerId: string
+): DiagramAnnotation[] | undefined {
+  if (!annotations || annotations.length === 0) return undefined;
+  const rootIds: string[] = [];
+  for (const ann of annotations) {
+    if (
+      isPathAnnotation(ann) &&
+      ann.anchor?.kind === 'playerRoute' &&
+      ann.anchor.targetId === playerId
+    ) {
+      rootIds.push(ann.id);
+    }
+  }
+  if (rootIds.length === 0) return [...annotations];
+  return cascadeDeleteAnnotations(annotations, rootIds);
+}
+
+/** Passt Anchor-Indizes an, wenn ein neues Gelenk an `insertedIndex` eingefügt wurde. */
+export function adjustAnchorsForPointInsert(
+  annotations: readonly DiagramAnnotation[] | undefined,
+  targetKind: AnnotationAnchor['kind'],
+  targetId: string,
+  insertedIndex: number
+): DiagramAnnotation[] | undefined {
+  if (!annotations || annotations.length === 0) return undefined;
+  return annotations.map((ann) => {
+    if (
+      isPathAnnotation(ann) &&
+      ann.anchor?.kind === targetKind &&
+      ann.anchor.targetId === targetId &&
+      ann.anchor.pointIndex >= insertedIndex
+    ) {
+      return {
+        ...ann,
+        anchor: { ...ann.anchor, pointIndex: ann.anchor.pointIndex + 1 },
+      };
+    }
+    return ann;
+  });
+}
+
+/**
+ * Passt Anchors an, wenn ein Gelenk an `removedIndex` gelöscht wurde:
+ * Abzweigungen genau an diesem Gelenk werden kaskadierend gelöscht, spätere Indizes dekrementiert.
+ */
+export function adjustAnchorsForPointRemove(
+  annotations: readonly DiagramAnnotation[] | undefined,
+  targetKind: AnnotationAnchor['kind'],
+  targetId: string,
+  removedIndex: number
+): DiagramAnnotation[] | undefined {
+  if (!annotations || annotations.length === 0) return undefined;
+  const toDelete: string[] = [];
+  for (const ann of annotations) {
+    if (
+      isPathAnnotation(ann) &&
+      ann.anchor?.kind === targetKind &&
+      ann.anchor.targetId === targetId &&
+      ann.anchor.pointIndex === removedIndex
+    ) {
+      toDelete.push(ann.id);
+    }
+  }
+  const afterDelete =
+    toDelete.length > 0 ? cascadeDeleteAnnotations(annotations, toDelete) : [...annotations];
+  if (!afterDelete) return undefined;
+  return afterDelete.map((ann) => {
+    if (
+      isPathAnnotation(ann) &&
+      ann.anchor?.kind === targetKind &&
+      ann.anchor.targetId === targetId &&
+      ann.anchor.pointIndex > removedIndex
+    ) {
+      return {
+        ...ann,
+        anchor: { ...ann.anchor, pointIndex: ann.anchor.pointIndex - 1 },
+      };
+    }
+    return ann;
+  });
+}
+
+/**
+ * Fügt einen neuen Punkt exakt an der geklickten Position in das nächstgelegene Segment
+ * einer Polylinie ein.
+ */
+export function insertPointOnPolyline(
+  points: readonly [number, number][],
+  clickPt: [number, number],
+  maxPoints = 32
+): { points: [number, number][]; insertedIndex: number } | null {
+  if (points.length < 2 || points.length >= maxPoints) return null;
+  const [px, py] = clickPt;
+  let bestSeg = 0;
+  let bestDistSq = Number.POSITIVE_INFINITY;
+
+  for (let i = 0; i < points.length - 1; i += 1) {
+    const [ax, ay] = points[i];
+    const [bx, by] = points[i + 1];
+    const vx = bx - ax;
+    const vy = by - ay;
+    const lenSq = vx * vx + vy * vy;
+    const t =
+      lenSq > 1e-6 ? Math.max(0, Math.min(1, ((px - ax) * vx + (py - ay) * vy) / lenSq)) : 0;
+    const projX = ax + t * vx;
+    const projY = ay + t * vy;
+    const dSq = (px - projX) * (px - projX) + (py - projY) * (py - projY);
+    if (dSq < bestDistSq) {
+      bestDistSq = dSq;
+      bestSeg = i;
+    }
+  }
+
+  const insertedIndex = bestSeg + 1;
+  const nextPoints: [number, number][] = [
+    ...points.slice(0, insertedIndex),
+    [round2(px), round2(py)],
+    ...points.slice(insertedIndex),
+  ];
+  return { points: nextPoints, insertedIndex };
+}
+

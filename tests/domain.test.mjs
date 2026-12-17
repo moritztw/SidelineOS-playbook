@@ -1,10 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  adjustAnchorsForPointInsert,
+  adjustAnchorsForPointRemove,
   buildWavySvgPath,
+  cascadeDeleteAnnotations,
+  cascadeDeletePlayerRouteBranches,
+  insertPointOnPolyline,
   MAX_DIAGRAM_ANNOTATIONS,
   nextBadgeNumber,
+  resolveAnchorPoint,
   sanitizeAnnotations,
+  syncAnchoredAnnotations,
 } from '../src/domain/annotations.ts';
 import {
   createDefaultBlock,
@@ -1695,6 +1702,217 @@ test('Paket 3.5: Einheitliches Import-/Export-Menü hat überall denselben Aufba
   assert.equal(readOnlyFormations.import_book_json.disabledReasonKey, 'transferReasonReadOnly');
   assert.equal(readOnlyFormations.github_public.enabled, false);
   assert.equal(readOnlyFormations.github_sync.enabled, false);
+});
+
+test('Paket 3.6: Gelenk-Abzweigungen (Anchor), Synchronisierung, Kaskaden-Löschen, exaktes Punkt-Einfügen & Spiegelung', () => {
+  // 1. Anchor-Validierung in sanitizeAnnotations
+  const sanitized = sanitizeAnnotations([
+    {
+      id: 'parent_line',
+      kind: 'arrow',
+      points: [
+        [0, 0],
+        [0, -10],
+        [6, -15],
+      ],
+    },
+    {
+      id: 'branch_valid',
+      kind: 'arrow',
+      anchor: { kind: 'annotation', targetId: 'parent_line', pointIndex: 1 },
+      points: [
+        [0, -10],
+        [-5, -14],
+      ],
+    },
+    {
+      id: 'branch_self',
+      kind: 'line',
+      anchor: { kind: 'annotation', targetId: 'branch_self', pointIndex: 0 },
+      points: [
+        [1, 1],
+        [3, 3],
+      ],
+    },
+    {
+      id: 'branch_bad_idx',
+      kind: 'tbar',
+      anchor: { kind: 'playerRoute', targetId: 'p1', pointIndex: 99 },
+      points: [
+        [2, 2],
+        [4, 4],
+      ],
+    },
+  ]);
+  assert.equal(sanitized.length, 4);
+  assert.deepEqual(sanitized[1].anchor, {
+    kind: 'annotation',
+    targetId: 'parent_line',
+    pointIndex: 1,
+  });
+  assert.equal(sanitized[2].anchor, undefined); // Selbstreferenz abgelehnt
+  assert.equal(sanitized[3].anchor, undefined); // Index > 31 abgelehnt
+
+  // 2. Exaktes Einfügen eines Zwischengelenks auf dem nächstgelegenen Segment
+  const inserted = insertPointOnPolyline(
+    [
+      [0, 0],
+      [0, -10],
+      [10, -10],
+    ],
+    [0, -4]
+  );
+  assert.equal(inserted.insertedIndex, 1);
+  assert.deepEqual(inserted.points, [
+    [0, 0],
+    [0, -4],
+    [0, -10],
+    [10, -10],
+  ]);
+
+  // Anchor-Indizes verschieben sich bei Einfügen/Entfernen eines Gelenks sauber mit
+  const shiftedOnInsert = adjustAnchorsForPointInsert(
+    [
+      {
+        id: 'b1',
+        kind: 'arrow',
+        anchor: { kind: 'annotation', targetId: 'parent_line', pointIndex: 1 },
+        points: [
+          [0, -10],
+          [-4, -12],
+        ],
+      },
+    ],
+    'annotation',
+    'parent_line',
+    1
+  );
+  assert.equal(shiftedOnInsert[0].anchor?.pointIndex, 2);
+
+  // Entfernen eines verankerten Gelenks löscht die dort hängende Abzweigung per Kaskade
+  const afterJointRemove = adjustAnchorsForPointRemove(
+    [
+      {
+        id: 'b1',
+        kind: 'arrow',
+        anchor: { kind: 'annotation', targetId: 'parent_line', pointIndex: 2 },
+        points: [
+          [0, -10],
+          [-4, -12],
+        ],
+      },
+      {
+        id: 'b1_child',
+        kind: 'line',
+        anchor: { kind: 'annotation', targetId: 'b1', pointIndex: 1 },
+        points: [
+          [-4, -12],
+          [-8, -14],
+        ],
+      },
+      {
+        id: 'b2_later',
+        kind: 'arrow',
+        anchor: { kind: 'annotation', targetId: 'parent_line', pointIndex: 3 },
+        points: [
+          [10, -10],
+          [12, -15],
+        ],
+      },
+    ],
+    'annotation',
+    'parent_line',
+    2
+  );
+  assert.deepEqual(
+    afterJointRemove.map((a) => [a.id, a.anchor?.pointIndex]),
+    [['b2_later', 2]]
+  );
+
+  // 3. Synchronisierung über 2 Ebenen (Spieler-Route -> Abzweigung -> Enkel-Abzweigung)
+  const { diagram } = buildInitialDiagram({
+    format: '5v5 flag',
+    primarySide: 'offense',
+    primaryPlayers: FORMATS['5v5 flag'].offense['Spread 2x1'],
+    ballHash: 'middle',
+  });
+  const wr = diagram.players.find((p) => p.label === 'X') ?? diagram.players[0];
+  wr.x = -8;
+  wr.y = 1;
+  wr.route = {
+    kind: 'pass',
+    name: 'Out',
+    points: [
+      [0, 0],
+      [0, -10],
+      [-5, -10],
+    ],
+  };
+
+  const diagramWithBranches = {
+    ...diagram,
+    annotations: [
+      {
+        id: 'branch_from_wr',
+        kind: 'arrow',
+        anchor: { kind: 'playerRoute', targetId: wr.id, pointIndex: 1 },
+        points: [
+          [0, 0], // veraltet -> muss auf (-8, -9) synchronisiert werden
+          [-4, -14],
+        ],
+      },
+      {
+        id: 'grandchild_branch',
+        kind: 'tbar',
+        anchor: { kind: 'annotation', targetId: 'branch_from_wr', pointIndex: 0 },
+        points: [
+          [99, 99], // veraltet -> muss ebenfalls auf (-8, -9) synchronisiert werden
+          [-10, -13],
+        ],
+      },
+      {
+        id: 'unrelated_badge',
+        kind: 'badge',
+        x: 5,
+        y: -5,
+        number: 1,
+      },
+    ],
+  };
+
+  const resolved = resolveAnchorPoint(diagramWithBranches, {
+    kind: 'playerRoute',
+    targetId: wr.id,
+    pointIndex: 1,
+  });
+  assert.deepEqual(resolved, [-8, -9]);
+
+  const synced = syncAnchoredAnnotations(diagramWithBranches);
+  assert.deepEqual(synced.annotations?.[0].points[0], [-8, -9]);
+  assert.deepEqual(synced.annotations?.[1].points[0], [-8, -9]);
+
+  // 4. Kaskaden-Löschen: Entfernen von branch_from_wr löscht auch grandchild_branch, erhält unrelated_badge
+  const afterCascade = cascadeDeleteAnnotations(synced.annotations, ['branch_from_wr']);
+  assert.deepEqual(
+    afterCascade.map((a) => a.id),
+    ['unrelated_badge']
+  );
+
+  // Kaskaden-Löschen beim Entfernen der Spieler-Route
+  const afterRouteClear = cascadeDeletePlayerRouteBranches(synced.annotations, wr.id);
+  assert.deepEqual(
+    afterRouteClear.map((a) => a.id),
+    ['unrelated_badge']
+  );
+
+  // 5. Spiegelung erhält anchor und spiegelt Koordinaten konsistent
+  const mirrored = mirrorDiagram(synced);
+  assert.deepEqual(mirrored.annotations?.[0].anchor, {
+    kind: 'playerRoute',
+    targetId: wr.id,
+    pointIndex: 1,
+  });
+  assert.deepEqual(mirrored.annotations?.[0].points[0], [8, -9]);
 });
 
 

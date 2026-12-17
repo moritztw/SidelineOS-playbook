@@ -61,6 +61,11 @@ export type PlaybookTextKey =
   | 'drawGeneralPathHint'
   | 'drawGeneralPoints'
   | 'placeGeneralItemHint'
+  | 'jointSelectedHint'
+  | 'jointBranchingHint'
+  | 'jointInsertHint'
+  | 'removeJoint'
+  | 'deleteHotkeyHint'
   | 'addTextModule'
   | 'textModulesEmpty'
   | 'blockTitleLabel'
@@ -320,6 +325,11 @@ export const PLAYBOOK_WOERTERBUCH: Record<UnterstuetzteSprache, Record<PlaybookT
     drawGeneralPathHint: 'Klicke Punkte auf dem Feld',
     drawGeneralPoints: 'Punkte',
     placeGeneralItemHint: 'Klicke auf das Feld zum Platzieren',
+    jointSelectedHint: 'Gelenk gewählt — Pfeil, Linie, T-Linie oder Zeichnen startet Abzweigung',
+    jointBranchingHint: 'Abzweigung ab Gelenk aktiv — Zielpunkte auf dem Feld klicken',
+    jointInsertHint: 'Doppelklick auf Linie fügt Gelenk an dieser Stelle ein',
+    removeJoint: 'Gelenk entfernen',
+    deleteHotkeyHint: 'Entf',
     addTextModule: 'Textmodul hinzufügen',
     textModulesEmpty: 'Keine Textmodule vorhanden.',
     blockTitleLabel: 'Modultitel',
@@ -578,6 +588,11 @@ export const PLAYBOOK_WOERTERBUCH: Record<UnterstuetzteSprache, Record<PlaybookT
     drawGeneralPathHint: 'Click points on the field',
     drawGeneralPoints: 'points',
     placeGeneralItemHint: 'Click on the field to place',
+    jointSelectedHint: 'Joint selected — pick Arrow, Line, T-Line, or Draw to branch',
+    jointBranchingHint: 'Branching from joint — click target points on the field',
+    jointInsertHint: 'Double-click line to insert a joint at that spot',
+    removeJoint: 'Remove joint',
+    deleteHotkeyHint: 'Del',
     addTextModule: 'Add text module',
     textModulesEmpty: 'No text modules yet.',
     blockTitleLabel: 'Module title',
