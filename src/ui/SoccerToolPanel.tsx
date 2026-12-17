@@ -1,5 +1,5 @@
 import React from 'react';
-import { Check, Eraser, Plus, Trash2, X } from 'lucide-react';
+import { Check, Eraser, GitBranch, Plus, Trash2, X } from 'lucide-react';
 import type { EquipmentKind } from '../domain/annotations.ts';
 import { DRILL_EQUIPMENT_ITEMS, SOCCER_FORMATION_KEYS } from '../domain/sportPacks.ts';
 import type { DiagramPlayer, PlaySide, RouteKind } from '../domain/types.ts';
@@ -7,6 +7,8 @@ import { EquipmentMiniIcon } from './DrillEquipmentPanel.tsx';
 
 interface SoccerToolPanelProps {
   selectedPlayer: DiagramPlayer | null;
+  selectedJointLabel?: string | null;
+  canRemoveSelectedJoint?: boolean;
   drawingMode: boolean;
   draftWaypointCount: number;
   activeEquipment: EquipmentKind | null;
@@ -23,12 +25,15 @@ interface SoccerToolPanelProps {
   onRemovePlayer: (playerId: string) => void;
   onAddPlayer: (side: PlaySide) => void;
   onSelectEquipment: (kind: EquipmentKind | null) => void;
+  onRemoveSelectedJoint?: () => void;
 }
 
 const SOCCER_QUICK_EQUIPMENT: EquipmentKind[] = ['ball', 'cone', 'goal', 'dummy'];
 
 export function SoccerToolPanel({
   selectedPlayer,
+  selectedJointLabel = null,
+  canRemoveSelectedJoint = false,
   drawingMode,
   draftWaypointCount,
   activeEquipment,
@@ -45,6 +50,7 @@ export function SoccerToolPanel({
   onRemovePlayer,
   onAddPlayer,
   onSelectEquipment,
+  onRemoveSelectedJoint,
 }: SoccerToolPanelProps) {
   return (
     <div className="space-y-3">
@@ -73,26 +79,49 @@ export function SoccerToolPanel({
           {t('soccerActionsTitle')}
         </span>
 
-        {selectedPlayer ? (
+        {selectedJointLabel || selectedPlayer ? (
           <div className="rounded-lg border border-sl-border bg-sl-canvas/70 p-2 space-y-2">
-            <div className="flex items-center gap-1.5">
-              <span className="text-[10px] text-sl-muted shrink-0">{t('selectedPlayerLabel')}:</span>
-              <input
-                type="text"
-                maxLength={5}
-                value={selectedPlayer.label}
-                onChange={(e) => onRenamePlayer(selectedPlayer.id, e.target.value)}
-                className="w-16 rounded border border-sl-border bg-sl-surface px-1.5 py-0.5 text-xs font-mono font-semibold text-sl-heading focus:border-sl-accent focus:outline-none"
-              />
-              <button
-                type="button"
-                onClick={() => onRemovePlayer(selectedPlayer.id)}
-                title={t('removePlayer')}
-                className="ml-auto inline-flex items-center gap-0.5 rounded border border-sl-border px-1.5 py-0.5 text-[10px] text-sl-danger-text hover:bg-sl-elevated"
-              >
-                <Trash2 className="h-3 w-3" />
-              </button>
-            </div>
+            {selectedJointLabel ? (
+              <div className="flex items-center gap-1.5">
+                <GitBranch className="h-3.5 w-3.5 text-sl-accent shrink-0" />
+                <span className="text-[11px] font-semibold text-sl-heading truncate">
+                  {selectedJointLabel}
+                </span>
+                {canRemoveSelectedJoint && onRemoveSelectedJoint && (
+                  <button
+                    type="button"
+                    onClick={onRemoveSelectedJoint}
+                    title={t('removeJoint')}
+                    className="ml-auto inline-flex items-center gap-0.5 rounded border border-sl-border px-1.5 py-0.5 text-[10px] text-sl-danger-text hover:bg-sl-elevated"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+            ) : (
+              selectedPlayer && (
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[10px] text-sl-muted shrink-0">
+                    {t('selectedPlayerLabel')}:
+                  </span>
+                  <input
+                    type="text"
+                    maxLength={5}
+                    value={selectedPlayer.label}
+                    onChange={(e) => onRenamePlayer(selectedPlayer.id, e.target.value)}
+                    className="w-16 rounded border border-sl-border bg-sl-surface px-1.5 py-0.5 text-xs font-mono font-semibold text-sl-heading focus:border-sl-accent focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => onRemovePlayer(selectedPlayer.id)}
+                    title={t('removePlayer')}
+                    className="ml-auto inline-flex items-center gap-0.5 rounded border border-sl-border px-1.5 py-0.5 text-[10px] text-sl-danger-text hover:bg-sl-elevated"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                </div>
+              )
+            )}
 
             {drawingMode ? (
               <div className="flex items-center justify-between gap-1.5">
@@ -141,17 +170,19 @@ export function SoccerToolPanel({
                 >
                   {t('soccerActionDribble')}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => onStartPlayerAction('zone')}
-                  className="rounded-md border border-sl-border bg-sl-surface px-2 py-1.5 text-[11px] font-medium text-sl-primary hover:border-sl-accent hover:text-sl-heading transition-colors"
-                >
-                  {t('soccerActionPress')}
-                </button>
+                {!selectedJointLabel && (
+                  <button
+                    type="button"
+                    onClick={() => onStartPlayerAction('zone')}
+                    className="rounded-md border border-sl-border bg-sl-surface px-2 py-1.5 text-[11px] font-medium text-sl-primary hover:border-sl-accent hover:text-sl-heading transition-colors"
+                  >
+                    {t('soccerActionPress')}
+                  </button>
+                )}
               </div>
             )}
 
-            {selectedPlayer.route && (
+            {!selectedJointLabel && selectedPlayer?.route && (
               <button
                 type="button"
                 onClick={onClearPlayerAction}

@@ -19,8 +19,8 @@ export type AnnotationKind =
   | 'equipment';
 
 export interface AnnotationAnchor {
-  /** Zieltyp des Ursprungs-Gelenks: allgemeine Linie oder Spieler-Route */
-  kind: 'annotation' | 'playerRoute';
+  /** Zieltyp des Ursprungs-Gelenks: allgemeine Linie, Spieler-Route oder Pre-Snap Motion */
+  kind: 'annotation' | 'playerRoute' | 'playerMotion';
   /** ID der Ursprungs-Annotation oder des Spielers */
   targetId: string;
   /** Index des Gelenks (Wegpunkts) auf der Ursprungslinie/Route */
@@ -35,6 +35,8 @@ export interface PathAnnotation {
   strokeStyle?: AnnotationStrokeStyle;
   color?: string;
   strokeWidth?: number;
+  /** Optionale weiche Kurvenführung (z. B. für Wheel-/Pull-Abzweigungen) */
+  curved?: boolean;
   /** Optionale Verknüpfung des Startpunkts (`points[0]`) mit einem Gelenk einer anderen Linie/Route */
   anchor?: AnnotationAnchor;
 }
@@ -217,7 +219,10 @@ export function sanitizeAnnotations(raw: unknown): DiagramAnnotation[] {
       let anchor: AnnotationAnchor | undefined;
       if (rec.anchor && typeof rec.anchor === 'object') {
         const a = rec.anchor as Record<string, unknown>;
-        const aKind = a.kind === 'annotation' || a.kind === 'playerRoute' ? a.kind : null;
+        const aKind =
+          a.kind === 'annotation' || a.kind === 'playerRoute' || a.kind === 'playerMotion'
+            ? a.kind
+            : null;
         const aTarget = cleanAnnotationText(a.targetId, 64);
         const aIdx =
           typeof a.pointIndex === 'number' &&
@@ -237,6 +242,7 @@ export function sanitizeAnnotations(raw: unknown): DiagramAnnotation[] {
         ...(strokeStyle && strokeStyle !== 'solid' ? { strokeStyle } : {}),
         ...(color ? { color } : {}),
         ...(strokeWidth !== undefined ? { strokeWidth } : {}),
+        ...(rec.curved === true ? { curved: true } : {}),
         ...(anchor ? { anchor } : {}),
       });
       continue;
@@ -459,6 +465,13 @@ export function resolveAnchorPoint(
     const pt = target.points[anchor.pointIndex];
     return pt ? [pt[0], pt[1]] : null;
   }
+  if (anchor.kind === 'playerMotion') {
+    const player = diagram.players.find((p) => p.id === anchor.targetId);
+    const mPts = player?.preSnapMotion?.points;
+    if (!player || !mPts || anchor.pointIndex < 0 || anchor.pointIndex >= mPts.length) return null;
+    const [dx, dy] = mPts[anchor.pointIndex];
+    return [round2(player.x + dx), round2(player.y + dy)];
+  }
   const player = diagram.players.find((p) => p.id === anchor.targetId);
   const rPts = player?.route?.points;
   if (!player || !rPts || anchor.pointIndex < 0 || anchor.pointIndex >= rPts.length) return null;
@@ -535,20 +548,22 @@ export function cascadeDeleteAnnotations(
 }
 
 /**
- * Entfernt kaskadierend alle Abzweigungen, die an der Route eines Spielers verankert sind.
+ * Entfernt kaskadierend alle Abzweigungen, die an der Route und/oder Pre-Snap Motion eines Spielers verankert sind.
  */
 export function cascadeDeletePlayerRouteBranches(
   annotations: readonly DiagramAnnotation[] | undefined,
-  playerId: string
+  playerId: string,
+  scope: 'playerRoute' | 'playerMotion' | 'all' = 'playerRoute'
 ): DiagramAnnotation[] | undefined {
   if (!annotations || annotations.length === 0) return undefined;
   const rootIds: string[] = [];
   for (const ann of annotations) {
-    if (
-      isPathAnnotation(ann) &&
-      ann.anchor?.kind === 'playerRoute' &&
-      ann.anchor.targetId === playerId
-    ) {
+    if (!isPathAnnotation(ann) || !ann.anchor || ann.anchor.targetId !== playerId) continue;
+    const matches =
+      scope === 'all'
+        ? ann.anchor.kind === 'playerRoute' || ann.anchor.kind === 'playerMotion'
+        : ann.anchor.kind === scope;
+    if (matches) {
       rootIds.push(ann.id);
     }
   }

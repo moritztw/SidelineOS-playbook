@@ -16,7 +16,6 @@ import {
   DEFAULT_ANNOTATION_COLOR,
   DEFAULT_ANNOTATION_FONT_SIZE,
   DEFAULT_ANNOTATION_STROKE_WIDTH,
-  type AnnotationAnchor,
   type AnnotationKind,
   type AnnotationStrokeStyle,
   type DiagramAnnotation,
@@ -30,8 +29,6 @@ interface GeneralToolPanelProps {
   filled: boolean;
   draftPointCount: number;
   selectedAnnotation: DiagramAnnotation | null;
-  selectedJoint?: AnnotationAnchor | null;
-  canRemoveSelectedJoint?: boolean;
   branchingActive?: boolean;
   locale: 'de' | 'en';
   t: (key: string) => string;
@@ -44,7 +41,6 @@ interface GeneralToolPanelProps {
   onCancelDraft: () => void;
   onUpdateAnnotation: (id: string, updater: (ann: DiagramAnnotation) => DiagramAnnotation) => void;
   onDeleteAnnotation: (id: string) => void;
-  onRemoveSelectedJoint?: () => void;
 }
 
 function TLineIcon({ className }: { className?: string }) {
@@ -76,8 +72,6 @@ export function GeneralToolPanel({
   filled,
   draftPointCount,
   selectedAnnotation,
-  selectedJoint,
-  canRemoveSelectedJoint,
   branchingActive,
   locale,
   t,
@@ -90,7 +84,6 @@ export function GeneralToolPanel({
   onCancelDraft,
   onUpdateAnnotation,
   onDeleteAnnotation,
-  onRemoveSelectedJoint,
 }: GeneralToolPanelProps) {
   const tools: Array<{
     kind: AnnotationKind;
@@ -120,7 +113,7 @@ export function GeneralToolPanel({
 
   const showStrokeOptions = isPathTool || isShapeTool || selectedIsPath || selectedIsShape;
   const showFillToggle = isShapeTool || selectedIsShape;
-  const showControls = Boolean(activeTool || selectedAnnotation || selectedJoint);
+  const showControls = Boolean(activeTool || selectedAnnotation);
 
   const effectiveStyle: AnnotationStrokeStyle =
     selectedAnnotation && (selectedIsPath || selectedIsShape)
@@ -255,22 +248,6 @@ export function GeneralToolPanel({
                   </button>
                 )}
               </div>
-            </div>
-          )}
-
-          {/* Aktives Gelenk (auf Linie oder Spieler-Route) -> nahtlose Abzweigung */}
-          {selectedJoint && !isPathTool && (
-            <div className="flex items-center justify-between gap-2 rounded border border-sl-accent/40 bg-sl-surface/80 px-2 py-1">
-              <span className="text-[10px] text-sl-primary">{t('jointSelectedHint')}</span>
-              {canRemoveSelectedJoint && onRemoveSelectedJoint && (
-                <button
-                  type="button"
-                  onClick={onRemoveSelectedJoint}
-                  className="shrink-0 rounded border border-sl-border px-1.5 py-0.5 text-[10px] text-sl-danger-text hover:bg-sl-elevated"
-                >
-                  {t('removeJoint')}
-                </button>
-              )}
             </div>
           )}
 

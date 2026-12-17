@@ -111,6 +111,7 @@ import {
 import {
   clampRouteDepth,
   clampStrokeWidth,
+  createBranchFromTemplate,
   createDiagramRoute,
   DEFENSE_ACTION_KEYS,
   DEFENSE_MAN_ACTION_KEYS,
@@ -239,10 +240,10 @@ test('Issue #7: Einstellbare Tiefe / Steps für Standard-Passrouten skaliert Ste
   assert.equal(deepPost.depthYards, 12);
   assert.deepEqual(deepPost.points, [[0, 0], [0, -12], [-5, -17]]);
 
-  // Go (scale-Modus) auf 20 yd
+  // Go (scale-Modus) auf 20 yd inkl. skalierter 1/3- & 2/3-Abzweigepunkte
   const longGo = createDiagramRoute('Go', -18, 'offense', { depthYards: 20 });
   assert.equal(longGo.depthYards, 20);
-  assert.deepEqual(longGo.points, [[0, 0], [0, -20]]);
+  assert.deepEqual(longGo.points, [[0, 0], [0, -6.7], [0, -13.3], [0, -20]]);
 });
 
 test('Issue #3 & #6: Pre-Snap Motion + Post-Snap Route Verkettung, Gegner-Dummy-Rotation und Spiegelung', () => {
@@ -2060,6 +2061,90 @@ test('Paket 4: Multi-Sport-Registry (Football, Drillbook, Fußball), 6 Equipment
   assert.equal(parsedBundle.bundle.playbook.defaultSurface, 'drill-grid');
   assert.equal(parsedBundle.bundle.plays[0].surfaceId, 'drill-grid');
   assert.equal(parsedBundle.bundle.plays[0].diagram.annotations?.length, 3);
+});
+
+test('Standard-Routen-Abzweigepunkte (Go/Drag/Jet Motion), Direkt-Break-Abzweigungen (1A/3A) & Pre-Snap-Motion-Anchor', () => {
+  // 1. Erwartete Zwischen-Gelenke auf Standard-Routen
+  assert.deepEqual(ROUTES.Go.points, [[0, 0], [0, 5], [0, 10], [0, 15]]);
+  assert.equal(ROUTES.Drag.points.length, 4);
+  const jetMotion = createDiagramRoute('Jet Motion', 15, 'offense');
+  assert.equal(jetMotion.points.length, 3);
+
+  // 2. Option 1A + 3A: Direkt-Break ab Gelenk ohne doppelten Stem + Stil der jeweiligen Aktion
+  const outBranch = createBranchFromTemplate('Out', 14, -10, 'offense');
+  assert.equal(outBranch.kind, 'arrow');
+  assert.equal(outBranch.strokeStyle, undefined);
+  assert.deepEqual(outBranch.points, [[14, -10], [19, -10]]);
+
+  const postBranch = createBranchFromTemplate('Post', 14, -10, 'offense');
+  assert.equal(postBranch.kind, 'arrow');
+  assert.deepEqual(postBranch.points, [[14, -10], [9, -15]]);
+
+  const goBranch = createBranchFromTemplate('Go', 14, -5, 'offense');
+  assert.equal(goBranch.points.length, 4);
+  assert.deepEqual(goBranch.points[0], [14, -5]);
+  assert.deepEqual(goBranch.points[3], [14, -20]);
+
+  const blockBranch = createBranchFromTemplate('Block', 6, -4, 'offense');
+  assert.equal(blockBranch.kind, 'tbar');
+
+  const wheelBranch = createBranchFromTemplate('Wheel', 10, -2, 'offense');
+  assert.equal(wheelBranch.curved, true);
+
+  const motionBranch = createBranchFromTemplate('Jet Motion', 14, 1, 'offense');
+  assert.equal(motionBranch.strokeStyle, 'dashed');
+
+  // 3. Pre-Snap-Motion-Anchor: Sanitization, Sync beim Verschieben & gezieltes Kaskaden-Löschen
+  const baseDiagram = {
+    players: [
+      {
+        id: 'wr1',
+        label: 'WR',
+        assignmentKey: 'WR',
+        side: 'offense',
+        x: 15,
+        y: 1,
+        preSnapMotion: jetMotion,
+        route: createDiagramRoute('Go', 6, 'offense'),
+      },
+    ],
+    annotations: sanitizeAnnotations([
+      {
+        id: 'br_motion',
+        kind: 'arrow',
+        curved: true,
+        points: [[10.5, 1.2], [10.5, -5]],
+        anchor: { kind: 'playerMotion', targetId: 'wr1', pointIndex: 1 },
+      },
+      {
+        id: 'br_route',
+        kind: 'arrow',
+        points: [[6, -3.6], [11, -3.6]],
+        anchor: { kind: 'playerRoute', targetId: 'wr1', pointIndex: 1 },
+      },
+    ]),
+  };
+  assert.equal(baseDiagram.annotations.length, 2);
+  assert.equal(baseDiagram.annotations[0].curved, true);
+  assert.deepEqual(
+    resolveAnchorPoint(baseDiagram, { kind: 'playerMotion', targetId: 'wr1', pointIndex: 1 }),
+    [10.5, 1.2]
+  );
+
+  const moved = syncAnchoredAnnotations({
+    ...baseDiagram,
+    players: [{ ...baseDiagram.players[0], x: 12, y: 2 }],
+  });
+  assert.deepEqual(moved.annotations[0].points[0], [7.5, 2.2]);
+
+  // Nur Motion-Abzweigung löschen -> Route-Abzweigung bleibt erhalten
+  const afterMotionClear = cascadeDeletePlayerRouteBranches(moved.annotations, 'wr1', 'playerMotion');
+  assert.equal(afterMotionClear?.length, 1);
+  assert.equal(afterMotionClear?.[0].id, 'br_route');
+
+  // Alle Abzweigungen des Spielers löschen
+  const afterAllClear = cascadeDeletePlayerRouteBranches(moved.annotations, 'wr1', 'all');
+  assert.equal(afterAllClear, undefined);
 });
 
 

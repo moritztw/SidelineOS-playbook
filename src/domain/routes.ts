@@ -13,6 +13,8 @@ import {
   MIN_ROUTE_DEPTH_YARDS,
   MIN_ROUTE_STROKE_WIDTH,
   MIN_ZONE_RADIUS,
+  type AnnotationPathKind,
+  type AnnotationStrokeStyle,
   type BlockDirection,
   type DiagramPlayer,
   type DiagramRoute,
@@ -51,7 +53,7 @@ export interface PassRouteDef {
 
 /** Standard-Passrouten in Yards: [zur eigenen Seitenlinie, downfield] */
 export const ROUTES: Record<string, PassRouteDef> = {
-  Go: { points: [[0, 0], [0, 15]], defaultDepth: 15, depthMode: 'scale' },
+  Go: { points: [[0, 0], [0, 5], [0, 10], [0, 15]], defaultDepth: 15, depthMode: 'scale' },
   Slant: { points: [[0, 0], [0, 3], [-5, 8]], defaultDepth: 3, depthMode: 'stem' },
   Hitch: { points: [[0, 0], [0, 6], [-1, 4.5]], defaultDepth: 6, depthMode: 'stem' },
   Out: { points: [[0, 0], [0, 6], [5, 6]], defaultDepth: 6, depthMode: 'stem' },
@@ -60,7 +62,7 @@ export const ROUTES: Record<string, PassRouteDef> = {
   Comeback: { points: [[0, 0], [0, 12], [2, 10]], defaultDepth: 12, depthMode: 'stem' },
   Post: { points: [[0, 0], [0, 10], [-5, 15]], defaultDepth: 10, depthMode: 'stem' },
   Corner: { points: [[0, 0], [0, 10], [5, 15]], defaultDepth: 10, depthMode: 'stem' },
-  Drag: { points: [[0, 0], [0, 2], [-12, 3]], defaultDepth: 2, depthMode: 'stem' },
+  Drag: { points: [[0, 0], [0, 2], [-6, 2.5], [-12, 3]], defaultDepth: 2, depthMode: 'stem' },
   Flat: { points: [[0, 0], [1, 1], [5, 1.5]], defaultDepth: 2, depthMode: 'scale' },
   Wheel: { points: [[0, 0], [4, 1], [6, 3], [6.5, 12]], curved: true, defaultDepth: 12, depthMode: 'scale' },
 };
@@ -97,7 +99,7 @@ export const FOOTBALL_ACTIONS: Record<string, RouteTemplate> = {
     kind: 'motion',
     side: 'offense',
     directional: true,
-    points: [[0, 0], [-9, -0.4]],
+    points: [[0, 0], [-4.5, -0.2], [-9, -0.4]],
   },
   'Orbit Motion': {
     name: 'Orbit Motion',
@@ -394,5 +396,57 @@ export function createDiagramRoute(
       Math.round(out * horizSign * 10) / 10 + 0,
       Math.round(down * forward * 10) / 10 + 0,
     ]),
+  };
+}
+
+export interface BranchTemplateSpec {
+  kind: AnnotationPathKind;
+  points: [number, number][];
+  strokeStyle?: AnnotationStrokeStyle;
+  curved?: boolean;
+}
+
+/**
+ * Erzeugt eine verankerte Abzweigung (absolute Yard-Koordinaten) aus einer Standard-Route oder Aktion
+ * direkt ab einem gewählten Gelenkpunkt `(originX, originY)`.
+ * - Option 1A (Direkt-Break): Bei Stem+Break-Passrouten entfällt der doppelte einleitende Stem,
+ *   sodass der Break (z. B. Out, Post, Corner, Slant, Curl) unmittelbar am Gelenk startet.
+ * - Option 3A (Einheitlicher Stil): Übernimmt exakt den Stil der jeweiligen Aktion (Pfeil / T-Linie / gestrichelt).
+ */
+export function createBranchFromTemplate(
+  templateName: string,
+  originX: number,
+  originY: number,
+  side: PlaySide,
+  options?: CreateRouteOptions
+): BranchTemplateSpec {
+  const route = createDiagramRoute(templateName, originX, side, options);
+  const passDef = ROUTES[templateName];
+
+  let relPts = route.points;
+  if (passDef?.depthMode === 'stem' && route.points.length >= 3) {
+    const [stemX, stemY] = route.points[1];
+    relPts = route.points
+      .slice(1)
+      .map(([dx, dy]): [number, number] => [
+        Math.round((dx - stemX) * 10) / 10 + 0,
+        Math.round((dy - stemY) * 10) / 10 + 0,
+      ]);
+  }
+
+  const absPoints: [number, number][] = relPts.map(([dx, dy]) => [
+    Math.round((originX + dx) * 100) / 100 + 0,
+    Math.round((originY + dy) * 100) / 100 + 0,
+  ]);
+
+  const kind: AnnotationPathKind = route.kind === 'block' ? 'tbar' : 'arrow';
+  const strokeStyle: AnnotationStrokeStyle | undefined =
+    route.kind === 'motion' || route.kind === 'man' || route.kind === 'zone' ? 'dashed' : undefined;
+
+  return {
+    kind,
+    points: absPoints,
+    ...(strokeStyle ? { strokeStyle } : {}),
+    ...(route.curved ? { curved: true } : {}),
   };
 }

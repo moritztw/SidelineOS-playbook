@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Pencil, Plus, RotateCcw, Trash2, User, X } from 'lucide-react';
+import { Check, GitBranch, Pencil, Plus, RotateCcw, Trash2, User, X } from 'lucide-react';
 import {
   DEFENSE_ACTION_KEYS,
   DEFENSE_MAN_ACTION_KEYS,
@@ -39,6 +39,8 @@ interface RouteToolPanelProps {
   opposingSide: PlaySide;
   opposingFormation?: string;
   selectedPlayer: DiagramPlayer | null;
+  selectedJointLabel?: string | null;
+  canRemoveSelectedJoint?: boolean;
   maxHalfWidthYards: number;
   minPlayerYYards: number;
   maxPlayerYYards: number;
@@ -70,6 +72,7 @@ interface RouteToolPanelProps {
   onAddOpposingDummy: () => void;
   onResetOpposingFormation: () => void;
   onRemoveOpposingDummy: (playerId: string) => void;
+  onRemoveSelectedJoint?: () => void;
 }
 
 function clampAndRoundCoord(value: number, min: number, max: number): number {
@@ -308,6 +311,8 @@ export function RouteToolPanel({
   opposingSide,
   opposingFormation,
   selectedPlayer,
+  selectedJointLabel = null,
+  canRemoveSelectedJoint = false,
   maxHalfWidthYards,
   minPlayerYYards,
   maxPlayerYYards,
@@ -336,6 +341,7 @@ export function RouteToolPanel({
   onAddOpposingDummy,
   onResetOpposingFormation,
   onRemoveOpposingDummy,
+  onRemoveSelectedJoint,
 }: RouteToolPanelProps) {
   const [xDraft, setXDraft] = useState(selectedPlayer ? String(selectedPlayer.x) : '');
   const [yDraft, setYDraft] = useState(selectedPlayer ? String(selectedPlayer.y) : '');
@@ -372,7 +378,9 @@ export function RouteToolPanel({
     }
   };
 
-  if (!selectedPlayer) {
+  const isJointOrigin = Boolean(selectedJointLabel);
+
+  if (!selectedPlayer && !isJointOrigin) {
     return (
       <div className="space-y-3">
         <div className="space-y-2 pb-3 border-b border-sl-border">
@@ -388,40 +396,69 @@ export function RouteToolPanel({
         <div className="py-6 text-center space-y-1.5">
           <p className="text-xs font-medium text-sl-heading">Kein Spieler ausgewählt</p>
           <p className="text-xs text-sl-muted">
-            Klicke einen eigenen Spieler oder einen Gegner-Dummy auf dem Spielfeld an.
+            Klicke einen Spieler, ein Routen-Gelenk oder einen Gegner-Dummy auf dem Spielfeld an.
           </p>
         </div>
       </div>
     );
   }
 
-  const isPrimaryPlayer = selectedPlayer.side === primarySide;
+  const isPrimaryPlayer = isJointOrigin || Boolean(selectedPlayer && selectedPlayer.side === primarySide);
 
   return (
     <div className="space-y-3">
-      {/* 1. Ausgewählter Spieler + kompaktes Positions-Label */}
-      <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-sl-border">
-        <div className="flex items-center gap-2 min-w-0">
-          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-sl-accent/15 text-sl-heading">
-            <User className="h-3.5 w-3.5" />
+      {/* 1. Ausgewählter Spieler ODER ausgewähltes Gelenk (identisches Start-Verhalten) */}
+      {isJointOrigin ? (
+        <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-sl-border">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-sl-accent/15 text-sl-heading">
+              <GitBranch className="h-3.5 w-3.5" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-[10px] text-sl-muted leading-none">Abzweigepunkt</p>
+              <p className="text-xs font-semibold text-sl-heading truncate mt-0.5">
+                {selectedJointLabel}
+              </p>
+            </div>
           </div>
-          <div className="min-w-0">
-            <p className="text-[10px] text-sl-muted leading-none">
-              {isPrimaryPlayer ? t('selectedPlayerLabel') : t('dummyPanelTitle')}
-            </p>
-            <p className="text-xs font-semibold text-sl-heading truncate mt-0.5">
-              {selectedPlayer.assignmentKey} ({selectedPlayer.label})
-            </p>
-          </div>
+          {canRemoveSelectedJoint && onRemoveSelectedJoint && (
+            <button
+              type="button"
+              onClick={onRemoveSelectedJoint}
+              title={t('removeJoint')}
+              aria-label={t('removeJoint')}
+              className="shrink-0 inline-flex items-center justify-center rounded-md border border-sl-border bg-sl-canvas p-1.5 text-sl-danger-text hover:bg-sl-elevated transition-colors"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
-        <input
-          type="text"
-          aria-label="Spieler-Label"
-          value={selectedPlayer.label}
-          onChange={(e) => onRenamePlayerLabel(selectedPlayer.id, e.target.value)}
-          className="w-12 shrink-0 rounded-md border border-sl-border bg-sl-canvas px-1.5 py-1 text-center font-mono text-[11px] font-semibold text-sl-heading focus:border-sl-accent focus:outline-none"
-        />
-      </div>
+      ) : (
+        selectedPlayer && (
+          <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-sl-border">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-sl-accent/15 text-sl-heading">
+                <User className="h-3.5 w-3.5" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-[10px] text-sl-muted leading-none">
+                  {isPrimaryPlayer ? t('selectedPlayerLabel') : t('dummyPanelTitle')}
+                </p>
+                <p className="text-xs font-semibold text-sl-heading truncate mt-0.5">
+                  {selectedPlayer.assignmentKey} ({selectedPlayer.label})
+                </p>
+              </div>
+            </div>
+            <input
+              type="text"
+              aria-label="Spieler-Label"
+              value={selectedPlayer.label}
+              onChange={(e) => onRenamePlayerLabel(selectedPlayer.id, e.target.value)}
+              className="w-12 shrink-0 rounded-md border border-sl-border bg-sl-canvas px-1.5 py-1 text-center font-mono text-[11px] font-semibold text-sl-heading focus:border-sl-accent focus:outline-none"
+            />
+          </div>
+        )
+      )}
 
       {/* 2. Zeichnen-Button, Zeichenmodus (Route/Block/Motion) & Spieler-Koordinaten ganz oben (Issue #24) */}
       <div className="space-y-2 pb-3 border-b border-sl-border">
@@ -489,65 +526,67 @@ export function RouteToolPanel({
           </>
         )}
 
-        {/* Direkt editierbare Spieler-Koordinaten (X / Y in Yards) */}
-        <div className="flex items-center justify-between gap-2 pt-0.5">
-          <span className="text-[11px] text-sl-muted shrink-0">Position</span>
-          <div className="flex items-center gap-1.5">
-            <label className="inline-flex items-center gap-1 text-[11px] text-sl-muted">
-              <span>X</span>
-              <input
-                type="number"
-                aria-label="Spieler X-Koordinate in Yards"
-                step={0.5}
-                min={-maxHalfWidthYards}
-                max={maxHalfWidthYards}
-                value={xDraft}
-                onChange={(e) => {
-                  setXDraft(e.target.value);
-                  commitCoord('x', e.target.value);
-                }}
-                onBlur={() => setXDraft(String(selectedPlayer.x))}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    commitCoord('x', xDraft);
-                    (e.target as HTMLInputElement).blur();
-                  }
-                }}
-                className="w-14 rounded-md border border-sl-border bg-sl-canvas px-1.5 py-0.5 text-right font-mono text-[11px] tabular-nums text-sl-primary focus:border-sl-accent focus:outline-none"
-              />
-            </label>
-            <label className="inline-flex items-center gap-1 text-[11px] text-sl-muted">
-              <span>Y</span>
-              <input
-                type="number"
-                aria-label="Spieler Y-Koordinate in Yards (signiert)"
-                step={0.5}
-                min={minPlayerYYards}
-                max={maxPlayerYYards}
-                value={yDraft}
-                onChange={(e) => {
-                  setYDraft(e.target.value);
-                  commitCoord('y', e.target.value);
-                }}
-                onBlur={() => setYDraft(String(selectedPlayer.y))}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    commitCoord('y', yDraft);
-                    (e.target as HTMLInputElement).blur();
-                  }
-                }}
-                className="w-14 rounded-md border border-sl-border bg-sl-canvas px-1.5 py-0.5 text-right font-mono text-[11px] tabular-nums text-sl-primary focus:border-sl-accent focus:outline-none"
-              />
-            </label>
-            <span className="font-mono text-[10px] text-sl-muted">yd</span>
+        {/* Direkt editierbare Spieler-Koordinaten (nur bei ausgewähltem Spieler) */}
+        {!isJointOrigin && selectedPlayer && (
+          <div className="flex items-center justify-between gap-2 pt-0.5">
+            <span className="text-[11px] text-sl-muted shrink-0">Position</span>
+            <div className="flex items-center gap-1.5">
+              <label className="inline-flex items-center gap-1 text-[11px] text-sl-muted">
+                <span>X</span>
+                <input
+                  type="number"
+                  aria-label="Spieler X-Koordinate in Yards"
+                  step={0.5}
+                  min={-maxHalfWidthYards}
+                  max={maxHalfWidthYards}
+                  value={xDraft}
+                  onChange={(e) => {
+                    setXDraft(e.target.value);
+                    commitCoord('x', e.target.value);
+                  }}
+                  onBlur={() => setXDraft(String(selectedPlayer.x))}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      commitCoord('x', xDraft);
+                      (e.target as HTMLInputElement).blur();
+                    }
+                  }}
+                  className="w-14 rounded-md border border-sl-border bg-sl-canvas px-1.5 py-0.5 text-right font-mono text-[11px] tabular-nums text-sl-primary focus:border-sl-accent focus:outline-none"
+                />
+              </label>
+              <label className="inline-flex items-center gap-1 text-[11px] text-sl-muted">
+                <span>Y</span>
+                <input
+                  type="number"
+                  aria-label="Spieler Y-Koordinate in Yards (signiert)"
+                  step={0.5}
+                  min={minPlayerYYards}
+                  max={maxPlayerYYards}
+                  value={yDraft}
+                  onChange={(e) => {
+                    setYDraft(e.target.value);
+                    commitCoord('y', e.target.value);
+                  }}
+                  onBlur={() => setYDraft(String(selectedPlayer.y))}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      commitCoord('y', yDraft);
+                      (e.target as HTMLInputElement).blur();
+                    }
+                  }}
+                  className="w-14 rounded-md border border-sl-border bg-sl-canvas px-1.5 py-0.5 text-right font-mono text-[11px] tabular-nums text-sl-primary focus:border-sl-accent focus:outline-none"
+                />
+              </label>
+              <span className="font-mono text-[10px] text-sl-muted">yd</span>
+            </div>
           </div>
-        </div>
+        )}
       </div>
 
       {isPrimaryPlayer ? (
         <>
-          {/* Aktive Aktion / Verkettungs-Übersicht (Motion → Route) */}
-          {(selectedPlayer.preSnapMotion || selectedPlayer.route) && (
+          {/* Aktive Aktion / Verkettungs-Übersicht (Motion → Route, nur bei Spieler-Fokus) */}
+          {!isJointOrigin && selectedPlayer && (selectedPlayer.preSnapMotion || selectedPlayer.route) && (
             <div className="flex flex-wrap items-center gap-1.5 text-xs">
               {selectedPlayer.preSnapMotion && (
                 <span className="inline-flex items-center gap-1 rounded-md border border-sl-border-strong bg-sl-canvas px-2 py-0.5 font-medium text-sl-primary">
@@ -585,8 +624,8 @@ export function RouteToolPanel({
 
           {isOffense ? (
             <>
-              {/* 1. Routentiefe / Depth direkt unter dem Spieler (wie im Mockup) */}
-              {(() => {
+              {/* 1. Routentiefe / Depth direkt unter dem Spieler (nur im Spieler-Modus) */}
+              {!isJointOrigin && selectedPlayer && (() => {
                 const activePassName =
                   selectedPlayer.route?.name && ROUTES[selectedPlayer.route.name]
                     ? selectedPlayer.route.name
@@ -663,7 +702,7 @@ export function RouteToolPanel({
                 <p className="text-xs font-medium text-sl-heading">{t('routeChoiceTitle')}</p>
                 <div className="grid grid-cols-2 gap-1.5">
                   {ROUTE_NAMES.map((rName) => {
-                    const active = selectedPlayer.route?.name === rName;
+                    const active = !isJointOrigin && selectedPlayer?.route?.name === rName;
                     return (
                       <button
                         key={rName}
@@ -689,7 +728,7 @@ export function RouteToolPanel({
               <div className="space-y-2 border-t border-sl-border pt-3">
                 <div className="flex items-center justify-between gap-2">
                   <p className="text-xs font-medium text-sl-heading">{t('preSnapMotionTitle')}</p>
-                  {selectedPlayer.preSnapMotion && (
+                  {!isJointOrigin && selectedPlayer?.preSnapMotion && (
                     <button
                       type="button"
                       onClick={onClearMotionOnly}
@@ -702,7 +741,7 @@ export function RouteToolPanel({
                 <div className="grid grid-cols-2 gap-1.5">
                   {OFFENSE_MOTION_ACTION_KEYS.map((mKey) => {
                     const tpl = FOOTBALL_ACTIONS[mKey];
-                    const active = selectedPlayer.preSnapMotion?.name === mKey;
+                    const active = !isJointOrigin && selectedPlayer?.preSnapMotion?.name === mKey;
                     return (
                       <button
                         key={mKey}
@@ -750,7 +789,7 @@ export function RouteToolPanel({
                 <div className="grid grid-cols-3 gap-1">
                   {OFFENSE_BLOCK_ACTION_KEYS.map((aName) => {
                     const tpl = FOOTBALL_ACTIONS[aName];
-                    const active = selectedPlayer.route?.name === aName;
+                    const active = !isJointOrigin && selectedPlayer?.route?.name === aName;
                     return (
                       <button
                         key={aName}
@@ -780,7 +819,7 @@ export function RouteToolPanel({
                 <div className="grid grid-cols-2 gap-2">
                   {DEFENSE_ACTION_KEYS.map((aName) => {
                     const tpl = FOOTBALL_ACTIONS[aName];
-                    const active = selectedPlayer.route?.name === aName;
+                    const active = !isJointOrigin && selectedPlayer?.route?.name === aName;
                     return (
                       <button
                         key={aName}
@@ -800,7 +839,7 @@ export function RouteToolPanel({
                 </div>
               </div>
 
-              {selectedPlayer.route?.kind === 'zone' && (() => {
+              {!isJointOrigin && selectedPlayer?.route?.kind === 'zone' && (() => {
                 const [rx, ry] = getZoneRadii(selectedPlayer.route);
                 return (
                   <div className="space-y-2.5 border-t border-sl-border pt-3.5">
@@ -865,7 +904,7 @@ export function RouteToolPanel({
                 <div className="grid grid-cols-3 gap-1.5">
                   {DEFENSE_MAN_ACTION_KEYS.map((mName) => {
                     const tpl = FOOTBALL_ACTIONS[mName];
-                    const active = selectedPlayer.route?.name === mName;
+                    const active = !isJointOrigin && selectedPlayer?.route?.name === mName;
                     return (
                       <button
                         key={mName}
@@ -907,7 +946,7 @@ export function RouteToolPanel({
             </div>
           )}
         </>
-      ) : (
+      ) : selectedPlayer ? (
         /* Dediziertes Panel für ausgewählten Gegner-Dummy */
         <div className="space-y-3.5">
           <p className="text-xs text-sl-muted">
@@ -1023,7 +1062,7 @@ export function RouteToolPanel({
             </button>
           </div>
         </div>
-      )}
+      ) : null}
     </div>
   );
 }

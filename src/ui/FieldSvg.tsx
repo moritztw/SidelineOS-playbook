@@ -5,6 +5,7 @@ import {
   DEFAULT_ANNOTATION_FONT_SIZE,
   DEFAULT_ANNOTATION_STROKE_WIDTH,
   isPathAnnotation,
+  resolveAnchorPoint,
   type AnnotationAnchor,
   type AnnotationPathKind,
   type AnnotationStrokeStyle,
@@ -92,6 +93,13 @@ interface FieldSvgProps {
     relY: number
   ) => void;
   onInsertPlayerRoutePoint?: (playerId: string, relX: number, relY: number) => void;
+  onMovePlayerMotionPoint?: (
+    playerId: string,
+    pointIndex: number,
+    relX: number,
+    relY: number
+  ) => void;
+  onInsertPlayerMotionPoint?: (playerId: string, relX: number, relY: number) => void;
   onUpdateZone?: (playerId: string, patch: ZoneUpdatePatch) => void;
   onLinkManTarget?: (targetPlayerId: string) => void;
   onFieldClick?: (yardX: number, yardY: number) => void;
@@ -163,7 +171,7 @@ type ShapeHandleDragState = {
 };
 
 type JointDragState = {
-  kind: 'annotation' | 'playerRoute';
+  kind: AnnotationAnchor['kind'];
   targetId: string;
   pointIndex: number;
   pointerId: number;
@@ -198,6 +206,8 @@ export function FieldSvg({
   onInsertAnnotationPoint,
   onMovePlayerRoutePoint,
   onInsertPlayerRoutePoint,
+  onMovePlayerMotionPoint,
+  onInsertPlayerMotionPoint,
   onUpdateZone,
   onLinkManTarget,
   onFieldClick,
@@ -521,7 +531,7 @@ export function FieldSvg({
 
   const handlePointerDownJoint = (
     e: React.PointerEvent,
-    kind: 'annotation' | 'playerRoute',
+    kind: AnnotationAnchor['kind'],
     targetId: string,
     pointIndex: number,
     locked = false
@@ -563,6 +573,18 @@ export function FieldSvg({
       const relX = roundHalfYard(clampedX - ox);
       const relY = roundHalfYard(clampedY - oy);
       onMovePlayerRoutePoint(jointDrag.targetId, jointDrag.pointIndex, relX, relY);
+      if (!jointDrag.moved) {
+        setJointDrag((prev) => (prev ? { ...prev, moved: true } : null));
+      }
+      return;
+    }
+
+    if (jointDrag.kind === 'playerMotion' && onMovePlayerMotionPoint) {
+      const player = diagram.players.find((p) => p.id === jointDrag.targetId);
+      if (!player) return;
+      const relX = roundHalfYard(clampedX - player.x);
+      const relY = roundHalfYard(clampedY - player.y);
+      onMovePlayerMotionPoint(jointDrag.targetId, jointDrag.pointIndex, relX, relY);
       if (!jointDrag.moved) {
         setJointDrag((prev) => (prev ? { ...prev, moved: true } : null));
       }
@@ -610,6 +632,23 @@ export function FieldSvg({
     const clampedY = clampYardY(rawYy, 0.5);
     const [ox, oy] = getRouteOrigin(player);
     onInsertPlayerRoutePoint(player.id, roundHalfYard(clampedX - ox), roundHalfYard(clampedY - oy));
+  };
+
+  const handleDoubleClickPlayerMotion = (e: React.MouseEvent, player: DiagramPlayer) => {
+    if (!interactive || readOnly || drawingMode || annotationToolActive || !onInsertPlayerMotionPoint) {
+      return;
+    }
+    e.stopPropagation();
+    const svgCoords = clientToSvgCoords(e.clientX, e.clientY);
+    if (!svgCoords) return;
+    const [rawYx, rawYy] = toYards(svgCoords[0], svgCoords[1]);
+    const clampedX = Math.max(-halfW, Math.min(halfW, roundHalfYard(rawYx)));
+    const clampedY = clampYardY(rawYy, 0.5);
+    onInsertPlayerMotionPoint(
+      player.id,
+      roundHalfYard(clampedX - player.x),
+      roundHalfYard(clampedY - player.y)
+    );
   };
 
   const handlePointerDownField = (e: React.PointerEvent<SVGSVGElement>) => {
@@ -1518,7 +1557,18 @@ export function FieldSvg({
           const motionColor = isSelected && !printMode ? 'var(--sl-accent)' : routeMotionColor;
 
           return (
-            <g key={`motion-${player.id}`} opacity={isPrimary ? 1 : 0.45}>
+            <g
+              key={`motion-${player.id}`}
+              opacity={isPrimary ? 1 : 0.45}
+              onDoubleClick={
+                interactive && !readOnly && !drawingMode && !annotationToolActive && isSelected
+                  ? (e) => handleDoubleClickPlayerMotion(e, player)
+                  : undefined
+              }
+            >
+              {interactive && !readOnly && !drawingMode && !annotationToolActive && isSelected && (
+                <path d={motionPathD} fill="none" stroke="transparent" strokeWidth={14} />
+              )}
               <path
                 d={motionPathD}
                 fill="none"
@@ -1807,16 +1857,35 @@ export function FieldSvg({
         );
       })}
 
-      {/* Vorschau für aktuell gezeichnete Custom-Route, Motion, Zone oder Man-Coverage */}
-      {drawingMode && selectedPlayer && draftWaypoints.length > 0 && (
+      {/* Vorschau für aktuell gezeichnete Custom-Route, Motion, Zone, Man-Coverage oder Gelenk-Abzweigung */}
+      {drawingMode && (selectedJoint || selectedPlayer) && (
         <g>
           {(() => {
-            const [startX, startY] =
-              drawingRouteKind === 'motion'
-                ? [selectedPlayer.x, selectedPlayer.y]
-                : getRouteOrigin(selectedPlayer);
+            const origin = selectedJoint
+              ? resolveAnchorPoint(diagram, selectedJoint)
+              : selectedPlayer
+                ? drawingRouteKind === 'motion'
+                  ? ([selectedPlayer.x, selectedPlayer.y] as [number, number])
+                  : getRouteOrigin(selectedPlayer)
+                : null;
+            if (!origin) return null;
+            const [startX, startY] = origin;
+            const startSvg = toSvg(startX, startY);
+            if (draftWaypoints.length === 0) {
+              return selectedJoint ? (
+                <circle
+                  cx={startSvg[0]}
+                  cy={startSvg[1]}
+                  r={8}
+                  fill="none"
+                  stroke="var(--sl-accent)"
+                  strokeWidth={2.2}
+                  strokeDasharray="3 2"
+                />
+              ) : null;
+            }
             const pts: [number, number][] = [
-              toSvg(startX, startY),
+              startSvg,
               ...draftWaypoints.map(([wx, wy]) => toSvg(wx, wy)),
             ];
             const last = pts[pts.length - 1];
@@ -2047,7 +2116,7 @@ export function FieldSvg({
             const pathD =
               ann.strokeStyle === 'wavy'
                 ? buildWavySvgPath(screenPts, 3.6, 12)
-                : buildRoutePath(screenPts, false);
+                : buildRoutePath(screenPts, Boolean(ann.curved));
             const lastPt = screenPts[screenPts.length - 1];
             const angle = endSegmentAngle(screenPts);
             const dash = ann.strokeStyle === 'dashed' ? '7 5' : undefined;
@@ -2518,7 +2587,7 @@ export function FieldSvg({
           );
         })()}
 
-      {/* Interaktive Gelenk-Handles für ausgewählte Spieler-Route (Startpunkt bleibt am Spieler) */}
+      {/* Interaktive Gelenk-Handles für ausgewählte Spieler-Route & Pre-Snap Motion */}
       {interactive &&
         !printMode &&
         !compact &&
@@ -2527,51 +2596,97 @@ export function FieldSvg({
         selectedPlayerId &&
         (() => {
           const player = diagram.players.find((p) => p.id === selectedPlayerId);
-          const r = player?.route;
-          if (!player || !r || r.kind === 'zone' || r.points.length < 2) return null;
+          if (!player) return null;
+          const r = player.route;
+          const m = player.preSnapMotion;
+          const hasRouteHandles = Boolean(r && r.kind !== 'zone' && r.points.length >= 2);
+          const hasMotionHandles = Boolean(m && m.points.length >= 2);
+          if (!hasRouteHandles && !hasMotionHandles) return null;
           const [ox, oy] = getRouteOrigin(player);
           return (
             <g>
-              {r.points.slice(1).map(([dx, dy], relIdx) => {
-                const pointIndex = relIdx + 1;
-                const [sx, sy] = toSvg(ox + dx, oy + dy);
-                const isJointSelected =
-                  selectedJoint?.kind === 'playerRoute' &&
-                  selectedJoint.targetId === player.id &&
-                  selectedJoint.pointIndex === pointIndex;
-                return (
-                  <g
-                    key={`route-joint-${player.id}-${pointIndex}`}
-                    onPointerDown={(e) =>
-                      handlePointerDownJoint(e, 'playerRoute', player.id, pointIndex)
-                    }
-                    onPointerMove={handlePointerMoveJoint}
-                    onPointerUp={handlePointerUpJoint}
-                    onClick={(e) => e.stopPropagation()}
-                    className={readOnly ? 'cursor-pointer' : 'cursor-move'}
-                  >
-                    <circle cx={sx} cy={sy} r={11} fill="transparent" />
-                    {isJointSelected && (
+              {hasMotionHandles &&
+                m!.points.slice(1).map(([dx, dy], relIdx) => {
+                  const pointIndex = relIdx + 1;
+                  const [sx, sy] = toSvg(player.x + dx, player.y + dy);
+                  const isJointSelected =
+                    selectedJoint?.kind === 'playerMotion' &&
+                    selectedJoint.targetId === player.id &&
+                    selectedJoint.pointIndex === pointIndex;
+                  return (
+                    <g
+                      key={`motion-joint-${player.id}-${pointIndex}`}
+                      onPointerDown={(e) =>
+                        handlePointerDownJoint(e, 'playerMotion', player.id, pointIndex)
+                      }
+                      onPointerMove={handlePointerMoveJoint}
+                      onPointerUp={handlePointerUpJoint}
+                      onClick={(e) => e.stopPropagation()}
+                      className={readOnly ? 'cursor-pointer' : 'cursor-move'}
+                    >
+                      <circle cx={sx} cy={sy} r={11} fill="transparent" />
+                      {isJointSelected && (
+                        <circle
+                          cx={sx}
+                          cy={sy}
+                          r={8.5}
+                          fill="none"
+                          stroke="var(--sl-accent)"
+                          strokeWidth={2.2}
+                        />
+                      )}
                       <circle
                         cx={sx}
                         cy={sy}
-                        r={8.5}
-                        fill="none"
+                        r={isJointSelected ? 5.2 : 4.6}
+                        fill={isJointSelected ? 'var(--sl-accent)' : 'var(--sl-bg-canvas)'}
                         stroke="var(--sl-accent)"
-                        strokeWidth={2.2}
+                        strokeWidth={2}
                       />
-                    )}
-                    <circle
-                      cx={sx}
-                      cy={sy}
-                      r={isJointSelected ? 5.2 : 4.6}
-                      fill={isJointSelected ? 'var(--sl-accent)' : 'var(--sl-bg-canvas)'}
-                      stroke="var(--sl-accent)"
-                      strokeWidth={2}
-                    />
-                  </g>
-                );
-              })}
+                    </g>
+                  );
+                })}
+              {hasRouteHandles &&
+                r!.points.slice(1).map(([dx, dy], relIdx) => {
+                  const pointIndex = relIdx + 1;
+                  const [sx, sy] = toSvg(ox + dx, oy + dy);
+                  const isJointSelected =
+                    selectedJoint?.kind === 'playerRoute' &&
+                    selectedJoint.targetId === player.id &&
+                    selectedJoint.pointIndex === pointIndex;
+                  return (
+                    <g
+                      key={`route-joint-${player.id}-${pointIndex}`}
+                      onPointerDown={(e) =>
+                        handlePointerDownJoint(e, 'playerRoute', player.id, pointIndex)
+                      }
+                      onPointerMove={handlePointerMoveJoint}
+                      onPointerUp={handlePointerUpJoint}
+                      onClick={(e) => e.stopPropagation()}
+                      className={readOnly ? 'cursor-pointer' : 'cursor-move'}
+                    >
+                      <circle cx={sx} cy={sy} r={11} fill="transparent" />
+                      {isJointSelected && (
+                        <circle
+                          cx={sx}
+                          cy={sy}
+                          r={8.5}
+                          fill="none"
+                          stroke="var(--sl-accent)"
+                          strokeWidth={2.2}
+                        />
+                      )}
+                      <circle
+                        cx={sx}
+                        cy={sy}
+                        r={isJointSelected ? 5.2 : 4.6}
+                        fill={isJointSelected ? 'var(--sl-accent)' : 'var(--sl-bg-canvas)'}
+                        stroke="var(--sl-accent)"
+                        strokeWidth={2}
+                      />
+                    </g>
+                  );
+                })}
             </g>
           );
         })()}
