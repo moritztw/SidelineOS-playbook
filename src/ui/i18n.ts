@@ -281,7 +281,34 @@ export type PlaybookTextKey =
   | 'soccerActionPass'
   | 'soccerActionDribble'
   | 'soccerActionPress'
-  | 'removePlayer';
+  | 'removePlayer'
+  | 'presentButton'
+  | 'presentTitle'
+  | 'presentPrev'
+  | 'presentNext'
+  | 'presentToggleText'
+  | 'presentToggleFullscreen'
+  | 'presentExitFullscreen'
+  | 'presentClose'
+  | 'presentHotkeysHint'
+  | 'presentNoTextModules'
+  | 'slotTitle'
+  | 'slotAttachButton'
+  | 'slotEmpty'
+  | 'slotLoading'
+  | 'slotDeletedBadge'
+  | 'slotDeletedHint'
+  | 'slotRemoveAttachment'
+  | 'slotOpenItem'
+  | 'slotPickerTitle'
+  | 'slotPickerBooks'
+  | 'slotPickerBoards'
+  | 'slotPickerNotePlaceholder'
+  | 'slotPickerConfirm'
+  | 'slotPickerEmpty'
+  | 'slotBookBadge'
+  | 'slotBoardBadge'
+  | 'slotSearchPlaceholder';
 
 export const PLAYBOOK_WOERTERBUCH: Record<UnterstuetzteSprache, Record<PlaybookTextKey, string>> = {
   de: {
@@ -566,6 +593,33 @@ export const PLAYBOOK_WOERTERBUCH: Record<UnterstuetzteSprache, Record<PlaybookT
     soccerActionDribble: 'Dribbling',
     soccerActionPress: 'Pressing',
     removePlayer: 'Spieler entfernen',
+    presentButton: 'Präsentieren',
+    presentTitle: 'Präsentationsmodus',
+    presentPrev: 'Vorherige Folie',
+    presentNext: 'Nächste Folie',
+    presentToggleText: 'Notizen & Module',
+    presentToggleFullscreen: 'Vollbild',
+    presentExitFullscreen: 'Vollbild beenden',
+    presentClose: 'Schließen',
+    presentHotkeysHint: '← / → Blättern · T Notizen · F Vollbild · Esc Schließen',
+    presentNoTextModules: 'Keine Textmodule oder Coaching-Notizen hinterlegt.',
+    slotTitle: 'Verknüpfte Playbooks & Boards',
+    slotAttachButton: 'Verknüpfen',
+    slotEmpty: 'Noch keine Playbooks oder Boards verknüpft.',
+    slotLoading: 'Lade Verknüpfungen…',
+    slotDeletedBadge: 'Gelöscht',
+    slotDeletedHint: 'Original wurde gelöscht',
+    slotRemoveAttachment: 'Verknüpfung entfernen',
+    slotOpenItem: 'Öffnen',
+    slotPickerTitle: 'Bücher oder einzelne Boards verknüpfen',
+    slotPickerBooks: 'Bücher',
+    slotPickerBoards: 'Einzelne Boards',
+    slotPickerNotePlaceholder: 'Optionale Notiz (z. B. Fokus im Training)…',
+    slotPickerConfirm: 'Verknüpfen',
+    slotPickerEmpty: 'Keine passenden Bücher oder Boards gefunden.',
+    slotBookBadge: 'Buch',
+    slotBoardBadge: 'Board',
+    slotSearchPlaceholder: 'Nach Buch oder Board filtern…',
   },
   en: {
     tabPlaybooks: 'Playbooks',
@@ -849,6 +903,33 @@ export const PLAYBOOK_WOERTERBUCH: Record<UnterstuetzteSprache, Record<PlaybookT
     soccerActionDribble: 'Dribble',
     soccerActionPress: 'Pressing',
     removePlayer: 'Remove player',
+    presentButton: 'Present',
+    presentTitle: 'Presentation Mode',
+    presentPrev: 'Previous slide',
+    presentNext: 'Next slide',
+    presentToggleText: 'Notes & Modules',
+    presentToggleFullscreen: 'Fullscreen',
+    presentExitFullscreen: 'Exit fullscreen',
+    presentClose: 'Close',
+    presentHotkeysHint: '← / → Navigate · T Notes · F Fullscreen · Esc Close',
+    presentNoTextModules: 'No text modules or coaching notes available.',
+    slotTitle: 'Linked Playbooks & Boards',
+    slotAttachButton: 'Link',
+    slotEmpty: 'No playbooks or boards linked yet.',
+    slotLoading: 'Loading linked items…',
+    slotDeletedBadge: 'Deleted',
+    slotDeletedHint: 'Original item was deleted',
+    slotRemoveAttachment: 'Remove link',
+    slotOpenItem: 'Open',
+    slotPickerTitle: 'Link books or individual boards',
+    slotPickerBooks: 'Books',
+    slotPickerBoards: 'Individual Boards',
+    slotPickerNotePlaceholder: 'Optional note (e.g. practice focus)…',
+    slotPickerConfirm: 'Link selected',
+    slotPickerEmpty: 'No matching books or boards found.',
+    slotBookBadge: 'Book',
+    slotBoardBadge: 'Board',
+    slotSearchPlaceholder: 'Filter books or boards…',
   },
 };
 

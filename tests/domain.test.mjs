@@ -15,6 +15,14 @@ import {
   syncAnchoredAnnotations,
 } from '../src/domain/annotations.ts';
 import {
+  buildPlaybookEntityUri,
+  deriveTargetTypeFromUri,
+  isValidTargetUri,
+  normalizeTargetUri,
+  parsePlaybookDeepLink,
+  resolveAttachmentRecord,
+} from '../src/domain/attachments.ts';
+import {
   buildDefaultBlocksForBook,
   buildNonFootballDiagram,
   defaultSurfaceForBook,
@@ -2146,6 +2154,81 @@ test('Standard-Routen-Abzweigepunkte (Go/Drag/Jet Motion), Direkt-Break-Abzweigu
   const afterAllClear = cascadeDeletePlayerRouteBranches(moved.annotations, 'wr1', 'all');
   assert.equal(afterAllClear, undefined);
 });
+
+test('Paket 5: Attachment-URI-Validierung, Deep-Link-Parser & Deleted-Tombstone-Auflösung', () => {
+  // Strenge URI-Validierung (erlaubt generische sideline://-URIs, blockt XSS/Traversal)
+  assert.equal(
+    normalizeTargetUri(' sideline://calendar/event/evt_123 '),
+    'sideline://calendar/event/evt_123'
+  );
+  assert.equal(isValidTargetUri('sideline://meeting/session/mtg-42'), true);
+  assert.equal(isValidTargetUri('javascript:alert(1)'), false);
+  assert.equal(isValidTargetUri('data:text/html,evil'), false);
+  assert.equal(isValidTargetUri('sideline://calendar/../secret'), false);
+  assert.equal(isValidTargetUri('sideline://calendar/event/a b'), false);
+  assert.equal(isValidTargetUri('https://example.com/foo'), false);
+
+  assert.equal(deriveTargetTypeFromUri('sideline://calendar/event/evt_1'), 'calendar:event');
+  assert.equal(
+    deriveTargetTypeFromUri('sideline://meeting/session/m1', 'meeting:weekly'),
+    'meeting:weekly'
+  );
+
+  // Entity-URI & Deep-Link-Parsing
+  assert.equal(buildPlaybookEntityUri('playbook', 'pb_1'), 'sideline://playbook/book/pb_1');
+  assert.equal(buildPlaybookEntityUri('play', 'pl_9'), 'sideline://playbook/play/pl_9');
+  assert.deepEqual(parsePlaybookDeepLink('sideline://playbook/book/pb_1'), { playbookId: 'pb_1' });
+  assert.deepEqual(parsePlaybookDeepLink('sideline://playbook/play/pl_9'), { playId: 'pl_9' });
+  assert.deepEqual(parsePlaybookDeepLink('editor?playId=pl_9&bookId=pb_1'), {
+    playbookId: 'pb_1',
+    playId: 'pl_9',
+  });
+
+  // Tombstone-Auflösung: Aktives Element vs. gelöschtes Element (kein toter Link)
+  const baseRow = {
+    id: 'att_1',
+    scope_type: 'space',
+    scope_id: 'sp_1',
+    target_uri: 'sideline://calendar/event/evt_1',
+    target_type: 'calendar:event',
+    target_label: 'Dienstagstraining',
+    item_type: 'play',
+    item_id: 'pl_1',
+    item_title_snapshot: 'Mesh Rail Right',
+    item_deleted_at: null,
+    sort_order: 0,
+    note: 'Installation Teil 1',
+    created_by: 'u1',
+    created_at: '2026-05-01T10:00:00.000Z',
+  };
+
+  const active = resolveAttachmentRecord(baseRow, {
+    name: 'Mesh Rail Right Updated',
+    formationName: 'Spread 2x2',
+    playbookId: 'pb_1',
+    playbookName: 'Offense 2026',
+  });
+  assert.equal(active.isDeleted, false);
+  assert.equal(active.title, 'Mesh Rail Right Updated');
+  assert.equal(active.uri, 'sideline://playbook/play/pl_1');
+
+  const deletedExplicit = resolveAttachmentRecord(
+    { ...baseRow, item_deleted_at: '2026-05-02T12:00:00.000Z' },
+    null
+  );
+  assert.equal(deletedExplicit.isDeleted, true);
+  assert.equal(deletedExplicit.title, 'Mesh Rail Right');
+  assert.equal(deletedExplicit.titleSnapshot, 'Mesh Rail Right');
+  assert.equal(deletedExplicit.deletedAt, '2026-05-02T12:00:00.000Z');
+  assert.equal(deletedExplicit.uri, null);
+
+  // Auch wenn item_deleted_at null ist, aber Live-Datensatz fehlt -> sicher als gelöscht auflösen
+  const deletedImplicit = resolveAttachmentRecord(baseRow, null);
+  assert.equal(deletedImplicit.isDeleted, true);
+  assert.equal(deletedImplicit.title, 'Mesh Rail Right');
+  assert.equal(deletedImplicit.uri, null);
+});
+
 
 
 

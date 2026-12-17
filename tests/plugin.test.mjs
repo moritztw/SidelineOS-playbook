@@ -96,12 +96,13 @@ test('plugin.json erfüllt alle Validierungsregeln von SidelineOS-Core (SDK v3.0
     'grants:manage',
     'metrics:emit',
     'ui:profile-tab',
+    'ui:entity-slot',
   ]);
   for (const perm of manifest.permissions) {
     assert.ok(GUELTIGE_PERMISSIONS.has(perm), `Unbekannte SDK-v3-Permission: ${perm}`);
   }
 
-  // Top-level profileTabs (SDK v3.0)
+  // Top-level profileTabs, entitySlots & entityRoutes (SDK v3.0)
   assert.deepEqual(manifest.profileTabs, [
     {
       id: 'playbooks',
@@ -109,6 +110,12 @@ test('plugin.json erfüllt alle Validierungsregeln von SidelineOS-Core (SDK v3.0
       routeSegment: 'playbooks',
     },
   ]);
+  assert.ok(Array.isArray(manifest.entitySlots) && manifest.entitySlots.length >= 2);
+  assert.ok(manifest.entitySlots.some((s) => s.targetEntityType === 'calendar:event'));
+  assert.ok(manifest.entitySlots.some((s) => s.targetEntityType === '*'));
+  assert.ok(Array.isArray(manifest.entityRoutes) && manifest.entityRoutes.length >= 2);
+  assert.ok(manifest.entityRoutes.some((r) => r.entityType === 'playbook:book'));
+  assert.ok(manifest.entityRoutes.some((r) => r.entityType === 'playbook:play'));
 
   // Navigation inkl. section, scopes ['user', 'space'] & layout 'wide'
   assert.ok(manifest.navigation && typeof manifest.navigation === 'object');
@@ -153,6 +160,7 @@ test('dist/client.js ist ein gültiges SDK-v3.0-ESM-Bundle mit Core-Externals un
   assert.match(bundleCode, /\btext-sl-muted\b/);
   assert.match(bundleCode, /\bHauptAnsicht\b/);
   assert.match(bundleCode, /\bProfileTab\b/);
+  assert.match(bundleCode, /\bEntitySlot\b/);
   assert.match(bundleCode, /export\s*\{[\s\S]*default[\s\S]*\}/);
 
   const clientCss = await fs.readFile(path.join(ROOT_DIR, 'dist/client.css'), 'utf8');
@@ -224,6 +232,7 @@ test('dist/server.js exportiert gültiges SDK-v3.0-BackendPlugin inkl. prüfsumm
   assert.equal(plugin.manifest.sdkVersion, '3.0');
   assert.equal(typeof plugin.handleRequest, 'function');
   assert.equal(typeof plugin.handlePublicRequest, 'function');
+  assert.equal(typeof plugin.searchEntities, 'function');
 
   const mig001 = await fs.readFile(path.join(ROOT_DIR, 'migrations/001_playbook_init.sql'), 'utf8');
   const mig002 = await fs.readFile(path.join(ROOT_DIR, 'migrations/002_playbook_v2_metadata.sql'), 'utf8');

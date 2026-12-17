@@ -24,6 +24,7 @@ import {
   type ExportScopeMode,
   type PlaybookExportProvider,
 } from './domain/export.ts';
+import { parsePlaybookDeepLink } from './domain/attachments.ts';
 import { playbookApi } from './services/playbookApi.ts';
 import { ExportModal } from './ui/ExportModal.tsx';
 import { FieldEditor } from './ui/FieldEditor.tsx';
@@ -34,8 +35,10 @@ import {
   type GitHubModalTab,
 } from './ui/GitHubSyncModal.tsx';
 import { translatePlaybook } from './ui/i18n.ts';
+import { PlaybookEntitySlot } from './ui/PlaybookEntitySlot.tsx';
 import { PlaybookManager } from './ui/PlaybookManager.tsx';
 import { ClonePlaybookModal, PlaybookVisibilityModal } from './ui/PlaybookShareModals.tsx';
+import { PresentationSlideModal } from './ui/PresentationSlideModal.tsx';
 import { PrintPlaybookView } from './ui/PrintPlaybookView.tsx';
 import { ProfilePlaybooksTab } from './ui/ProfilePlaybooksTab.tsx';
 import type { TransferActionId, TransferMenuContext } from './ui/TransferMenu.tsx';
@@ -72,7 +75,8 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
       ? Boolean(ctx.user?.uuid && scopeId === ctx.user.uuid)
       : ctx.effectiveRole === 'SPACE_ADMIN' || ctx.effectiveRole === 'STAFF');
   const readOnly = !canWrite;
-  const activeView = ctx.activeView || 'playbooks';
+  const rawActiveView = ctx.activeView || 'playbooks';
+  const activeView = rawActiveView.split('?')[0] || 'playbooks';
 
   const apiFetchRef = useRef(ctx.apiFetch);
   apiFetchRef.current = ctx.apiFetch;
@@ -134,6 +138,12 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
     initialTab: GitHubModalTab;
     initialKindFilter: GitHubKindFilter;
   }>({ open: false, initialTab: 'public', initialKindFilter: 'all' });
+  const [presentationState, setPresentationState] = useState<{
+    open: boolean;
+    title: string;
+    plays: PlayRecord[];
+    initialIndex: number;
+  }>({ open: false, title: '', plays: [], initialIndex: 0 });
 
   const prevScopeKeyRef = useRef(scopeKey);
 
@@ -204,6 +214,30 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
   useEffect(() => {
     void loadPlaysForPlaybook(activePlaybookId);
   }, [activePlaybookId, scopeKey, loadPlaysForPlaybook]);
+
+  // Deep-Linking für Entity-URIs & entityRoutes (`playbooks?bookId=...`, `editor?playId=...`)
+  useEffect(() => {
+    const deep = parsePlaybookDeepLink(rawActiveView);
+    if (!deep.playbookId && !deep.playId) return;
+    if (deep.playbookId) {
+      setActivePlaybookId(deep.playbookId);
+    }
+    if (deep.playId) {
+      setActivePlayId(deep.playId);
+      const inCurrent = plays.some((p) => p.id === deep.playId);
+      if (!inCurrent && !deep.playbookId) {
+        void playbookApi
+          .listAttachmentPickerCatalog(apiFetchRef.current)
+          .then((cat) => {
+            const found = cat.plays.find((p) => p.id === deep.playId);
+            if (found?.playbookId) {
+              setActivePlaybookId(found.playbookId);
+            }
+          })
+          .catch(() => {});
+      }
+    }
+  }, [rawActiveView, plays]);
 
   const activePlay = plays.find((p) => p.id === activePlayId) ?? null;
   const activePlaybook = playbooks.find((pb) => pb.id === activePlaybookId) ?? null;
@@ -669,6 +703,19 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
               onTransferAction={(action, snapshot) =>
                 handleTransferAction(action, { playSnapshot: snapshot })
               }
+              onPresent={(snapshot) => {
+                const deck = plays.map((p) => (p.id === snapshot.id ? snapshot : p));
+                const idx = Math.max(
+                  0,
+                  deck.findIndex((p) => p.id === snapshot.id)
+                );
+                setPresentationState({
+                  open: true,
+                  title: activePlaybook?.name ?? '',
+                  plays: deck.length > 0 ? deck : [snapshot],
+                  initialIndex: idx,
+                });
+              }}
               onBack={() => ctx.navigateToView('playbooks')}
               onSave={handleSavePlay}
               onMirrorCopy={() => handleMirrorPlay(activePlay.id)}
@@ -725,6 +772,15 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
             onTransferAction={(action, filtered) =>
               handleTransferAction(action, { bookPlays: filtered })
             }
+            onPresent={(targetPlays) => {
+              if (targetPlays.length === 0) return;
+              setPresentationState({
+                open: true,
+                title: activePlaybook?.name ?? '',
+                plays: targetPlays,
+                initialIndex: 0,
+              });
+            }}
             onChangeSeason={setSelectedSeason}
             onSelectPlaybook={(id) => {
               setActivePlaybookId(id);
@@ -811,6 +867,17 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
         }}
       />
 
+      {/* Ablenkungsfreier Vollbild-Präsentationsmodus (Paket 5) */}
+      <PresentationSlideModal
+        open={presentationState.open}
+        title={presentationState.title}
+        plays={presentationState.plays}
+        initialIndex={presentationState.initialIndex}
+        locale={ctx.locale}
+        t={t}
+        onClose={() => setPresentationState((prev) => ({ ...prev, open: false }))}
+      />
+
       {/* Dedizierte Druck-/PDF-Ausgabe */}
       <PrintPlaybookView
         teamName={ctx.space?.name ?? ctx.user.vollerName}
@@ -826,6 +893,7 @@ const plugin: SidelinePlugin = {
   manifest: manifest as PluginManifest,
   HauptAnsicht: PlaybookMainView,
   ProfileTab: ProfilePlaybooksTab,
+  EntitySlot: PlaybookEntitySlot,
 };
 
 export { registerPlaybookExportProvider, type PlaybookExportProvider };

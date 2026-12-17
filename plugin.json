@@ -13,13 +13,42 @@
     "db:plugin-schema",
     "grants:manage",
     "metrics:emit",
-    "ui:profile-tab"
+    "ui:profile-tab",
+    "ui:entity-slot"
   ],
   "profileTabs": [
     {
       "id": "playbooks",
       "label": "Playbooks",
       "routeSegment": "playbooks"
+    }
+  ],
+  "entitySlots": [
+    {
+      "id": "calendar-playbooks",
+      "targetEntityType": "calendar:event",
+      "label": "Playbooks & Boards",
+      "labelEn": "Playbooks & Boards",
+      "order": 40,
+      "placement": "card"
+    },
+    {
+      "id": "generic-playbooks",
+      "targetEntityType": "*",
+      "label": "Playbooks & Boards",
+      "labelEn": "Playbooks & Boards",
+      "order": 60,
+      "placement": "card"
+    }
+  ],
+  "entityRoutes": [
+    {
+      "entityType": "playbook:book",
+      "routeTemplate": "playbooks?bookId=:id"
+    },
+    {
+      "entityType": "playbook:play",
+      "routeTemplate": "editor?playId=:id"
     }
   ],
   "navigation": {

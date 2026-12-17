@@ -51,6 +51,8 @@ function makeCtx(db, overrides = {}) {
     activeScope: isUser ? { type: 'user' } : { type: 'space', spaceId },
     db,
     ...(overrides.storage ? { storage: overrides.storage } : {}),
+    ...(overrides.grants ? { grants: overrides.grants } : {}),
+    ...(overrides.metrics ? { metrics: overrides.metrics } : {}),
     user: overrides.user ?? {
       uuid: 'user-1',
       benutzername: 'coach',
@@ -1155,4 +1157,320 @@ test('Paket 4: Multi-Sport-Bücher (Drillbook & Fußball-Taktikbuch), Equipment-
   assert.equal(cloneRes.body.playbook.defaultSurface, 'soccer-full');
   assert.equal(cloneRes.body.clonedPlays, 1);
 });
+
+test('Paket 5: Generische Entity-Attachments (Option 4B), Deleted-Tombstones, searchEntities, ctx.grants & non-blocking ctx.metrics', async () => {
+  const db = createInMemoryPlaybookDb();
+
+  // Mock für ctx.grants und non-blocking ctx.metrics (inkl. Fehlerfall)
+  const grantStore = [];
+  const metricCalls = [];
+  const grantsMock = {
+    async grant(input) {
+      grantStore.push({
+        id: `gr_${grantStore.length + 1}`,
+        pluginId: 'playbook',
+        resourceType: input.resourceType,
+        resourceId: input.resourceId,
+        ownerPrincipal: 'user:user-1',
+        granteePrincipal: input.grantee,
+        permission: input.permission ?? 'read',
+        grantedBy: 'user-1',
+        expiresAt: input.expiresAt ?? null,
+        createdAt: new Date().toISOString(),
+      });
+      return grantStore[grantStore.length - 1];
+    },
+    async revoke(input) {
+      const idx = grantStore.findIndex(
+        (g) =>
+          g.resourceType === input.resourceType &&
+          g.resourceId === input.resourceId &&
+          g.granteePrincipal === input.grantee
+      );
+      if (idx >= 0) {
+        grantStore.splice(idx, 1);
+        return true;
+      }
+      return false;
+    },
+    async listForResource(resourceType, resourceId) {
+      return grantStore.filter(
+        (g) => g.resourceType === resourceType && g.resourceId === resourceId
+      );
+    },
+    async listAccessibleForCurrentUser() {
+      return [];
+    },
+    async canCurrentUserAccess() {
+      return false;
+    },
+  };
+  const metricsMock = {
+    async increment(key, amount = 1) {
+      metricCalls.push({ key, amount });
+      // Absichtlicher Reject auf einem Key darf Request niemals abbrechen
+      if (key === 'play.saved') {
+        throw new Error('Metrics backend offline');
+      }
+    },
+  };
+
+  const staffCtx = makeCtx(db, {
+    effectiveRole: 'STAFF',
+    grants: grantsMock,
+    metrics: metricsMock,
+  });
+
+  // 1. Buch & zwei Boards anlegen
+  const pbRes = await backendPlugin.handleRequest(
+    req('POST', '/playbooks', {
+      name: 'Gameplan Week 3',
+      bookType: 'playbook',
+      sport: 'football',
+      format: '11-man tackle',
+      unit: 'OFFENSE',
+      season: '2026',
+    }),
+    staffCtx
+  );
+  assert.equal(pbRes.status, 201);
+  const pbId = pbRes.body.playbook.id;
+
+  const p1Res = await backendPlugin.handleRequest(
+    req('POST', `/playbooks/${pbId}/plays`, {
+      name: 'Mesh Rail Right',
+      side: 'offense',
+      formationName: 'Spread 2x2',
+      ballHash: 'middle',
+      tags: ['3rd-down', 'redzone'],
+    }),
+    staffCtx
+  );
+  const p2Res = await backendPlugin.handleRequest(
+    req('POST', `/playbooks/${pbId}/plays`, {
+      name: 'Power Counter Weak',
+      side: 'offense',
+      formationName: 'I-Form',
+      ballHash: 'middle',
+      tags: ['run'],
+    }),
+    staffCtx
+  );
+  assert.equal(p1Res.status, 201);
+  assert.equal(p2Res.status, 201);
+  const play1Id = p1Res.body.play.id;
+  const play2Id = p2Res.body.play.id;
+
+  // 2. Multi-Attach: 1 ganzes Buch + 2 einzelne Boards an Kalender-Termin anhängen
+  const eventUri = 'sideline://calendar/event/evt_practice_tue';
+  const attachRes = await backendPlugin.handleRequest(
+    req('POST', '/attachments', {
+      targetUri: eventUri,
+      targetType: 'calendar:event',
+      targetLabel: 'Dienstagstraining',
+      items: [
+        { itemType: 'playbook', itemId: pbId, note: 'Kompletter Install' },
+        { itemType: 'play', itemId: play1Id, note: 'Fokus 3rd Down' },
+        { itemType: 'play', itemId: play2Id, note: 'Goal Line Run' },
+      ],
+    }),
+    staffCtx
+  );
+  assert.equal(attachRes.status, 201);
+  assert.equal(attachRes.body.addedCount, 3);
+
+  // Auch an beliebige andere Entität (Meeting) anhängbar
+  const meetingAttach = await backendPlugin.handleRequest(
+    req('POST', '/attachments', {
+      targetUri: 'sideline://meeting/session/mtg_qb_room',
+      itemType: 'play',
+      itemId: play1Id,
+      note: 'QB Read Review',
+    }),
+    staffCtx
+  );
+  assert.equal(meetingAttach.status, 201);
+
+  // Ungültige / gefährliche URI wird mit 400 abgelehnt
+  const badUriRes = await backendPlugin.handleRequest(
+    req('POST', '/attachments', {
+      targetUri: 'javascript:alert(1)',
+      itemType: 'play',
+      itemId: play1Id,
+    }),
+    staffCtx
+  );
+  assert.equal(badUriRes.status, 400);
+
+  // Picker-Katalog liefert sichtbare Bücher + Boards in 1 Request
+  const pickerRes = await backendPlugin.handleRequest(req('GET', '/attachments/picker'), staffCtx);
+  assert.equal(pickerRes.status, 200);
+  assert.ok(pickerRes.body.playbooks.some((b) => b.id === pbId));
+  assert.ok(pickerRes.body.plays.some((p) => p.id === play1Id));
+
+  // 3. Umbenennen aktualisiert Snapshot-Titel (und failing metric blockiert PUT nicht!)
+  const renamePlay = await backendPlugin.handleRequest(
+    req('PUT', `/plays/${play1Id}`, {
+      name: 'Mesh Rail Special',
+      formationName: 'Spread 2x2',
+      ballHash: 'middle',
+      tags: ['3rd-down'],
+      diagram: p1Res.body.play.diagram,
+      notes: 'Read Y to RB',
+      assignments: p1Res.body.play.assignments,
+    }),
+    staffCtx
+  );
+  assert.equal(renamePlay.status, 200);
+
+  // 4. Einzelnes Board löschen -> Attachment bleibt als „Gelöscht“-Tombstone sichtbar (kein toter Link!)
+  const delPlay1 = await backendPlugin.handleRequest(req('DELETE', `/plays/${play1Id}`), staffCtx);
+  assert.equal(delPlay1.status, 200);
+
+  const afterPlayDel = await backendPlugin.handleRequest(
+    req('GET', '/attachments', undefined, { targetUri: eventUri }),
+    staffCtx
+  );
+  assert.equal(afterPlayDel.status, 200);
+  assert.equal(afterPlayDel.body.attachments.length, 3);
+  const tombPlay1 = afterPlayDel.body.attachments.find((a) => a.itemId === play1Id);
+  assert.equal(tombPlay1.isDeleted, true);
+  assert.equal(tombPlay1.title, 'Mesh Rail Special');
+  assert.equal(tombPlay1.titleSnapshot, 'Mesh Rail Special');
+  assert.ok(typeof tombPlay1.deletedAt === 'string' && tombPlay1.deletedAt.length > 0);
+  assert.equal(tombPlay1.uri, null);
+
+  // 5. Gesamtes Playbook löschen -> sowohl Playbook-Attachment ALS AUCH Kind-Board-Attachment werden zu Tombstones!
+  const delPb = await backendPlugin.handleRequest(req('DELETE', `/playbooks/${pbId}`), staffCtx);
+  assert.equal(delPb.status, 200);
+
+  const afterPbDel = await backendPlugin.handleRequest(
+    req('GET', '/attachments', undefined, { targetUri: eventUri }),
+    staffCtx
+  );
+  assert.equal(afterPbDel.status, 200);
+  assert.equal(afterPbDel.body.attachments.length, 3);
+  const tombPb = afterPbDel.body.attachments.find((a) => a.itemId === pbId);
+  const tombPlay2 = afterPbDel.body.attachments.find((a) => a.itemId === play2Id);
+  assert.equal(tombPb.isDeleted, true);
+  assert.equal(tombPb.title, 'Gameplan Week 3');
+  assert.equal(tombPb.uri, null);
+  assert.equal(tombPlay2.isDeleted, true);
+  assert.equal(tombPlay2.title, 'Power Counter Weak');
+  assert.equal(tombPlay2.uri, null);
+
+  // RBAC: MEMBER darf Verknüpfung nicht entfernen (403); STAFF darf Tombstone manuell bereinigen
+  const memberCtx = makeCtx(db, { effectiveRole: 'MEMBER', userTags: ['DEFENSE'] });
+  const memberDelAtt = await backendPlugin.handleRequest(
+    req('DELETE', `/attachments/${tombPlay1.id}`),
+    memberCtx
+  );
+  assert.equal(memberDelAtt.status, 403);
+
+  const staffDelAtt = await backendPlugin.handleRequest(
+    req('DELETE', `/attachments/${tombPlay1.id}`),
+    staffCtx
+  );
+  assert.equal(staffDelAtt.status, 200);
+
+  // 6. ctx.grants Sync bei persönlichem Playbook (create -> patch shared_users -> revoke -> delete)
+  const userCtx = makeCtx(db, {
+    scopeType: 'user',
+    grants: grantsMock,
+    metrics: metricsMock,
+  });
+  const personalPb = await backendPlugin.handleRequest(
+    req('POST', '/playbooks', {
+      name: 'Coach Private Vault',
+      format: '11-man tackle',
+      unit: 'OFFENSE',
+      season: '2026',
+      visibility: 'shared_users',
+      sharedWith: ['coach.anna', 'qb.lukas'],
+    }),
+    userCtx
+  );
+  assert.equal(personalPb.status, 201);
+  const personalPbId = personalPb.body.playbook.id;
+  assert.deepEqual(
+    grantStore
+      .filter((g) => g.resourceId === personalPbId)
+      .map((g) => g.granteePrincipal)
+      .sort(),
+    ['user:coach.anna', 'user:qb.lukas']
+  );
+
+  await backendPlugin.handleRequest(
+    req('PATCH', `/playbooks/${personalPbId}`, {
+      visibility: 'shared_users',
+      sharedWith: ['coach.anna'],
+    }),
+    userCtx
+  );
+  assert.deepEqual(
+    grantStore.filter((g) => g.resourceId === personalPbId).map((g) => g.granteePrincipal),
+    ['user:coach.anna']
+  );
+
+  // 7. Global ⌘K searchEntities über persönlichen Bereich + Spaces (mit Unit-Filter für MEMBER)
+  const staffSearch = await backendPlugin.searchEntities('Vault', {
+    ...staffCtx,
+    memberSpaces: [
+      {
+        spaceId: staffCtx.space.id,
+        parentSpaceId: null,
+        rootSpaceId: staffCtx.space.id,
+        depth: 0,
+        name: staffCtx.space.name,
+        slug: staffCtx.space.slug,
+        kind: 'team',
+        accentColor: '#f59e0b',
+        effectiveRole: 'STAFF',
+        tags: [],
+        status: 'ACTIVE',
+      },
+    ],
+  });
+  assert.ok(staffSearch.some((r) => r.id === personalPbId && r.entityType === 'playbook:book'));
+
+  // Neues Offense-Play in space-a anlegen: für STAFF auffindbar, für DEFENSE-MEMBER per Unit-Tag gefiltert
+  const searchPb = await backendPlugin.handleRequest(
+    req('POST', '/playbooks', {
+      name: 'Offense Install',
+      format: '11-man tackle',
+      unit: 'OFFENSE',
+      season: '2026',
+    }),
+    staffCtx
+  );
+  await backendPlugin.handleRequest(
+    req('POST', `/playbooks/${searchPb.body.playbook.id}/plays`, {
+      name: 'Mesh Shallow Cross',
+      side: 'offense',
+      formationName: 'Spread 2x2',
+      ballHash: 'middle',
+    }),
+    staffCtx
+  );
+
+  const staffMeshSearch = await backendPlugin.searchEntities('Mesh', staffCtx);
+  assert.ok(staffMeshSearch.some((r) => r.entityType === 'playbook:play'));
+
+  const defMemberMeshSearch = await backendPlugin.searchEntities('Mesh', memberCtx);
+  assert.equal(
+    defMemberMeshSearch.some((r) => r.title.toLowerCase().includes('mesh')),
+    false
+  );
+
+  // Playbook löschen räumt Grants auf
+  await backendPlugin.handleRequest(req('DELETE', `/playbooks/${personalPbId}`), userCtx);
+  assert.equal(grantStore.filter((g) => g.resourceId === personalPbId).length, 0);
+
+  // Metriken wurden non-blocking emittiert
+  assert.ok(metricCalls.some((m) => m.key === 'playbook.created'));
+  assert.ok(metricCalls.some((m) => m.key === 'play.created'));
+  assert.ok(metricCalls.some((m) => m.key === 'play.saved'));
+  assert.ok(metricCalls.some((m) => m.key === 'attachment.created'));
+});
+
 

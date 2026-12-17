@@ -4,6 +4,8 @@ import type {
   PluginBackendKontext,
   PluginManifest,
   PluginPublicKontext,
+  PluginSearchResultItem,
+  PrincipalRef,
   SidelineBackendPlugin,
 } from '@sidelineos/plugin-sdk';
 import manifest from '../plugin.json' with { type: 'json' };
@@ -13,6 +15,17 @@ import sql003PlaybookMultiscope from '../migrations/003_playbook_multiscope.sql'
 import sql004GithubSync from '../migrations/004_github_sync.sql';
 import sql005SdkV3SpacesAndBoards from '../migrations/005_sdk_v3_spaces_and_boards.sql';
 import { handleGitHubRoutes } from './services/githubRoutes.ts';
+import {
+  buildPlaybookEntityUri,
+  deriveTargetTypeFromUri,
+  normalizeTargetUri,
+  resolveAttachmentRecord,
+  sanitizeAttachmentItemType,
+  type AttachmentItemType,
+  type AttachmentLiveItemMeta,
+  type AttachmentRowInput,
+  type PlaybookAttachmentRecord,
+} from './domain/attachments.ts';
 import { sanitizeBlocks } from './domain/blocks.ts';
 import {
   buildInitialDiagram,
@@ -683,6 +696,72 @@ function viewerCanAccessProfilePlaybook(
   return { allowed: false, isOwner };
 }
 
+/**
+ * Sendet SDK-v3.0-Metriken strikt non-blocking (Fire-and-Forget), sodass kein Request jemals verzögert oder abgebrochen wird.
+ */
+function emitMetric(ctx: PluginBackendKontext, metricKey: string, amount = 1): void {
+  try {
+    const res = ctx.metrics?.increment(metricKey, amount);
+    if (res && typeof (res as Promise<unknown>).catch === 'function') {
+      void (res as Promise<unknown>).catch(() => {});
+    }
+  } catch {
+    // Metriken sind rein beobachtend und dürfen die Hauptlogik nicht beeinträchtigen
+  }
+}
+
+/**
+ * Synchronisiert `shared_users`-Freigaben eines persönlichen Playbooks mit `ctx.grants` (SDK v3.0).
+ * Läuft fehlertolerant, falls der Host-Core keine Grants-API bereitstellt.
+ */
+async function syncPlaybookGrants(
+  ctx: PluginBackendKontext,
+  playbookId: string,
+  visibility: PlaybookVisibility,
+  sharedWith: readonly string[]
+): Promise<void> {
+  const grants = ctx.grants;
+  if (!grants) return;
+  try {
+    const desiredGrantees = new Set<PrincipalRef>(
+      visibility === 'shared_users'
+        ? sharedWith
+            .map((entry) => entry.trim().toLowerCase())
+            .filter(Boolean)
+            .map((entry): PrincipalRef =>
+              entry.startsWith('user:') ? (entry as PrincipalRef) : (`user:${entry}` as PrincipalRef)
+            )
+        : []
+    );
+
+    const existing = await grants.listForResource('playbook', playbookId);
+    const existingSet = new Set<PrincipalRef>(existing.map((g) => g.granteePrincipal));
+
+    for (const grantRow of existing) {
+      if (!desiredGrantees.has(grantRow.granteePrincipal)) {
+        await grants.revoke({
+          resourceType: 'playbook',
+          resourceId: playbookId,
+          grantee: grantRow.granteePrincipal,
+        });
+      }
+    }
+
+    for (const grantee of desiredGrantees) {
+      if (!existingSet.has(grantee)) {
+        await grants.grant({
+          resourceType: 'playbook',
+          resourceId: playbookId,
+          grantee,
+          permission: 'read',
+        });
+      }
+    }
+  } catch {
+    // Grants-Sync ist Best-Effort, damit Playbook-Speicherung immer konsistent bleibt
+  }
+}
+
 const backendPlugin: SidelineBackendPlugin = {
   manifest: manifest as PluginManifest,
   migrations: [
@@ -865,6 +944,9 @@ const backendPlugin: SidelineBackendPlugin = {
           now,
         ]
       );
+
+      await syncPlaybookGrants(ctx, id, visibility, sharedWith);
+      emitMetric(ctx, 'playbook.created');
 
       return { status: 201, body: { playbook: playbookDraft } };
     }
@@ -1653,6 +1735,7 @@ const backendPlugin: SidelineBackendPlugin = {
           createdAt: now,
           updatedAt: now,
         };
+        emitMetric(ctx, 'play.created');
         return { status: 201, body: { play } };
       }
     }
@@ -1674,10 +1757,31 @@ const backendPlugin: SidelineBackendPlugin = {
         if (pbExisting.rows.length === 0) {
           return { status: 404, body: { fehler: 'Playbook nicht gefunden.' } };
         }
+        // Kind-Plays vor dem Löschen erfassen, damit deren Entity-Attachments als „Gelöscht“ (Tombstone) markiert werden
+        const childPlaysRes = await ctx.db.query<{ id: string }>(
+          `SELECT id FROM mod_playbook_plays WHERE playbook_id = $1 AND scope_type = $2 AND scope_id = $3`,
+          [pbId, scopeType, scopeId]
+        );
+        const now = new Date().toISOString();
+
         await ctx.db.query(
           `DELETE FROM mod_playbook_playbooks WHERE id = $1 AND scope_type = $2 AND scope_id = $3`,
           [pbId, scopeType, scopeId]
         );
+
+        // Verknüpfungen bleiben mit Snapshot-Titel sichtbar und werden mit item_deleted_at markiert (kein toter Link)
+        await ctx.db.query(
+          `UPDATE mod_playbook_attachments SET item_deleted_at = $1 WHERE scope_type = $2 AND scope_id = $3 AND item_type = $4 AND item_id = $5 AND item_deleted_at IS NULL`,
+          [now, scopeType, scopeId, 'playbook', pbId]
+        );
+        for (const childRow of childPlaysRes.rows) {
+          await ctx.db.query(
+            `UPDATE mod_playbook_attachments SET item_deleted_at = $1 WHERE scope_type = $2 AND scope_id = $3 AND item_type = $4 AND item_id = $5 AND item_deleted_at IS NULL`,
+            [now, scopeType, scopeId, 'play', childRow.id]
+          );
+        }
+
+        await syncPlaybookGrants(ctx, pbId, 'private', []);
         return { status: 200, body: { geloescht: true } };
       }
 
@@ -1764,6 +1868,13 @@ const backendPlugin: SidelineBackendPlugin = {
             scopeId,
           ]
         );
+        if (name !== prev.name) {
+          await ctx.db.query(
+            `UPDATE mod_playbook_attachments SET item_title_snapshot = $1 WHERE scope_type = $2 AND scope_id = $3 AND item_type = $4 AND item_id = $5 AND item_deleted_at IS NULL`,
+            [name, scopeType, scopeId, 'playbook', pbId]
+          );
+        }
+        await syncPlaybookGrants(ctx, pbId, visibility, sharedWith);
         return { status: 200, body: { ok: true, playbook: updatedPlaybook } };
       }
     }
@@ -2065,6 +2176,7 @@ const backendPlugin: SidelineBackendPlugin = {
         createdAt: now,
         updatedAt: now,
       };
+      emitMetric(ctx, 'play.mirrored');
       return { status: 201, body: { play } };
     }
 
@@ -2085,9 +2197,15 @@ const backendPlugin: SidelineBackendPlugin = {
         if (existingRes.rows.length === 0) {
           return { status: 404, body: { fehler: 'Play nicht gefunden.' } };
         }
+        const now = new Date().toISOString();
         await ctx.db.query(
           `DELETE FROM mod_playbook_plays WHERE id = $1 AND scope_type = $2 AND scope_id = $3`,
           [playId, scopeType, scopeId]
+        );
+        // Verknüpfungen dieses Boards als „Gelöscht“ markieren (Snapshot-Titel bleibt erhalten)
+        await ctx.db.query(
+          `UPDATE mod_playbook_attachments SET item_deleted_at = $1 WHERE scope_type = $2 AND scope_id = $3 AND item_type = $4 AND item_id = $5 AND item_deleted_at IS NULL`,
+          [now, scopeType, scopeId, 'play', playId]
         );
         return { status: 200, body: { geloescht: true } };
       }
@@ -2207,6 +2325,14 @@ const backendPlugin: SidelineBackendPlugin = {
             scopeId,
           ]
         );
+
+        if (name !== prev.name) {
+          await ctx.db.query(
+            `UPDATE mod_playbook_attachments SET item_title_snapshot = $1 WHERE scope_type = $2 AND scope_id = $3 AND item_type = $4 AND item_id = $5 AND item_deleted_at IS NULL`,
+            [name, scopeType, scopeId, 'play', playId]
+          );
+        }
+        emitMetric(ctx, 'play.saved');
 
         const updated: PlayRecord = {
           ...prev,
@@ -2443,7 +2569,460 @@ const backendPlugin: SidelineBackendPlugin = {
       if (ghRes) return ghRes;
     }
 
+    // ------------------------------------------------------------------
+    // Generische Entity-Attachments (Option 4B: 1..n Bücher oder Boards an beliebige SidelineOS-Entitäten)
+    // ------------------------------------------------------------------
+    if (method === 'GET' && path === '/attachments/picker') {
+      const pbRes = await ctx.db.query<PlaybookRow>(
+        `SELECT * FROM mod_playbook_playbooks WHERE scope_type = $1 AND scope_id = $2 ORDER BY updated_at DESC`,
+        [scopeType, scopeId]
+      );
+      const playsRes = await ctx.db.query<PlayRow>(
+        `SELECT * FROM mod_playbook_plays WHERE scope_type = $1 AND scope_id = $2 ORDER BY updated_at DESC`,
+        [scopeType, scopeId]
+      );
+      const countMap = new Map<string, number>();
+      for (const p of playsRes.rows) {
+        countMap.set(p.playbook_id, (countMap.get(p.playbook_id) ?? 0) + 1);
+      }
+      const visiblePlaybooks = pbRes.rows
+        .map((r) => mapPlaybook(r, countMap.get(r.id) ?? 0))
+        .filter((pb) => darfUnitSehen(ctx, scope, pb.unit));
+      const visiblePbMap = new Map(visiblePlaybooks.map((pb) => [pb.id, pb]));
+      const visiblePlays = playsRes.rows
+        .filter((r) => visiblePbMap.has(r.playbook_id))
+        .map((r) => {
+          const p = mapPlay(r);
+          const parent = visiblePbMap.get(p.playbookId);
+          return {
+            id: p.id,
+            playbookId: p.playbookId,
+            playbookName: parent?.name ?? '',
+            name: p.name,
+            formationName: p.formationName,
+            surfaceId: p.surfaceId,
+            bookType: parent?.bookType,
+            sport: parent?.sport,
+          };
+        });
+      return {
+        status: 200,
+        body: {
+          playbooks: visiblePlaybooks.map((pb) => ({
+            id: pb.id,
+            name: pb.name,
+            bookType: pb.bookType,
+            sport: pb.sport,
+            unit: pb.unit,
+            season: pb.season,
+            playCount: pb.playCount ?? 0,
+          })),
+          plays: visiblePlays,
+        },
+      };
+    }
+
+    if (method === 'GET' && path === '/attachments') {
+      const targetUri = normalizeTargetUri(req.query?.targetUri);
+      if (!targetUri) {
+        return { status: 400, body: { fehler: 'Gültige targetUri (sideline://...) ist erforderlich.' } };
+      }
+
+      const attRes = await ctx.db.query<AttachmentRowInput>(
+        `SELECT * FROM mod_playbook_attachments WHERE scope_type = $1 AND scope_id = $2 AND target_uri = $3 ORDER BY sort_order ASC, created_at ASC`,
+        [scopeType, scopeId, targetUri]
+      );
+      const pbRes = await ctx.db.query<PlaybookRow>(
+        `SELECT * FROM mod_playbook_playbooks WHERE scope_type = $1 AND scope_id = $2 ORDER BY updated_at DESC`,
+        [scopeType, scopeId]
+      );
+      const playsRes = await ctx.db.query<PlayRow>(
+        `SELECT * FROM mod_playbook_plays WHERE scope_type = $1 AND scope_id = $2 ORDER BY updated_at DESC`,
+        [scopeType, scopeId]
+      );
+
+      const countMap = new Map<string, number>();
+      for (const p of playsRes.rows) {
+        countMap.set(p.playbook_id, (countMap.get(p.playbook_id) ?? 0) + 1);
+      }
+      const pbMap = new Map(pbRes.rows.map((r) => [r.id, mapPlaybook(r, countMap.get(r.id) ?? 0)]));
+      const playMap = new Map(playsRes.rows.map((r) => [r.id, mapPlay(r)]));
+
+      const attachments: PlaybookAttachmentRecord[] = [];
+      for (const row of attRes.rows) {
+        if (row.item_type === 'playbook') {
+          const livePb = pbMap.get(row.item_id);
+          if (livePb && !row.item_deleted_at && !darfUnitSehen(ctx, scope, livePb.unit)) {
+            continue;
+          }
+          const liveMeta: AttachmentLiveItemMeta | null = livePb
+            ? {
+                name: livePb.name,
+                bookType: livePb.bookType,
+                sport: livePb.sport,
+                surfaceId: livePb.defaultSurface,
+                playCount: livePb.playCount ?? 0,
+              }
+            : null;
+          attachments.push(resolveAttachmentRecord(row, liveMeta));
+        } else {
+          const livePlay = playMap.get(row.item_id);
+          const parentPb = livePlay ? pbMap.get(livePlay.playbookId) : undefined;
+          if (livePlay && parentPb && !row.item_deleted_at && !darfUnitSehen(ctx, scope, parentPb.unit)) {
+            continue;
+          }
+          const liveMeta: AttachmentLiveItemMeta | null = livePlay
+            ? {
+                name: livePlay.name,
+                bookType: parentPb?.bookType,
+                sport: parentPb?.sport,
+                surfaceId: livePlay.surfaceId,
+                formationName: livePlay.formationName,
+                playbookId: livePlay.playbookId,
+                playbookName: parentPb?.name,
+              }
+            : null;
+          attachments.push(resolveAttachmentRecord(row, liveMeta));
+        }
+      }
+
+      return { status: 200, body: { targetUri, attachments } };
+    }
+
+    if (method === 'POST' && path === '/attachments') {
+      const denied = pruefeSchreibzugriff(ctx, scope);
+      if (denied) return denied;
+
+      const targetUri = normalizeTargetUri(body.targetUri);
+      if (!targetUri) {
+        return { status: 400, body: { fehler: 'Gültige targetUri (sideline://...) ist erforderlich.' } };
+      }
+      const targetType = deriveTargetTypeFromUri(targetUri, body.targetType);
+      const targetLabel = leseStringFeld(body, 'targetLabel', 160);
+
+      const rawItems = Array.isArray(body.items)
+        ? body.items
+        : body.itemType && body.itemId
+          ? [{ itemType: body.itemType, itemId: body.itemId, note: body.note }]
+          : [];
+
+      if (rawItems.length === 0 || rawItems.length > 50) {
+        return { status: 400, body: { fehler: 'Mindestens 1 und maximal 50 Elemente können verknüpft werden.' } };
+      }
+
+      const normalizedItems: Array<{ itemType: AttachmentItemType; itemId: string; note: string }> = [];
+      const seenKeys = new Set<string>();
+      for (const entry of rawItems) {
+        if (!entry || typeof entry !== 'object') continue;
+        const rec = entry as Record<string, unknown>;
+        const itemType = sanitizeAttachmentItemType(rec.itemType);
+        const itemId = leseStringFeld(rec, 'itemId', 120);
+        const note = leseStringFeld(rec, 'note', 300);
+        if (!itemType || !itemId) continue;
+        const key = `${itemType}:${itemId}`;
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        normalizedItems.push({ itemType, itemId, note });
+      }
+      if (normalizedItems.length === 0) {
+        return { status: 400, body: { fehler: 'Keine gültigen Bücher oder Boards zum Verknüpfen übergeben.' } };
+      }
+
+      const existingAttRes = await ctx.db.query<AttachmentRowInput>(
+        `SELECT * FROM mod_playbook_attachments WHERE scope_type = $1 AND scope_id = $2 AND target_uri = $3 ORDER BY sort_order ASC, created_at ASC`,
+        [scopeType, scopeId, targetUri]
+      );
+      let nextSortOrder = existingAttRes.rows.reduce(
+        (max, r) => Math.max(max, Number(r.sort_order) || 0),
+        -1
+      ) + 1;
+
+      const pbRes = await ctx.db.query<PlaybookRow>(
+        `SELECT * FROM mod_playbook_playbooks WHERE scope_type = $1 AND scope_id = $2 ORDER BY updated_at DESC`,
+        [scopeType, scopeId]
+      );
+      const playsRes = await ctx.db.query<PlayRow>(
+        `SELECT * FROM mod_playbook_plays WHERE scope_type = $1 AND scope_id = $2 ORDER BY updated_at DESC`,
+        [scopeType, scopeId]
+      );
+      const countMap = new Map<string, number>();
+      for (const p of playsRes.rows) {
+        countMap.set(p.playbook_id, (countMap.get(p.playbook_id) ?? 0) + 1);
+      }
+      const pbMap = new Map(pbRes.rows.map((r) => [r.id, mapPlaybook(r, countMap.get(r.id) ?? 0)]));
+      const playMap = new Map(playsRes.rows.map((r) => [r.id, mapPlay(r)]));
+
+      const created: PlaybookAttachmentRecord[] = [];
+      const now = new Date().toISOString();
+
+      for (const item of normalizedItems) {
+        let titleSnapshot = '';
+        let liveMeta: AttachmentLiveItemMeta | null = null;
+        if (item.itemType === 'playbook') {
+          const livePb = pbMap.get(item.itemId);
+          if (!livePb) {
+            return { status: 404, body: { fehler: `Playbook „${item.itemId}“ im Workspace nicht gefunden.` } };
+          }
+          titleSnapshot = livePb.name;
+          liveMeta = {
+            name: livePb.name,
+            bookType: livePb.bookType,
+            sport: livePb.sport,
+            surfaceId: livePb.defaultSurface,
+            playCount: livePb.playCount ?? 0,
+          };
+        } else {
+          const livePlay = playMap.get(item.itemId);
+          if (!livePlay) {
+            return { status: 404, body: { fehler: `Board „${item.itemId}“ im Workspace nicht gefunden.` } };
+          }
+          const parentPb = pbMap.get(livePlay.playbookId);
+          titleSnapshot = livePlay.name;
+          liveMeta = {
+            name: livePlay.name,
+            bookType: parentPb?.bookType,
+            sport: parentPb?.sport,
+            surfaceId: livePlay.surfaceId,
+            formationName: livePlay.formationName,
+            playbookId: livePlay.playbookId,
+            playbookName: parentPb?.name,
+          };
+        }
+
+        const existingSame = existingAttRes.rows.find(
+          (r) => r.item_type === item.itemType && r.item_id === item.itemId
+        );
+        const attId = existingSame?.id ?? neueId('att');
+        const sortOrder = existingSame ? existingSame.sort_order : nextSortOrder++;
+
+        await ctx.db.query(
+          `INSERT INTO mod_playbook_attachments
+            (id, scope_type, scope_id, target_uri, target_type, target_label, item_type, item_id, item_title_snapshot, item_deleted_at, sort_order, note, created_by, created_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+           ON CONFLICT (scope_type, scope_id, target_uri, item_type, item_id)
+           DO UPDATE SET item_title_snapshot = EXCLUDED.item_title_snapshot, item_deleted_at = NULL, note = EXCLUDED.note, target_label = EXCLUDED.target_label`,
+          [
+            attId,
+            scopeType,
+            scopeId,
+            targetUri,
+            targetType,
+            targetLabel,
+            item.itemType,
+            item.itemId,
+            titleSnapshot,
+            null,
+            sortOrder,
+            item.note,
+            ctx.user.uuid,
+            existingSame?.created_at ?? now,
+          ]
+        );
+
+        created.push(
+          resolveAttachmentRecord(
+            {
+              id: attId,
+              scope_type: scopeType,
+              scope_id: scopeId,
+              target_uri: targetUri,
+              target_type: targetType,
+              target_label: targetLabel,
+              item_type: item.itemType,
+              item_id: item.itemId,
+              item_title_snapshot: titleSnapshot,
+              item_deleted_at: null,
+              sort_order: sortOrder,
+              note: item.note,
+              created_by: ctx.user.uuid,
+              created_at: existingSame?.created_at ?? now,
+            },
+            liveMeta
+          )
+        );
+      }
+
+      emitMetric(ctx, 'attachment.created', created.length);
+      return { status: 201, body: { targetUri, attachments: created, addedCount: created.length } };
+    }
+
+    const attItemMatch = path.match(/^\/attachments\/([^/]+)$/);
+    if (attItemMatch) {
+      const attId = attItemMatch[1];
+      const denied = pruefeSchreibzugriff(ctx, scope);
+      if (denied) return denied;
+
+      if (method === 'PATCH') {
+        const existingRes = await ctx.db.query<AttachmentRowInput>(
+          `SELECT * FROM mod_playbook_attachments WHERE id = $1 AND scope_type = $2 AND scope_id = $3`,
+          [attId, scopeType, scopeId]
+        );
+        if (existingRes.rows.length === 0) {
+          return { status: 404, body: { fehler: 'Verknüpfung nicht gefunden.' } };
+        }
+        const prev = existingRes.rows[0];
+        const note =
+          body.note !== undefined ? leseStringFeld(body, 'note', 300) : prev.note ?? '';
+        const sortOrder =
+          typeof body.sortOrder === 'number' && Number.isFinite(body.sortOrder)
+            ? Math.max(0, Math.min(9999, Math.round(body.sortOrder)))
+            : prev.sort_order;
+
+        await ctx.db.query(
+          `UPDATE mod_playbook_attachments SET note = $1, sort_order = $2 WHERE id = $3 AND scope_type = $4 AND scope_id = $5`,
+          [note, sortOrder, attId, scopeType, scopeId]
+        );
+        return {
+          status: 200,
+          body: {
+            attachment: resolveAttachmentRecord(
+              { ...prev, note, sort_order: sortOrder },
+              prev.item_deleted_at ? null : { name: prev.item_title_snapshot }
+            ),
+          },
+        };
+      }
+
+      if (method === 'DELETE') {
+        const existingRes = await ctx.db.query<AttachmentRowInput>(
+          `SELECT * FROM mod_playbook_attachments WHERE id = $1 AND scope_type = $2 AND scope_id = $3`,
+          [attId, scopeType, scopeId]
+        );
+        if (existingRes.rows.length === 0) {
+          return { status: 404, body: { fehler: 'Verknüpfung nicht gefunden.' } };
+        }
+        await ctx.db.query(
+          `DELETE FROM mod_playbook_attachments WHERE id = $1 AND scope_type = $2 AND scope_id = $3`,
+          [attId, scopeType, scopeId]
+        );
+        return { status: 200, body: { geloescht: true } };
+      }
+    }
+
     return { status: 404, body: { fehler: `Unbekannter Endpunkt: ${method} ${path}` } };
+  },
+
+  async searchEntities(query, ctx) {
+    const clean = typeof query === 'string' ? query.trim().slice(0, 80).toLowerCase() : '';
+    if (!clean) return [];
+
+    // Zugängliche Scopes für den angemeldeten Benutzer zusammenstellen (persönlicher Bereich + Mitglieds-Spaces)
+    const scopeCandidates: Array<{
+      scopeType: PlaybookScopeType;
+      scopeId: string;
+      spaceId?: string;
+      spaceName?: string;
+      role: string | null;
+      tags: string[];
+    }> = [];
+    const seen = new Set<string>();
+
+    if (ctx.user?.uuid) {
+      seen.add(`user:${ctx.user.uuid}`);
+      scopeCandidates.push({
+        scopeType: 'user',
+        scopeId: ctx.user.uuid,
+        role: 'SPACE_ADMIN',
+        tags: [],
+      });
+    }
+    const fullCtx = ctx as Partial<PluginBackendKontext>;
+    if (ctx.space?.id && !seen.has(`space:${ctx.space.id}`)) {
+      const matchedSummary = (ctx.memberSpaces ?? []).find((m) => m.spaceId === ctx.space?.id);
+      seen.add(`space:${ctx.space.id}`);
+      scopeCandidates.push({
+        scopeType: 'space',
+        scopeId: ctx.space.id,
+        spaceId: ctx.space.id,
+        spaceName: ctx.space.name,
+        role: matchedSummary?.effectiveRole ?? fullCtx.effectiveRole ?? null,
+        tags: matchedSummary?.tags ?? fullCtx.userTags ?? [],
+      });
+    }
+    for (const ms of ctx.memberSpaces ?? []) {
+      const k = `space:${ms.spaceId}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      scopeCandidates.push({
+        scopeType: 'space',
+        scopeId: ms.spaceId,
+        spaceId: ms.spaceId,
+        spaceName: ms.name,
+        role: ms.effectiveRole ?? null,
+        tags: ms.tags ?? [],
+      });
+    }
+
+    const results: PluginSearchResultItem[] = [];
+    const MAX_RESULTS = 20;
+
+    for (const sc of scopeCandidates) {
+      if (results.length >= MAX_RESULTS) break;
+
+      const pbRes = await ctx.db.query<PlaybookRow>(
+        `SELECT * FROM mod_playbook_playbooks WHERE scope_type = $1 AND scope_id = $2 ORDER BY updated_at DESC`,
+        [sc.scopeType, sc.scopeId]
+      );
+      const playsRes = await ctx.db.query<PlayRow>(
+        `SELECT * FROM mod_playbook_plays WHERE scope_type = $1 AND scope_id = $2 ORDER BY updated_at DESC`,
+        [sc.scopeType, sc.scopeId]
+      );
+
+      const canSeeUnit = (unit: PlayUnit): boolean => {
+        if (sc.scopeType === 'user') return true;
+        if (sc.role === 'SPACE_ADMIN' || sc.role === 'STAFF') return true;
+        if (sc.tags.length === 0) return true;
+        const upper = sc.tags.map((t) => t.toUpperCase());
+        return upper.includes(unit);
+      };
+
+      const pbMap = new Map<string, PlaybookRecord>();
+      for (const row of pbRes.rows) {
+        const pb = mapPlaybook(row);
+        if (!canSeeUnit(pb.unit)) continue;
+        pbMap.set(pb.id, pb);
+
+        const hay = `${pb.name} ${pb.description} ${pb.season} ${pb.unit} ${pb.bookType} ${pb.sport}`.toLowerCase();
+        if (hay.includes(clean) && results.length < MAX_RESULTS) {
+          results.push({
+            id: pb.id,
+            entityType: 'playbook:book',
+            title: pb.name,
+            subtitle: [sc.spaceName ?? 'Persönlich', pb.season, pb.unit].filter(Boolean).join(' · '),
+            uri: buildPlaybookEntityUri('playbook', pb.id),
+            ...(sc.spaceId ? { spaceId: sc.spaceId } : {}),
+            badge:
+              pb.bookType === 'drillbook'
+                ? 'Drillbook'
+                : pb.bookType === 'tactics'
+                  ? 'Taktik'
+                  : 'Playbook',
+          });
+        }
+      }
+
+      for (const row of playsRes.rows) {
+        if (results.length >= MAX_RESULTS) break;
+        const play = mapPlay(row);
+        const parentPb = pbMap.get(play.playbookId);
+        if (!parentPb) continue;
+
+        const hay = `${play.name} ${play.formationName} ${play.playType ?? ''} ${play.tags.join(' ')} ${play.notes}`.toLowerCase();
+        if (hay.includes(clean)) {
+          results.push({
+            id: play.id,
+            entityType: 'playbook:play',
+            title: play.name,
+            subtitle: [parentPb.name, play.formationName].filter(Boolean).join(' · '),
+            uri: buildPlaybookEntityUri('play', play.id),
+            ...(sc.spaceId ? { spaceId: sc.spaceId } : {}),
+            badge: play.playType || 'Board',
+          });
+        }
+      }
+    }
+
+    return results;
   },
 
   async handlePublicRequest(req, db, publicCtx) {

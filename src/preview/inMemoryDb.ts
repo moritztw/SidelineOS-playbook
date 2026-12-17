@@ -101,12 +101,30 @@ interface StoredGitHubFileState {
   updated_at: string;
 }
 
+interface StoredAttachment {
+  id: string;
+  scope_type: string;
+  scope_id: string;
+  target_uri: string;
+  target_type: string;
+  target_label: string;
+  item_type: string;
+  item_id: string;
+  item_title_snapshot: string;
+  item_deleted_at: string | null;
+  sort_order: number;
+  note: string;
+  created_by: string;
+  created_at: string;
+}
+
 interface DbState {
   playbooks: StoredPlaybook[];
   formations: StoredFormation[];
   plays: StoredPlay[];
   githubSync?: StoredGitHubSync[];
   githubFileStates?: StoredGitHubFileState[];
+  attachments?: StoredAttachment[];
 }
 
 function normalizeScopeValue(raw?: string | null): string {
@@ -142,6 +160,10 @@ function normalizeLoadedState(parsed: DbState): DbState {
     githubFileStates: (parsed.githubFileStates ?? []).map((f) => ({
       ...f,
       scope_type: normalizeScopeValue(f.scope_type),
+    })),
+    attachments: (parsed.attachments ?? []).map((a) => ({
+      ...a,
+      scope_type: normalizeScopeValue(a.scope_type),
     })),
   };
 }
@@ -1345,6 +1367,158 @@ export function createInMemoryPlaybookDb(options?: {
         );
         persist();
         return { rows: [], rowCount: before - state.githubFileStates.length };
+      }
+
+      // ---- Kind-Play-IDs für Tombstone-Markierung beim Playbook-Löschen ----
+      if (
+        s.startsWith(
+          'SELECT id FROM mod_playbook_plays WHERE playbook_id = $1 AND scope_type = $2 AND scope_id = $3'
+        )
+      ) {
+        const rows = state.plays
+          .filter(
+            (p) =>
+              p.playbook_id === params[0] &&
+              p.scope_type === params[1] &&
+              p.scope_id === params[2]
+          )
+          .map((p) => ({ id: p.id }));
+        return { rows: rows as unknown as T[], rowCount: rows.length };
+      }
+
+      // ---- mod_playbook_attachments (Generische Entity-Attachments + Deleted Tombstone) ----
+      if (
+        s.startsWith(
+          'SELECT * FROM mod_playbook_attachments WHERE scope_type = $1 AND scope_id = $2 AND target_uri = $3 ORDER BY sort_order ASC, created_at ASC'
+        )
+      ) {
+        const list = state.attachments ?? [];
+        const rows = list
+          .filter(
+            (a) =>
+              a.scope_type === params[0] &&
+              a.scope_id === params[1] &&
+              a.target_uri === params[2]
+          )
+          .sort(
+            (a, b) => a.sort_order - b.sort_order || a.created_at.localeCompare(b.created_at)
+          );
+        return { rows: rows as unknown as T[], rowCount: rows.length };
+      }
+      if (
+        s.startsWith(
+          'SELECT * FROM mod_playbook_attachments WHERE id = $1 AND scope_type = $2 AND scope_id = $3'
+        )
+      ) {
+        const list = state.attachments ?? [];
+        const rows = list.filter(
+          (a) => a.id === params[0] && a.scope_type === params[1] && a.scope_id === params[2]
+        );
+        return { rows: rows as unknown as T[], rowCount: rows.length };
+      }
+      if (s.startsWith('INSERT INTO mod_playbook_attachments')) {
+        if (!state.attachments) state.attachments = [];
+        const rec: StoredAttachment = {
+          id: String(params[0]),
+          scope_type: String(params[1]),
+          scope_id: String(params[2]),
+          target_uri: String(params[3]),
+          target_type: String(params[4]),
+          target_label: String(params[5] ?? ''),
+          item_type: String(params[6]),
+          item_id: String(params[7]),
+          item_title_snapshot: String(params[8] ?? ''),
+          item_deleted_at: params[9] ? String(params[9]) : null,
+          sort_order: Number(params[10] ?? 0),
+          note: String(params[11] ?? ''),
+          created_by: String(params[12] ?? ''),
+          created_at: String(params[13]),
+        };
+        const idx = state.attachments.findIndex(
+          (a) =>
+            a.scope_type === rec.scope_type &&
+            a.scope_id === rec.scope_id &&
+            a.target_uri === rec.target_uri &&
+            a.item_type === rec.item_type &&
+            a.item_id === rec.item_id
+        );
+        if (idx >= 0) {
+          state.attachments[idx] = {
+            ...state.attachments[idx],
+            item_title_snapshot: rec.item_title_snapshot,
+            item_deleted_at: null,
+            note: rec.note,
+            target_label: rec.target_label,
+          };
+        } else {
+          state.attachments.push(rec);
+        }
+        persist();
+        return { rows: [], rowCount: 1 };
+      }
+      if (s.startsWith('UPDATE mod_playbook_attachments SET item_deleted_at = $1')) {
+        if (!state.attachments) state.attachments = [];
+        let count = 0;
+        state.attachments = state.attachments.map((a) => {
+          if (
+            a.scope_type === params[1] &&
+            a.scope_id === params[2] &&
+            a.item_type === params[3] &&
+            a.item_id === params[4] &&
+            a.item_deleted_at === null
+          ) {
+            count += 1;
+            return { ...a, item_deleted_at: String(params[0]) };
+          }
+          return a;
+        });
+        persist();
+        return { rows: [], rowCount: count };
+      }
+      if (s.startsWith('UPDATE mod_playbook_attachments SET item_title_snapshot = $1')) {
+        if (!state.attachments) state.attachments = [];
+        let count = 0;
+        state.attachments = state.attachments.map((a) => {
+          if (
+            a.scope_type === params[1] &&
+            a.scope_id === params[2] &&
+            a.item_type === params[3] &&
+            a.item_id === params[4] &&
+            a.item_deleted_at === null
+          ) {
+            count += 1;
+            return { ...a, item_title_snapshot: String(params[0]) };
+          }
+          return a;
+        });
+        persist();
+        return { rows: [], rowCount: count };
+      }
+      if (s.startsWith('UPDATE mod_playbook_attachments SET note = $1, sort_order = $2')) {
+        if (!state.attachments) state.attachments = [];
+        let count = 0;
+        state.attachments = state.attachments.map((a) => {
+          if (a.id === params[2] && a.scope_type === params[3] && a.scope_id === params[4]) {
+            count += 1;
+            return { ...a, note: String(params[0] ?? ''), sort_order: Number(params[1] ?? a.sort_order) };
+          }
+          return a;
+        });
+        persist();
+        return { rows: [], rowCount: count };
+      }
+      if (
+        s.startsWith(
+          'DELETE FROM mod_playbook_attachments WHERE id = $1 AND scope_type = $2 AND scope_id = $3'
+        )
+      ) {
+        const list = state.attachments ?? [];
+        const before = list.length;
+        state.attachments = list.filter(
+          (a) => !(a.id === params[0] && a.scope_type === params[1] && a.scope_id === params[2])
+        );
+        persist();
+        return { rows: [], rowCount: before - state.attachments.length };
       }
 
       throw new Error(`Nicht unterstützte In-Memory-SQL-Abfrage: ${s}`);

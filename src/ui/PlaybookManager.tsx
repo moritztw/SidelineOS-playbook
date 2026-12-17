@@ -6,6 +6,7 @@ import {
   Layers,
   Lock,
   Plus,
+  Presentation,
   Search,
   Trash2,
   User,
@@ -94,6 +95,7 @@ interface PlaybookManagerProps {
   workspaceLabel?: string;
   transferContext: TransferMenuContext;
   onTransferAction: (action: TransferActionId, filteredPlays?: PlayRecord[]) => void;
+  onPresent?: (targetPlays: PlayRecord[]) => void;
 }
 
 const UNIT_LABELS: Record<PlayUnit, string> = {
@@ -125,6 +127,7 @@ export function PlaybookManager({
   workspaceLabel,
   transferContext,
   onTransferAction,
+  onPresent,
 }: PlaybookManagerProps) {
   const [unitFilter, setUnitFilter] = useState<'ALL' | PlayUnit>('ALL');
   const [search, setSearch] = useState('');
@@ -676,6 +679,18 @@ export function PlaybookManager({
               </div>
 
               <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {onPresent && (
+                  <button
+                    type="button"
+                    disabled={filteredPlays.length === 0}
+                    onClick={() => onPresent(filteredPlays)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-sl-border bg-sl-surface px-3 py-1.5 text-xs font-medium text-sl-primary hover:bg-sl-elevated disabled:opacity-40 transition-colors whitespace-nowrap"
+                  >
+                    <Presentation className="h-3.5 w-3.5" />
+                    {t('presentButton')}
+                  </button>
+                )}
+
                 <TransferMenu
                   context={transferContext}
                   t={t}

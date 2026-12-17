@@ -13,6 +13,7 @@ import {
   Maximize2,
   MoreHorizontal,
   Plus,
+  Presentation,
   Redo2,
   RotateCcw,
   Save,
@@ -168,6 +169,7 @@ interface FieldEditorProps {
   }) => Promise<void>;
   transferContext: TransferMenuContext;
   onTransferAction: (action: TransferActionId, playSnapshot: PlayRecord) => void;
+  onPresent?: (playSnapshot: PlayRecord) => void;
 }
 
 export function FieldEditor({
@@ -186,6 +188,7 @@ export function FieldEditor({
   onSaveFormation,
   transferContext,
   onTransferAction,
+  onPresent,
 }: FieldEditorProps) {
   const [name, setName] = useState(play.name);
   const [formationName, setFormationName] = useState(play.formationName);
@@ -2003,6 +2006,17 @@ export function FieldEditor({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {onPresent && (
+            <button
+              type="button"
+              onClick={() => onPresent(activePlaySnapshot)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-sl-border bg-sl-surface px-3 py-1.5 text-xs font-medium text-sl-primary hover:bg-sl-elevated transition-colors whitespace-nowrap shrink-0"
+            >
+              <Presentation className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">{t('presentButton')}</span>
+            </button>
+          )}
+
           <TransferMenu
             context={transferContext}
             t={t}

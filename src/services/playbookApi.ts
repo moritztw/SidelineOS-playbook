@@ -24,6 +24,29 @@ import type {
   PublicCatalogEntry,
   ThreeWaySyncPlan,
 } from '../domain/githubSync.ts';
+import type { AttachmentItemType, PlaybookAttachmentRecord } from '../domain/attachments.ts';
+
+export interface AttachmentPickerCatalog {
+  playbooks: Array<{
+    id: string;
+    name: string;
+    bookType: BookType;
+    sport: SportId;
+    unit: PlayUnit;
+    season: string;
+    playCount: number;
+  }>;
+  plays: Array<{
+    id: string;
+    playbookId: string;
+    playbookName: string;
+    name: string;
+    formationName: string;
+    surfaceId?: string;
+    bookType?: BookType;
+    sport?: SportId;
+  }>;
+}
 
 export type PluginApiFetch = (subPfad: string, init?: RequestInit) => Promise<Response>;
 
@@ -462,6 +485,55 @@ export const playbookApi = {
     return requestJson(apiFetch, '/github/pull', {
       method: 'POST',
       body: JSON.stringify(data),
+    });
+  },
+
+  async listAttachments(
+    apiFetch: PluginApiFetch,
+    targetUri: string
+  ): Promise<{ targetUri: string; attachments: PlaybookAttachmentRecord[] }> {
+    const q = new URLSearchParams({ targetUri }).toString();
+    return requestJson(apiFetch, `/attachments?${q}`);
+  },
+
+  async listAttachmentPickerCatalog(apiFetch: PluginApiFetch): Promise<AttachmentPickerCatalog> {
+    return requestJson(apiFetch, '/attachments/picker');
+  },
+
+  async addAttachments(
+    apiFetch: PluginApiFetch,
+    data: {
+      targetUri: string;
+      targetType?: string;
+      targetLabel?: string;
+      items: Array<{ itemType: AttachmentItemType; itemId: string; note?: string }>;
+    }
+  ): Promise<{ targetUri: string; attachments: PlaybookAttachmentRecord[]; addedCount: number }> {
+    return requestJson(apiFetch, '/attachments', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  },
+
+  async updateAttachment(
+    apiFetch: PluginApiFetch,
+    attachmentId: string,
+    data: { note?: string; sortOrder?: number }
+  ): Promise<PlaybookAttachmentRecord> {
+    const res = await requestJson<{ attachment: PlaybookAttachmentRecord }>(
+      apiFetch,
+      `/attachments/${encodeURIComponent(attachmentId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(data),
+      }
+    );
+    return res.attachment;
+  },
+
+  async deleteAttachment(apiFetch: PluginApiFetch, attachmentId: string): Promise<void> {
+    await requestJson(apiFetch, `/attachments/${encodeURIComponent(attachmentId)}`, {
+      method: 'DELETE',
     });
   },
 };
