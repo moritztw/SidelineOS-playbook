@@ -376,3 +376,36 @@ test('README verweist auf AdrianMelendez/obsidian-football-playbook und Release-
   assert.match(handshake, /sidelineos-playbook-baseplays/);
   assert.match(handshake, /schemaVersion/);
 });
+
+test('Paket 6: Docs-as-Code-Standard (01–04, SVG-Logo, README v3.0 & Docs-Sync-Workflow)', async () => {
+  const docFiles = [
+    'docs/01-ueberblick.md',
+    'docs/02-bedienung.md',
+    'docs/03-integration-und-export.md',
+    'docs/04-entwicklung.md',
+  ];
+  for (let i = 0; i < docFiles.length; i += 1) {
+    const content = await fs.readFile(path.join(ROOT_DIR, docFiles[i]), 'utf8');
+    assert.match(content, /^---\n[\s\S]*plugin:\s*playbook[\s\S]*sdkVersion:\s*"3\.0"[\s\S]*---/);
+    assert.match(content, new RegExp(`order:\\s*${i + 1}`));
+    assert.match(content, /^#\s+.+/m);
+  }
+
+  const logoSvg = await fs.readFile(path.join(ROOT_DIR, 'docs/assets/playbook-logo.svg'), 'utf8');
+  assert.match(logoSvg, /<svg[^>]+viewBox="0 0 128 128"/);
+  assert.doesNotMatch(logoSvg, /<script/i);
+
+  const readme = await fs.readFile(path.join(ROOT_DIR, 'README.md'), 'utf8');
+  assert.match(readme, /docs\/assets\/playbook-logo\.svg/);
+  assert.match(readme, /docs\/01-ueberblick\.md/);
+  assert.match(readme, /docs\/04-entwicklung\.md/);
+  assert.match(readme, /SDK.*3\.0|v3\.0/i);
+
+  const docsSync = await fs.readFile(
+    path.join(ROOT_DIR, '.github/workflows/docs-sync.yml'),
+    'utf8'
+  );
+  assert.match(docsSync, /docs\/01-ueberblick\.md/);
+  assert.match(docsSync, /plugin-docs-updated/);
+});
+
