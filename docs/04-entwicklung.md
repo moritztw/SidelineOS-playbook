@@ -68,4 +68,4 @@ npm run pack:plugin
 ## Release & Docs-Sync
 
 - **Plugin-Release:** Ein Git-Tag `v3.x.y` startet `.github/workflows/release.yml` (Lint, Tests, `pack:plugin`, GitHub-Release mit `playbook.tar.gz`, `.sha256` und `plugin.json`).
-- **Docs-as-Code-Sync:** `.github/workflows/docs-sync.yml` validiert bei Änderungen an `docs/**`, `README.md` oder `plugin.json` automatisch alle Doku-Kapitel, das SVG-Logo und relative Links und kann optional per `DOCS_SYNC_TOKEN` ein `repository_dispatch`-Event an die zentrale SidelineOS-Dokumentation auslösen.
+- **Docs-as-Code-Sync:** `.github/workflows/sync-docs.yml` prüft bei Änderungen an `docs/**`, `README.md`, `plugin.json` oder `package.json` alle Doku-Kapitel und das SVG-Logo, erzeugt `meta.json` und spiegelt die Dokumentation via `DOCS_SYNC_TOKEN` nach `moritztw/SidelineOS` (`content/playbook/`).

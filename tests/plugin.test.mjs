@@ -402,10 +402,12 @@ test('Paket 6: Docs-as-Code-Standard (01–04, SVG-Logo, README v3.0 & Docs-Sync
   assert.match(readme, /SDK.*3\.0|v3\.0/i);
 
   const docsSync = await fs.readFile(
-    path.join(ROOT_DIR, '.github/workflows/docs-sync.yml'),
+    path.join(ROOT_DIR, '.github/workflows/sync-docs.yml'),
     'utf8'
   );
+  assert.match(docsSync, /DOC_SLUG:\s*playbook/);
+  assert.match(docsSync, /TARGET_REPO:\s*moritztw\/SidelineOS/);
   assert.match(docsSync, /docs\/01-ueberblick\.md/);
-  assert.match(docsSync, /plugin-docs-updated/);
+  assert.doesNotMatch(docsSync, /^\s*if:.*secrets\./m);
 });
 
