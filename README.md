@@ -55,8 +55,8 @@ npm run export:baseplays
 Die Football-Fachlogik dieses Plugins (Formations-Definitionen für 11-Man, 9-Man und 5v5 Flag, Hash-Skalierung `onHash()`, Positionsbenennung `playerNames()`, Standard-Passrouten `ROUTES`/`routePoints()`, Seiten-Spiegelung `swapSides()`/`mirroredName()` sowie Tag-Normalisierung `parseTags()`) basiert auf dem Open-Source-Projekt **[obsidian-football-playbook](https://github.com/AdrianMelendez/obsidian-football-playbook)** von **Adrián Meléndez** (veröffentlicht unter der **MIT-Lizenz**).
 
 - Original-Repository: https://github.com/AdrianMelendez/obsidian-football-playbook
-- Lizenzhinweis & vollständiger MIT-Lizenztext: siehe [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md)
+- Lizenzhinweis & vollständiger MIT-Lizenztext: siehe [`THIRD_PARTY_NOTICES.md`](https://github.com/moritztw/SidelineOS-playbook/blob/main/THIRD_PARTY_NOTICES.md)
 
 ## Lizenz
 
-Dieses Plugin steht unter der **GNU Affero General Public License v3.0 oder neuer (`AGPL-3.0-or-later`)** – siehe [`LICENSE`](./LICENSE). Übernommene MIT-Module sind in [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md) ausgewiesen.
+Dieses Plugin steht unter der **GNU Affero General Public License v3.0 oder neuer (`AGPL-3.0-or-later`)** – siehe [`LICENSE`](https://github.com/moritztw/SidelineOS-playbook/blob/main/LICENSE). Übernommene MIT-Module sind in [`THIRD_PARTY_NOTICES.md`](https://github.com/moritztw/SidelineOS-playbook/blob/main/THIRD_PARTY_NOTICES.md) ausgewiesen.

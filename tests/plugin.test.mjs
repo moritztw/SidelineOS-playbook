@@ -409,5 +409,23 @@ test('Paket 6: Docs-as-Code-Standard (01–04, SVG-Logo, README v3.0 & Docs-Sync
   assert.match(docsSync, /TARGET_REPO:\s*moritztw\/SidelineOS/);
   assert.match(docsSync, /docs\/01-ueberblick\.md/);
   assert.doesNotMatch(docsSync, /^\s*if:.*secrets\./m);
+
+  // VitePress-Dead-Link-Schutz: Jeder relative Link in README.md und docs/*.md muss innerhalb von README.md oder docs/ liegen
+  const syncedMarkdownFiles = ['README.md', ...docFiles, 'docs/AI_HANDSHAKE_BASEPLAYS.md'];
+  const linkRegex = /\]\(([^)\s]+)\)/g;
+  for (const relFile of syncedMarkdownFiles) {
+    const text = await fs.readFile(path.join(ROOT_DIR, relFile), 'utf8');
+    let match;
+    while ((match = linkRegex.exec(text)) !== null) {
+      const target = match[1].split('#')[0];
+      if (!target || /^https?:\/\//i.test(target) || target.startsWith('mailto:')) continue;
+      const resolved = path.normalize(path.join(path.dirname(relFile), target));
+      assert.ok(
+        resolved === 'README.md' || resolved.startsWith(`docs${path.sep}`),
+        `Dead Link in ${relFile}: "${target}" verweist außerhalb des gespiegelten Docs-Ordners (${resolved})`
+      );
+      await fs.access(path.join(ROOT_DIR, resolved));
+    }
+  }
 });
 

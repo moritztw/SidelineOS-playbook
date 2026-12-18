@@ -63,7 +63,7 @@ npm run pack:plugin
 2. **Exakte 6 Core-Externals:** `dist/client.js` bindet ausschließlich `react`, `react/jsx-runtime`, `react-dom`, `react-dom/client`, `lucide-react` und `zod` als Externals ein und importiert zur Laufzeit niemals `@sidelineos/plugin-sdk`.
 3. **CSS-Zero-Leak & Theme-Tokens:** Jede Regel in `dist/client.css` ist strikt auf `.playbook-plugin-root` gescoped. Es werden ausschließlich `--sl-*`-Design-Tokens verwendet (`bg-sl-surface`, `text-sl-heading`, `border-sl-border`, …) – keinerlei `slate-*`-Klassen.
 4. **Sicherheit:** Ausschließlich parametrisiertes SQL (`$1, $2, …`), serverseitige RBAC- und Statusprüfungen (`403`/`409`/`423`), strenge `sideline://`-URI-Validierung und keinerlei `dangerouslySetInnerHTML`.
-5. **Umgebungsvariablen:** Siehe [`.env.example`](../.env.example) (insbesondere `PLAYBOOK_GITHUB_SECRET` für die AES-256-GCM-Verschlüsselung gespeicherter GitHub-Tokens).
+5. **Umgebungsvariablen:** Siehe [`.env.example`](https://github.com/moritztw/SidelineOS-playbook/blob/main/.env.example) im Repository (insbesondere `PLAYBOOK_GITHUB_SECRET` für die AES-256-GCM-Verschlüsselung gespeicherter GitHub-Tokens).
 
 ## Release & Docs-Sync
 
