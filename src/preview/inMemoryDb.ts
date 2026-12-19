@@ -101,21 +101,12 @@ interface StoredGitHubFileState {
   updated_at: string;
 }
 
-interface StoredAttachment {
-  id: string;
+interface StoredPlayView {
+  user_uuid: string;
   scope_type: string;
   scope_id: string;
-  target_uri: string;
-  target_type: string;
-  target_label: string;
-  item_type: string;
-  item_id: string;
-  item_title_snapshot: string;
-  item_deleted_at: string | null;
-  sort_order: number;
-  note: string;
-  created_by: string;
-  created_at: string;
+  play_id: string;
+  viewed_at: string;
 }
 
 interface DbState {
@@ -124,7 +115,7 @@ interface DbState {
   plays: StoredPlay[];
   githubSync?: StoredGitHubSync[];
   githubFileStates?: StoredGitHubFileState[];
-  attachments?: StoredAttachment[];
+  playViews?: StoredPlayView[];
 }
 
 function normalizeScopeValue(raw?: string | null): string {
@@ -161,9 +152,9 @@ function normalizeLoadedState(parsed: DbState): DbState {
       ...f,
       scope_type: normalizeScopeValue(f.scope_type),
     })),
-    attachments: (parsed.attachments ?? []).map((a) => ({
-      ...a,
-      scope_type: normalizeScopeValue(a.scope_type),
+    playViews: (parsed.playViews ?? []).map((v) => ({
+      ...v,
+      scope_type: normalizeScopeValue(v.scope_type),
     })),
   };
 }
@@ -752,6 +743,10 @@ export function createInMemoryPlaybookDb(options?: {
           .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
         return { rows: rows as unknown as T[], rowCount: rows.length };
       }
+      if (s === 'SELECT * FROM mod_playbook_playbooks WHERE id = $1') {
+        const rows = state.playbooks.filter((r) => r.id === params[0]);
+        return { rows: rows as unknown as T[], rowCount: rows.length };
+      }
       if (
         s.startsWith(
           'SELECT * FROM mod_playbook_playbooks WHERE id = $1 AND scope_type = $2 AND scope_id = $3'
@@ -873,6 +868,16 @@ export function createInMemoryPlaybookDb(options?: {
         state.playbooks = state.playbooks.filter(
           (r) => !(r.id === params[0] && r.scope_type === params[1] && r.scope_id === params[2])
         );
+        const removedPlayIds = new Set(
+          state.plays
+            .filter(
+              (p) =>
+                p.playbook_id === params[0] &&
+                p.scope_type === params[1] &&
+                p.scope_id === params[2]
+            )
+            .map((p) => p.id)
+        );
         state.plays = state.plays.filter(
           (p) =>
             !(
@@ -881,6 +886,9 @@ export function createInMemoryPlaybookDb(options?: {
               p.scope_id === params[2]
             )
         );
+        if (state.playViews && removedPlayIds.size > 0) {
+          state.playViews = state.playViews.filter((v) => !removedPlayIds.has(v.play_id));
+        }
         persist();
         return { rows: [], rowCount: before - state.playbooks.length };
       }
@@ -918,6 +926,16 @@ export function createInMemoryPlaybookDb(options?: {
             (p) =>
               p.playbook_id === params[0] && p.scope_type === params[1] && p.scope_id === params[2]
           )
+          .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+        return { rows: rows as unknown as T[], rowCount: rows.length };
+      }
+      if (s === 'SELECT * FROM mod_playbook_plays WHERE id = $1') {
+        const rows = state.plays.filter((p) => p.id === params[0]);
+        return { rows: rows as unknown as T[], rowCount: rows.length };
+      }
+      if (s === 'SELECT * FROM mod_playbook_plays WHERE playbook_id = $1 ORDER BY updated_at DESC') {
+        const rows = state.plays
+          .filter((p) => p.playbook_id === params[0])
           .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
         return { rows: rows as unknown as T[], rowCount: rows.length };
       }
@@ -1369,156 +1387,54 @@ export function createInMemoryPlaybookDb(options?: {
         return { rows: [], rowCount: before - state.githubFileStates.length };
       }
 
-      // ---- Kind-Play-IDs für Tombstone-Markierung beim Playbook-Löschen ----
+      // ---- mod_playbook_play_views (Persönliche Ansichtshistorie für `last-viewed-play`) ----
       if (
         s.startsWith(
-          'SELECT id FROM mod_playbook_plays WHERE playbook_id = $1 AND scope_type = $2 AND scope_id = $3'
+          'SELECT * FROM mod_playbook_play_views WHERE user_uuid = $1 AND scope_type = $2 AND scope_id = $3 ORDER BY viewed_at DESC'
         )
       ) {
-        const rows = state.plays
-          .filter(
-            (p) =>
-              p.playbook_id === params[0] &&
-              p.scope_type === params[1] &&
-              p.scope_id === params[2]
-          )
-          .map((p) => ({ id: p.id }));
-        return { rows: rows as unknown as T[], rowCount: rows.length };
-      }
-
-      // ---- mod_playbook_attachments (Generische Entity-Attachments + Deleted Tombstone) ----
-      if (
-        s.startsWith(
-          'SELECT * FROM mod_playbook_attachments WHERE scope_type = $1 AND scope_id = $2 AND target_uri = $3 ORDER BY sort_order ASC, created_at ASC'
-        )
-      ) {
-        const list = state.attachments ?? [];
+        const list = state.playViews ?? [];
         const rows = list
           .filter(
-            (a) =>
-              a.scope_type === params[0] &&
-              a.scope_id === params[1] &&
-              a.target_uri === params[2]
+            (v) =>
+              v.user_uuid === params[0] &&
+              v.scope_type === params[1] &&
+              v.scope_id === params[2]
           )
-          .sort(
-            (a, b) => a.sort_order - b.sort_order || a.created_at.localeCompare(b.created_at)
-          );
+          .sort((a, b) => b.viewed_at.localeCompare(a.viewed_at))
+          .slice(0, 20);
         return { rows: rows as unknown as T[], rowCount: rows.length };
       }
-      if (
-        s.startsWith(
-          'SELECT * FROM mod_playbook_attachments WHERE id = $1 AND scope_type = $2 AND scope_id = $3'
-        )
-      ) {
-        const list = state.attachments ?? [];
-        const rows = list.filter(
-          (a) => a.id === params[0] && a.scope_type === params[1] && a.scope_id === params[2]
-        );
-        return { rows: rows as unknown as T[], rowCount: rows.length };
-      }
-      if (s.startsWith('INSERT INTO mod_playbook_attachments')) {
-        if (!state.attachments) state.attachments = [];
-        const rec: StoredAttachment = {
-          id: String(params[0]),
+      if (s.startsWith('INSERT INTO mod_playbook_play_views')) {
+        if (!state.playViews) state.playViews = [];
+        const rec: StoredPlayView = {
+          user_uuid: String(params[0]),
           scope_type: String(params[1]),
           scope_id: String(params[2]),
-          target_uri: String(params[3]),
-          target_type: String(params[4]),
-          target_label: String(params[5] ?? ''),
-          item_type: String(params[6]),
-          item_id: String(params[7]),
-          item_title_snapshot: String(params[8] ?? ''),
-          item_deleted_at: params[9] ? String(params[9]) : null,
-          sort_order: Number(params[10] ?? 0),
-          note: String(params[11] ?? ''),
-          created_by: String(params[12] ?? ''),
-          created_at: String(params[13]),
+          play_id: String(params[3]),
+          viewed_at: String(params[4]),
         };
-        const idx = state.attachments.findIndex(
-          (a) =>
-            a.scope_type === rec.scope_type &&
-            a.scope_id === rec.scope_id &&
-            a.target_uri === rec.target_uri &&
-            a.item_type === rec.item_type &&
-            a.item_id === rec.item_id
+        const idx = state.playViews.findIndex(
+          (v) =>
+            v.user_uuid === rec.user_uuid &&
+            v.scope_type === rec.scope_type &&
+            v.scope_id === rec.scope_id &&
+            v.play_id === rec.play_id
         );
         if (idx >= 0) {
-          state.attachments[idx] = {
-            ...state.attachments[idx],
-            item_title_snapshot: rec.item_title_snapshot,
-            item_deleted_at: null,
-            note: rec.note,
-            target_label: rec.target_label,
-          };
+          state.playViews[idx] = rec;
         } else {
-          state.attachments.push(rec);
+          state.playViews.push(rec);
         }
         persist();
         return { rows: [], rowCount: 1 };
       }
-      if (s.startsWith('UPDATE mod_playbook_attachments SET item_deleted_at = $1')) {
-        if (!state.attachments) state.attachments = [];
-        let count = 0;
-        state.attachments = state.attachments.map((a) => {
-          if (
-            a.scope_type === params[1] &&
-            a.scope_id === params[2] &&
-            a.item_type === params[3] &&
-            a.item_id === params[4] &&
-            a.item_deleted_at === null
-          ) {
-            count += 1;
-            return { ...a, item_deleted_at: String(params[0]) };
-          }
-          return a;
-        });
-        persist();
-        return { rows: [], rowCount: count };
-      }
-      if (s.startsWith('UPDATE mod_playbook_attachments SET item_title_snapshot = $1')) {
-        if (!state.attachments) state.attachments = [];
-        let count = 0;
-        state.attachments = state.attachments.map((a) => {
-          if (
-            a.scope_type === params[1] &&
-            a.scope_id === params[2] &&
-            a.item_type === params[3] &&
-            a.item_id === params[4] &&
-            a.item_deleted_at === null
-          ) {
-            count += 1;
-            return { ...a, item_title_snapshot: String(params[0]) };
-          }
-          return a;
-        });
-        persist();
-        return { rows: [], rowCount: count };
-      }
-      if (s.startsWith('UPDATE mod_playbook_attachments SET note = $1, sort_order = $2')) {
-        if (!state.attachments) state.attachments = [];
-        let count = 0;
-        state.attachments = state.attachments.map((a) => {
-          if (a.id === params[2] && a.scope_type === params[3] && a.scope_id === params[4]) {
-            count += 1;
-            return { ...a, note: String(params[0] ?? ''), sort_order: Number(params[1] ?? a.sort_order) };
-          }
-          return a;
-        });
-        persist();
-        return { rows: [], rowCount: count };
-      }
-      if (
-        s.startsWith(
-          'DELETE FROM mod_playbook_attachments WHERE id = $1 AND scope_type = $2 AND scope_id = $3'
-        )
-      ) {
-        const list = state.attachments ?? [];
+      if (s === 'DELETE FROM mod_playbook_play_views WHERE play_id = $1') {
+        const list = state.playViews ?? [];
         const before = list.length;
-        state.attachments = list.filter(
-          (a) => !(a.id === params[0] && a.scope_type === params[1] && a.scope_id === params[2])
-        );
+        state.playViews = list.filter((v) => v.play_id !== params[0]);
         persist();
-        return { rows: [], rowCount: before - state.attachments.length };
+        return { rows: [], rowCount: before - state.playViews.length };
       }
 
       throw new Error(`Nicht unterstützte In-Memory-SQL-Abfrage: ${s}`);

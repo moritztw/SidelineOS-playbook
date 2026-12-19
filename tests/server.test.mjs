@@ -54,10 +54,10 @@ function makeCtx(db, overrides = {}) {
     ...(overrides.grants ? { grants: overrides.grants } : {}),
     ...(overrides.metrics ? { metrics: overrides.metrics } : {}),
     user: overrides.user ?? {
-      uuid: 'user-1',
-      benutzername: 'coach',
-      vollerName: 'Coach Test',
-      email: 'coach@test.local',
+      uuid: overrides.userUuid ?? 'user-1',
+      benutzername: overrides.username ?? 'coach',
+      vollerName: overrides.username ?? 'Coach Test',
+      email: `${overrides.username ?? 'coach'}@test.local`,
       istSysadmin: false,
       preferredLocale: 'de',
       metadata: {},
@@ -1158,7 +1158,7 @@ test('Paket 4: Multi-Sport-Bücher (Drillbook & Fußball-Taktikbuch), Equipment-
   assert.equal(cloneRes.body.clonedPlays, 1);
 });
 
-test('Paket 5: Generische Entity-Attachments (Option 4B), Deleted-Tombstones, searchEntities, ctx.grants & non-blocking ctx.metrics', async () => {
+test('SDK v3.0 Entity-, Preset- & Embed-System: listPickableEntities, resolveEntities, Presets, exportEntityData, searchEntities, ctx.grants & ctx.metrics', async () => {
   const db = createInMemoryPlaybookDb();
 
   // Mock für ctx.grants und non-blocking ctx.metrics (inkl. Fehlerfall)
@@ -1261,54 +1261,198 @@ test('Paket 5: Generische Entity-Attachments (Option 4B), Deleted-Tombstones, se
   const play1Id = p1Res.body.play.id;
   const play2Id = p2Res.body.play.id;
 
-  // 2. Multi-Attach: 1 ganzes Buch + 2 einzelne Boards an Kalender-Termin anhängen
-  const eventUri = 'sideline://calendar/event/evt_practice_tue';
-  const attachRes = await backendPlugin.handleRequest(
-    req('POST', '/attachments', {
-      targetUri: eventUri,
-      targetType: 'calendar:event',
-      targetLabel: 'Dienstagstraining',
-      items: [
-        { itemType: 'playbook', itemId: pbId, note: 'Kompletter Install' },
-        { itemType: 'play', itemId: play1Id, note: 'Fokus 3rd Down' },
-        { itemType: 'play', itemId: play2Id, note: 'Goal Line Run' },
+  // 2. listPickableEntities: leere Query liefert aktuellste Items, Filter nach entityType & Unit-Tags
+  const pickAll = await backendPlugin.listPickableEntities({ query: '', limit: 20 }, staffCtx);
+  assert.ok(pickAll.some((i) => i.entityType === 'playbook' && i.id === pbId));
+  assert.ok(pickAll.some((i) => i.entityType === 'play' && i.id === play1Id));
+  assert.ok(pickAll.some((i) => i.entityType === 'play' && i.id === play2Id));
+  const pickPlayOnly = await backendPlugin.listPickableEntities(
+    { query: 'Mesh', entityType: 'play', limit: 10 },
+    staffCtx
+  );
+  assert.equal(pickPlayOnly.length, 1);
+  assert.equal(pickPlayOnly[0].uri, `sideline://playbook/play/${play1Id}`);
+
+  // Unit-Filter: DEFENSE-MEMBER sieht OFFENSE-Entities nicht im Picker
+  const defMemberCtx = makeCtx(db, {
+    userUuid: 'u-defense-1',
+    username: 'lb.marco',
+    effectiveRole: 'MEMBER',
+    userTags: ['DEFENSE'],
+  });
+  const pickDefMember = await backendPlugin.listPickableEntities({ query: '', limit: 20 }, defMemberCtx);
+  assert.equal(
+    pickDefMember.some((i) => i.id === pbId || i.id === play1Id),
+    false
+  );
+
+  // 3. resolveEntities: Batch-Auflösung, Mobile-SummaryFields, Zero-Leak FORBIDDEN & NOT_FOUND
+  const resolvedStaff = await backendPlugin.resolveEntities(
+    {
+      requests: [
+        { uri: `sideline://playbook/play/${play1Id}`, entityType: 'play', id: play1Id },
+        { uri: `sideline://playbook/playbook/${pbId}`, entityType: 'playbook', id: pbId },
+        { uri: 'sideline://playbook/play/does-not-exist', entityType: 'play', id: 'does-not-exist' },
       ],
+    },
+    staffCtx
+  );
+  assert.equal(resolvedStaff.length, 3);
+  assert.equal(resolvedStaff[0].accessible, true);
+  assert.equal(resolvedStaff[0].title, 'Mesh Rail Right');
+  assert.ok(Array.isArray(resolvedStaff[0].summaryFields) && resolvedStaff[0].summaryFields.length >= 3);
+  assert.equal(resolvedStaff[1].accessible, true);
+  assert.equal(resolvedStaff[1].title, 'Gameplan Week 3');
+  assert.equal(resolvedStaff[2].accessible, false);
+  assert.equal(resolvedStaff[2].unavailableReason, 'NOT_FOUND');
+
+  // Zero-Leak-Prüfung: DEFENSE-MEMBER darf Titel/Metadaten des OFFENSE-Plays niemals sehen
+  const resolvedForbidden = await backendPlugin.resolveEntities(
+    {
+      requests: [
+        { uri: `sideline://playbook/play/${play1Id}`, entityType: 'play', id: play1Id },
+        { uri: `sideline://playbook/playbook/${pbId}`, entityType: 'playbook', id: pbId },
+      ],
+    },
+    defMemberCtx
+  );
+  for (const item of resolvedForbidden) {
+    assert.equal(item.accessible, false);
+    assert.equal(item.title, 'Geschützter Inhalt');
+    assert.equal(item.unavailableReason, 'FORBIDDEN');
+    assert.equal(item.subtitle, undefined);
+    assert.equal(item.summaryFields, undefined);
+  }
+
+  // 4. Presets: `latest-play` & `last-viewed-play` inkl. Datenschutzregel (`viewer`-only)
+  const latestSpaceRes = await backendPlugin.resolveEntities(
+    {
+      requests: [
+        {
+          uri: 'sideline://playbook/preset/latest-play',
+          entityType: 'preset',
+          id: 'latest-play',
+          subjectMode: 'space',
+        },
+      ],
+    },
+    staffCtx
+  );
+  assert.equal(latestSpaceRes[0].accessible, true);
+  assert.ok(latestSpaceRes[0].resolvedTargetUri?.startsWith('sideline://playbook/play/'));
+
+  // Offense-MEMBER protokolliert Play-Ansicht (darf auch ohne Schreibrecht!)
+  const offMemberCtx = makeCtx(db, {
+    userUuid: 'u-offense-1',
+    username: 'wr.tim',
+    effectiveRole: 'MEMBER',
+    userTags: ['OFFENSE'],
+  });
+  const viewRes = await backendPlugin.handleRequest(
+    req('POST', `/plays/${play1Id}/view`),
+    offMemberCtx
+  );
+  assert.equal(viewRes.status, 200);
+
+  const ownLastViewed = await backendPlugin.resolveEntities(
+    {
+      requests: [
+        {
+          uri: 'sideline://playbook/preset/last-viewed-play',
+          entityType: 'preset',
+          id: 'last-viewed-play',
+          subjectMode: 'viewer',
+        },
+      ],
+    },
+    offMemberCtx
+  );
+  assert.equal(ownLastViewed[0].accessible, true);
+  assert.equal(ownLastViewed[0].title, 'Mesh Rail Right');
+  assert.equal(ownLastViewed[0].subjectMode, 'viewer');
+
+  // Datenschutz-Pflicht: Admin darf fremde View-Historie auch bei manipuliertem `member`-Kontext NICHT sehen!
+  const snoopingAdmin = await backendPlugin.resolveEntities(
+    {
+      requests: [
+        {
+          uri: 'sideline://playbook/preset/last-viewed-play',
+          entityType: 'preset',
+          id: 'last-viewed-play',
+          subjectMode: 'member',
+          subjectUserUuid: 'u-offense-1',
+        },
+      ],
+    },
+    staffCtx
+  );
+  assert.equal(snoopingAdmin[0].subjectMode, 'viewer');
+  assert.equal(snoopingAdmin[0].resolvedTargetUri, undefined);
+
+  // 5. GET /entities/embed-data & GET /plays/:id
+  const embedRes = await backendPlugin.handleRequest(
+    req('GET', '/entities/embed-data', undefined, {
+      uri: `sideline://playbook/playbook/${pbId}`,
     }),
     staffCtx
   );
-  assert.equal(attachRes.status, 201);
-  assert.equal(attachRes.body.addedCount, 3);
+  assert.equal(embedRes.status, 200);
+  assert.equal(embedRes.body.kind, 'playbook');
+  assert.equal(embedRes.body.accessible, true);
+  assert.equal(embedRes.body.plays.length, 2);
 
-  // Auch an beliebige andere Entität (Meeting) anhängbar
-  const meetingAttach = await backendPlugin.handleRequest(
-    req('POST', '/attachments', {
-      targetUri: 'sideline://meeting/session/mtg_qb_room',
-      itemType: 'play',
-      itemId: play1Id,
-      note: 'QB Read Review',
+  const embedForbidden = await backendPlugin.handleRequest(
+    req('GET', '/entities/embed-data', undefined, {
+      uri: `sideline://playbook/play/${play1Id}`,
     }),
+    defMemberCtx
+  );
+  assert.equal(embedForbidden.status, 200);
+  assert.equal(embedForbidden.body.accessible, false);
+  assert.equal(embedForbidden.body.unavailableReason, 'FORBIDDEN');
+  assert.equal(embedForbidden.body.play, undefined);
+
+  const getPlayRes = await backendPlugin.handleRequest(req('GET', `/plays/${play1Id}`), offMemberCtx);
+  assert.equal(getPlayRes.status, 200);
+  assert.equal(getPlayRes.body.play.id, play1Id);
+
+  // 6. exportEntityData (`sideline.play-diagram.v1` & `sideline.playbook-summary.v1`)
+  const playExport = await backendPlugin.exportEntityData(
+    {
+      uri: `sideline://playbook/play/${play1Id}`,
+      entityType: 'play',
+      id: play1Id,
+      schema: 'sideline.play-diagram.v1',
+    },
     staffCtx
   );
-  assert.equal(meetingAttach.status, 201);
+  assert.equal(playExport.schema, 'sideline.play-diagram.v1');
+  assert.equal(playExport.name, 'Mesh Rail Right');
 
-  // Ungültige / gefährliche URI wird mit 400 abgelehnt
-  const badUriRes = await backendPlugin.handleRequest(
-    req('POST', '/attachments', {
-      targetUri: 'javascript:alert(1)',
-      itemType: 'play',
-      itemId: play1Id,
-    }),
+  const pbExport = await backendPlugin.exportEntityData(
+    {
+      uri: `sideline://playbook/playbook/${pbId}`,
+      entityType: 'playbook',
+      id: pbId,
+      schema: 'sideline.playbook-summary.v1',
+    },
     staffCtx
   );
-  assert.equal(badUriRes.status, 400);
+  assert.equal(pbExport.schema, 'sideline.playbook-summary.v1');
+  assert.equal(pbExport.playCount, 2);
 
-  // Picker-Katalog liefert sichtbare Bücher + Boards in 1 Request
-  const pickerRes = await backendPlugin.handleRequest(req('GET', '/attachments/picker'), staffCtx);
-  assert.equal(pickerRes.status, 200);
-  assert.ok(pickerRes.body.playbooks.some((b) => b.id === pbId));
-  assert.ok(pickerRes.body.plays.some((p) => p.id === play1Id));
+  const forbiddenExport = await backendPlugin.exportEntityData(
+    {
+      uri: `sideline://playbook/play/${play1Id}`,
+      entityType: 'play',
+      id: play1Id,
+      schema: 'sideline.play-diagram.v1',
+    },
+    defMemberCtx
+  );
+  assert.equal(forbiddenExport, null);
 
-  // 3. Umbenennen aktualisiert Snapshot-Titel (und failing metric blockiert PUT nicht!)
+  // 7. Failing Metric auf PUT blockiert Speicherung nicht
   const renamePlay = await backendPlugin.handleRequest(
     req('PUT', `/plays/${play1Id}`, {
       name: 'Mesh Rail Special',
@@ -1323,57 +1467,7 @@ test('Paket 5: Generische Entity-Attachments (Option 4B), Deleted-Tombstones, se
   );
   assert.equal(renamePlay.status, 200);
 
-  // 4. Einzelnes Board löschen -> Attachment bleibt als „Gelöscht“-Tombstone sichtbar (kein toter Link!)
-  const delPlay1 = await backendPlugin.handleRequest(req('DELETE', `/plays/${play1Id}`), staffCtx);
-  assert.equal(delPlay1.status, 200);
-
-  const afterPlayDel = await backendPlugin.handleRequest(
-    req('GET', '/attachments', undefined, { targetUri: eventUri }),
-    staffCtx
-  );
-  assert.equal(afterPlayDel.status, 200);
-  assert.equal(afterPlayDel.body.attachments.length, 3);
-  const tombPlay1 = afterPlayDel.body.attachments.find((a) => a.itemId === play1Id);
-  assert.equal(tombPlay1.isDeleted, true);
-  assert.equal(tombPlay1.title, 'Mesh Rail Special');
-  assert.equal(tombPlay1.titleSnapshot, 'Mesh Rail Special');
-  assert.ok(typeof tombPlay1.deletedAt === 'string' && tombPlay1.deletedAt.length > 0);
-  assert.equal(tombPlay1.uri, null);
-
-  // 5. Gesamtes Playbook löschen -> sowohl Playbook-Attachment ALS AUCH Kind-Board-Attachment werden zu Tombstones!
-  const delPb = await backendPlugin.handleRequest(req('DELETE', `/playbooks/${pbId}`), staffCtx);
-  assert.equal(delPb.status, 200);
-
-  const afterPbDel = await backendPlugin.handleRequest(
-    req('GET', '/attachments', undefined, { targetUri: eventUri }),
-    staffCtx
-  );
-  assert.equal(afterPbDel.status, 200);
-  assert.equal(afterPbDel.body.attachments.length, 3);
-  const tombPb = afterPbDel.body.attachments.find((a) => a.itemId === pbId);
-  const tombPlay2 = afterPbDel.body.attachments.find((a) => a.itemId === play2Id);
-  assert.equal(tombPb.isDeleted, true);
-  assert.equal(tombPb.title, 'Gameplan Week 3');
-  assert.equal(tombPb.uri, null);
-  assert.equal(tombPlay2.isDeleted, true);
-  assert.equal(tombPlay2.title, 'Power Counter Weak');
-  assert.equal(tombPlay2.uri, null);
-
-  // RBAC: MEMBER darf Verknüpfung nicht entfernen (403); STAFF darf Tombstone manuell bereinigen
-  const memberCtx = makeCtx(db, { effectiveRole: 'MEMBER', userTags: ['DEFENSE'] });
-  const memberDelAtt = await backendPlugin.handleRequest(
-    req('DELETE', `/attachments/${tombPlay1.id}`),
-    memberCtx
-  );
-  assert.equal(memberDelAtt.status, 403);
-
-  const staffDelAtt = await backendPlugin.handleRequest(
-    req('DELETE', `/attachments/${tombPlay1.id}`),
-    staffCtx
-  );
-  assert.equal(staffDelAtt.status, 200);
-
-  // 6. ctx.grants Sync bei persönlichem Playbook (create -> patch shared_users -> revoke -> delete)
+  // 8. ctx.grants Sync bei persönlichem Playbook (create -> patch shared_users -> revoke -> delete)
   const userCtx = makeCtx(db, {
     scopeType: 'user',
     grants: grantsMock,
@@ -1412,7 +1506,7 @@ test('Paket 5: Generische Entity-Attachments (Option 4B), Deleted-Tombstones, se
     ['user:coach.anna']
   );
 
-  // 7. Global ⌘K searchEntities über persönlichen Bereich + Spaces (mit Unit-Filter für MEMBER)
+  // 9. Global ⌘K searchEntities über persönlichen Bereich + Spaces (kanonisch `playbook:playbook`)
   const staffSearch = await backendPlugin.searchEntities('Vault', {
     ...staffCtx,
     memberSpaces: [
@@ -1431,32 +1525,14 @@ test('Paket 5: Generische Entity-Attachments (Option 4B), Deleted-Tombstones, se
       },
     ],
   });
-  assert.ok(staffSearch.some((r) => r.id === personalPbId && r.entityType === 'playbook:book'));
-
-  // Neues Offense-Play in space-a anlegen: für STAFF auffindbar, für DEFENSE-MEMBER per Unit-Tag gefiltert
-  const searchPb = await backendPlugin.handleRequest(
-    req('POST', '/playbooks', {
-      name: 'Offense Install',
-      format: '11-man tackle',
-      unit: 'OFFENSE',
-      season: '2026',
-    }),
-    staffCtx
-  );
-  await backendPlugin.handleRequest(
-    req('POST', `/playbooks/${searchPb.body.playbook.id}/plays`, {
-      name: 'Mesh Shallow Cross',
-      side: 'offense',
-      formationName: 'Spread 2x2',
-      ballHash: 'middle',
-    }),
-    staffCtx
+  assert.ok(
+    staffSearch.some((r) => r.id === personalPbId && r.entityType === 'playbook:playbook')
   );
 
   const staffMeshSearch = await backendPlugin.searchEntities('Mesh', staffCtx);
   assert.ok(staffMeshSearch.some((r) => r.entityType === 'playbook:play'));
 
-  const defMemberMeshSearch = await backendPlugin.searchEntities('Mesh', memberCtx);
+  const defMemberMeshSearch = await backendPlugin.searchEntities('Mesh', defMemberCtx);
   assert.equal(
     defMemberMeshSearch.some((r) => r.title.toLowerCase().includes('mesh')),
     false
@@ -1470,7 +1546,6 @@ test('Paket 5: Generische Entity-Attachments (Option 4B), Deleted-Tombstones, se
   assert.ok(metricCalls.some((m) => m.key === 'playbook.created'));
   assert.ok(metricCalls.some((m) => m.key === 'play.created'));
   assert.ok(metricCalls.some((m) => m.key === 'play.saved'));
-  assert.ok(metricCalls.some((m) => m.key === 'attachment.created'));
 });
 
 

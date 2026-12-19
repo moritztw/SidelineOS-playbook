@@ -10,7 +10,7 @@ Multi-Sport-Playbook-, Drillbook- und Taktik-Editor-Plugin für [SidelineOS-Core
 
 - **[01 – Überblick & Architektur](./docs/01-ueberblick.md):** Multi-Sport-Bücher, Unified Space Model, Rollen & Schreibschutz (`403`/`409`/`423`).
 - **[02 – Bedienung & Editor-Workflow](./docs/02-bedienung.md):** 2-Tab-Sidebar (`Grafik` | `Text`), Gelenk-Abzweigungen, Drillbook-Equipment, Fußball-Taktik, Textmodule & Vollbild-Präsentation.
-- **[03 – Integrationen, Export & Entity-Attachments](./docs/03-integration-und-export.md):** Einheitliches `Import / Export`-Menü, `EntitySlot` inkl. Deleted-Tombstones, `⌘K`-Suche, `ctx.grants`, `ctx.metrics`, GitHub-Sync & `sidelineos-pdfme`.
+- **[03 – Integrationen, Export & Entity-Embed-System](./docs/03-integration-und-export.md):** Einheitliches `Import / Export`-Menü, Säule-1 `manifest.entities[]` & `EntityEmbed` (`chip`/`card`/`embed`/`stage`), dynamische Presets, `exportEntityData`, `⌘K`-Suche, `ctx.grants`, `ctx.metrics`, GitHub-Sync & `sidelineos-pdfme`.
 - **[04 – Entwicklung, Datenbankschema & Release](./docs/04-entwicklung.md):** Projektstruktur, Befehle, Core-Externals, CSS-Zero-Leak-Audit & Workflows.
 - **[AI-Handshake Base-Plays](./docs/AI_HANDSHAKE_BASEPLAYS.md):** Spezifikation & Generator für [`sidelineos-playbook-baseplays`](https://github.com/moritztw/sidelineos-playbook-baseplays).
 
@@ -20,7 +20,7 @@ Multi-Sport-Playbook-, Drillbook- und Taktik-Editor-Plugin für [SidelineOS-Core
 - **Interaktiver SVG-Editor:** Strenge 2-Tab-Sidebar (`Grafik` | `Text`), allgemeine Zeichenwerkzeuge (Pfeil, Linie, T-Linie, Text, Nr., Rechteck, Dreieck, Ellipse) mit Ecken-Handles, verschiebbaren Gelenken, Doppelklick-Gelenkeinfügung, verankerten Abzweigungen ab Gelenk inkl. Standard-Routen sowie `Entf`-Hotkey.
 - **Modulare Textbausteine & DB-First (`sidelineos-play/v2`):** Kombinierbare Blöcke (`football_meta`, `assignments`, `richtext`, `table`, `checklist`, `meta`), atomare 1-Request-Speicherung in PostgreSQL (`plugin_playbook`) und kanonisches `.play.md` (v1 & v2 kompatibel).
 - **Einheitliches `Import / Export`-Menü:** Identischer Aufbau in allen Ansichten für Browser-Druck, SVG/ZIP, 2× PNG/ZIP, `.playbook.json`, `.play.md`, `sidelineos-pdfme` v0.4.0, Klonen zwischen Workspaces, Profil-Freigabe sowie GitHub-Sync (Push/Pull & Base-Plays).
-- **SDK-v3.0-Ökosystem & Präsentation:** Generische Entity-Attachments (`EntitySlot`) mit Deleted-Item-Tombstones (kein toter Link bei gelöschten Büchern/Boards), globale `⌘K`-Suche (`searchEntities`), `ctx.grants`-Sync, non-blocking `ctx.metrics` und ablenkungsfreier Vollbild-Präsentationsmodus.
+- **SDK-v3.0-Ökosystem & Präsentation:** Einheitliches Entity-, Preset- & Embed-System (`manifest.entities[]`, `EntityEmbed` in `chip`/`card`/`embed`/`stage`, Presets `latest-play` & `last-viewed-play`, `exportEntityData`), globale `⌘K`-Suche (`searchEntities`), `ctx.grants`-Sync, non-blocking `ctx.metrics` und ablenkungsfreier Vollbild-Präsentationsmodus.
 
 ## Entwicklung & Build
 

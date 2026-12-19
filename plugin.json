@@ -14,7 +14,8 @@
     "grants:manage",
     "metrics:emit",
     "ui:profile-tab",
-    "ui:entity-slot"
+    "ui:entity-embed",
+    "entities:data-export"
   ],
   "profileTabs": [
     {
@@ -23,27 +24,77 @@
       "routeSegment": "playbooks"
     }
   ],
-  "entitySlots": [
+  "entities": [
     {
-      "id": "calendar-playbooks",
-      "targetEntityType": "calendar:event",
-      "label": "Playbooks & Boards",
-      "labelEn": "Playbooks & Boards",
-      "order": 40,
-      "placement": "card"
+      "type": "play",
+      "kind": "item",
+      "label": "Play",
+      "pluralLabel": "Plays",
+      "description": "Einzelner Spielzug oder Drill mit Diagramm, Routen und Coaching-Notizen.",
+      "icon": "book-open",
+      "modes": ["chip", "card", "embed", "stage"],
+      "scopes": ["user", "space"],
+      "pickerEnabled": true,
+      "pinnableToHome": true,
+      "supportsLiveSync": true,
+      "quickCreate": {
+        "label": "Neues Play erstellen",
+        "routeSegment": "editor"
+      },
+      "dataSchemas": ["sideline.play-diagram.v1"]
     },
     {
-      "id": "generic-playbooks",
-      "targetEntityType": "*",
-      "label": "Playbooks & Boards",
-      "labelEn": "Playbooks & Boards",
-      "order": 60,
-      "placement": "card"
+      "type": "playbook",
+      "kind": "item",
+      "label": "Playbook",
+      "pluralLabel": "Playbooks",
+      "description": "Sammlung aus Plays, Drills oder Taktik-Boards inkl. Folien-Ansicht.",
+      "icon": "layers",
+      "modes": ["chip", "card", "embed", "stage"],
+      "scopes": ["user", "space"],
+      "pickerEnabled": true,
+      "pinnableToHome": true,
+      "supportsLiveSync": true,
+      "quickCreate": {
+        "label": "Neues Playbook erstellen",
+        "routeSegment": "playbooks"
+      },
+      "dataSchemas": ["sideline.playbook-summary.v1"]
+    },
+    {
+      "type": "preset",
+      "presetId": "latest-play",
+      "kind": "preset",
+      "label": "Neuestes Play",
+      "description": "Zeigt das zuletzt bearbeitete oder erstellte Play im gewählten Bezugskontext.",
+      "icon": "book-open",
+      "modes": ["card", "embed"],
+      "scopes": ["user", "space"],
+      "pinnableToHome": true,
+      "defaultPinned": true,
+      "defaultSpan": "half",
+      "allowedSubjectModes": ["space", "viewer", "pin_creator", "member"],
+      "defaultSubjectMode": "space"
+    },
+    {
+      "type": "preset",
+      "presetId": "last-viewed-play",
+      "kind": "preset",
+      "label": "Zuletzt angesehenes Play",
+      "description": "Persönlicher Schnellzugriff auf deinen zuletzt geöffneten Spielzug.",
+      "icon": "clock",
+      "modes": ["card", "embed"],
+      "scopes": ["user", "space"],
+      "pinnableToHome": true,
+      "defaultPinned": false,
+      "defaultSpan": "half",
+      "allowedSubjectModes": ["viewer"],
+      "defaultSubjectMode": "viewer"
     }
   ],
   "entityRoutes": [
     {
-      "entityType": "playbook:book",
+      "entityType": "playbook:playbook",
       "routeTemplate": "playbooks?bookId=:id"
     },
     {

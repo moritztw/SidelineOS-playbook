@@ -20,6 +20,8 @@ const GUELTIGE_PERMISSIONS = new Set([
   'ui:home-widget',
   'ui:profile-tab',
   'ui:entity-slot',
+  'ui:entity-embed',
+  'entities:data-export',
   'ui:account-panel',
   'ui:space-panel',
   'ui:system-panel',
@@ -96,13 +98,14 @@ test('plugin.json erfüllt alle Validierungsregeln von SidelineOS-Core (SDK v3.0
     'grants:manage',
     'metrics:emit',
     'ui:profile-tab',
-    'ui:entity-slot',
+    'ui:entity-embed',
+    'entities:data-export',
   ]);
   for (const perm of manifest.permissions) {
     assert.ok(GUELTIGE_PERMISSIONS.has(perm), `Unbekannte SDK-v3-Permission: ${perm}`);
   }
 
-  // Top-level profileTabs, entitySlots & entityRoutes (SDK v3.0)
+  // Top-level profileTabs, entities (Säule 1) & entityRoutes (SDK v3.0)
   assert.deepEqual(manifest.profileTabs, [
     {
       id: 'playbooks',
@@ -110,11 +113,31 @@ test('plugin.json erfüllt alle Validierungsregeln von SidelineOS-Core (SDK v3.0
       routeSegment: 'playbooks',
     },
   ]);
-  assert.ok(Array.isArray(manifest.entitySlots) && manifest.entitySlots.length >= 2);
-  assert.ok(manifest.entitySlots.some((s) => s.targetEntityType === 'calendar:event'));
-  assert.ok(manifest.entitySlots.some((s) => s.targetEntityType === '*'));
+  assert.equal(manifest.entitySlots, undefined);
+  assert.ok(Array.isArray(manifest.entities) && manifest.entities.length === 4);
+  assert.ok(manifest.entities.length <= 24);
+
+  const playEntity = manifest.entities.find((e) => e.kind === 'item' && e.type === 'play');
+  const playbookEntity = manifest.entities.find((e) => e.kind === 'item' && e.type === 'playbook');
+  const latestPreset = manifest.entities.find(
+    (e) => e.kind === 'preset' && e.presetId === 'latest-play'
+  );
+  const lastViewedPreset = manifest.entities.find(
+    (e) => e.kind === 'preset' && e.presetId === 'last-viewed-play'
+  );
+  assert.ok(playEntity && playbookEntity && latestPreset && lastViewedPreset);
+  assert.deepEqual(playEntity.modes, ['chip', 'card', 'embed', 'stage']);
+  assert.equal(playEntity.supportsLiveSync, true);
+  assert.deepEqual(playEntity.dataSchemas, ['sideline.play-diagram.v1']);
+  assert.deepEqual(playbookEntity.modes, ['chip', 'card', 'embed', 'stage']);
+  assert.equal(playbookEntity.supportsLiveSync, true);
+  assert.deepEqual(playbookEntity.dataSchemas, ['sideline.playbook-summary.v1']);
+  assert.deepEqual(latestPreset.allowedSubjectModes, ['space', 'viewer', 'pin_creator', 'member']);
+  assert.deepEqual(lastViewedPreset.allowedSubjectModes, ['viewer']);
+  assert.equal(lastViewedPreset.defaultSubjectMode, 'viewer');
+
   assert.ok(Array.isArray(manifest.entityRoutes) && manifest.entityRoutes.length >= 2);
-  assert.ok(manifest.entityRoutes.some((r) => r.entityType === 'playbook:book'));
+  assert.ok(manifest.entityRoutes.some((r) => r.entityType === 'playbook:playbook'));
   assert.ok(manifest.entityRoutes.some((r) => r.entityType === 'playbook:play'));
 
   // Navigation inkl. section, scopes ['user', 'space'] & layout 'wide'
@@ -160,7 +183,7 @@ test('dist/client.js ist ein gültiges SDK-v3.0-ESM-Bundle mit Core-Externals un
   assert.match(bundleCode, /\btext-sl-muted\b/);
   assert.match(bundleCode, /\bHauptAnsicht\b/);
   assert.match(bundleCode, /\bProfileTab\b/);
-  assert.match(bundleCode, /\bEntitySlot\b/);
+  assert.match(bundleCode, /\bEntityEmbed\b/);
   assert.match(bundleCode, /export\s*\{[\s\S]*default[\s\S]*\}/);
 
   const clientCss = await fs.readFile(path.join(ROOT_DIR, 'dist/client.css'), 'utf8');
@@ -218,7 +241,7 @@ test('dist/client.js ist ein gültiges SDK-v3.0-ESM-Bundle mit Core-Externals un
   );
 });
 
-test('dist/server.js exportiert gültiges SDK-v3.0-BackendPlugin inkl. prüfsummengleicher SQL-Migrationen 001–005', async () => {
+test('dist/server.js exportiert gültiges SDK-v3.0-BackendPlugin inkl. prüfsummengleicher SQL-Migrationen 001–006', async () => {
   const serverBundle = await fs.readFile(path.join(ROOT_DIR, 'dist/server.js'), 'utf8');
   assert.doesNotMatch(
     serverBundle,
@@ -233,6 +256,9 @@ test('dist/server.js exportiert gültiges SDK-v3.0-BackendPlugin inkl. prüfsumm
   assert.equal(typeof plugin.handleRequest, 'function');
   assert.equal(typeof plugin.handlePublicRequest, 'function');
   assert.equal(typeof plugin.searchEntities, 'function');
+  assert.equal(typeof plugin.listPickableEntities, 'function');
+  assert.equal(typeof plugin.resolveEntities, 'function');
+  assert.equal(typeof plugin.exportEntityData, 'function');
 
   const mig001 = await fs.readFile(path.join(ROOT_DIR, 'migrations/001_playbook_init.sql'), 'utf8');
   const mig002 = await fs.readFile(path.join(ROOT_DIR, 'migrations/002_playbook_v2_metadata.sql'), 'utf8');
@@ -240,6 +266,10 @@ test('dist/server.js exportiert gültiges SDK-v3.0-BackendPlugin inkl. prüfsumm
   const mig004 = await fs.readFile(path.join(ROOT_DIR, 'migrations/004_github_sync.sql'), 'utf8');
   const mig005 = await fs.readFile(
     path.join(ROOT_DIR, 'migrations/005_sdk_v3_spaces_and_boards.sql'),
+    'utf8'
+  );
+  const mig006 = await fs.readFile(
+    path.join(ROOT_DIR, 'migrations/006_entity_views.sql'),
     'utf8'
   );
   assert.match(mig001, /CREATE TABLE IF NOT EXISTS mod_playbook_playbooks/);
@@ -250,8 +280,7 @@ test('dist/server.js exportiert gültiges SDK-v3.0-BackendPlugin inkl. prüfsumm
   assert.match(mig004, /CREATE TABLE IF NOT EXISTS mod_playbook_github_sync/);
   assert.match(mig004, /CREATE TABLE IF NOT EXISTS mod_playbook_github_file_state/);
   assert.match(mig005, /SET scope_type = 'space'/);
-  assert.match(mig005, /CREATE TABLE IF NOT EXISTS mod_playbook_attachments/);
-  assert.match(mig005, /item_deleted_at TIMESTAMPTZ/);
+  assert.match(mig006, /CREATE TABLE IF NOT EXISTS mod_playbook_play_views/);
 
   assert.ok(Array.isArray(plugin.migrations), 'backendPlugin.migrations muss für Core v0.3.0 gesetzt sein');
   assert.deepEqual(
@@ -262,11 +291,12 @@ test('dist/server.js exportiert gültiges SDK-v3.0-BackendPlugin inkl. prüfsumm
       '003_playbook_multiscope.sql',
       '004_github_sync.sql',
       '005_sdk_v3_spaces_and_boards.sql',
+      '006_entity_views.sql',
     ]
   );
 
   const sha256 = (value) => crypto.createHash('sha256').update(value).digest('hex');
-  const expectedFiles = [mig001, mig002, mig003, mig004, mig005];
+  const expectedFiles = [mig001, mig002, mig003, mig004, mig005, mig006];
   for (let i = 0; i < expectedFiles.length; i += 1) {
     assert.equal(
       sha256(plugin.migrations[i].sql),
@@ -276,7 +306,7 @@ test('dist/server.js exportiert gültiges SDK-v3.0-BackendPlugin inkl. prüfsumm
   }
 });
 
-test('src/sdk.d.ts bildet den vollständigen SDK-v3.0-Vertrag (Space, Grants, Metrics, EntitySlot, searchEntities) ab', async () => {
+test('src/sdk.d.ts bildet den vollständigen SDK-v3.0-Vertrag (Space, Grants, Metrics, EntityEmbed, Entity-Hooks) ab', async () => {
   const sdkTypes = await fs.readFile(path.join(ROOT_DIR, 'src/sdk.d.ts'), 'utf8');
   assert.match(sdkTypes, /SIDELINE_SDK_VERSION:\s*'3\.0'/);
   assert.match(sdkTypes, /type SpaceRolle = 'SPACE_ADMIN' \| 'STAFF' \| 'MEMBER' \| 'GUEST'/);
@@ -287,17 +317,24 @@ test('src/sdk.d.ts bildet den vollständigen SDK-v3.0-Vertrag (Space, Grants, Me
   assert.match(sdkTypes, /interface MemberSpaceSummary/);
   assert.match(sdkTypes, /interface PluginGrantsScope/);
   assert.match(sdkTypes, /interface PluginMetricsScope/);
-  assert.match(sdkTypes, /interface PluginEntitySlotProps/);
+  assert.match(sdkTypes, /interface PluginEntityDef/);
+  assert.match(sdkTypes, /interface EntityEmbedProps/);
+  assert.match(sdkTypes, /interface EntityLiveSession/);
+  assert.match(sdkTypes, /interface PickableEntityItem/);
+  assert.match(sdkTypes, /interface ResolvedEntitySummary/);
   assert.match(sdkTypes, /effectiveRole:\s*SpaceRolle \| null/);
   assert.match(sdkTypes, /userTags:\s*string\[\]/);
   assert.match(sdkTypes, /isReadOnly:\s*boolean/);
   assert.match(sdkTypes, /searchEntities\?:/);
-  assert.match(sdkTypes, /EntitySlot\?:\s*ComponentType<PluginEntitySlotProps>/);
+  assert.match(sdkTypes, /listPickableEntities\?:/);
+  assert.match(sdkTypes, /resolveEntities\?:/);
+  assert.match(sdkTypes, /exportEntityData\?:/);
+  assert.match(sdkTypes, /EntityEmbed\?:\s*ComponentType<EntityEmbedProps>/);
   assert.match(sdkTypes, /function definierePlugin/);
   assert.match(sdkTypes, /function definiereBackendPlugin/);
 });
 
-test('Release-Packaging erzeugt valides USTAR .tar.gz mit plugin.json und allen fünf SQL-Migrationen', async () => {
+test('Release-Packaging erzeugt valides USTAR .tar.gz mit plugin.json und allen sechs SQL-Migrationen', async () => {
   const { erzeugeTarGzBuffer } = await import(path.join(ROOT_DIR, 'scripts/pack.mjs'));
   const manifestBuf = await fs.readFile(path.join(ROOT_DIR, 'plugin.json'));
   const clientBuf = await fs.readFile(path.join(ROOT_DIR, 'dist/client.js'));
@@ -309,6 +346,7 @@ test('Release-Packaging erzeugt valides USTAR .tar.gz mit plugin.json und allen 
   const mig005Buf = await fs.readFile(
     path.join(ROOT_DIR, 'migrations/005_sdk_v3_spaces_and_boards.sql')
   );
+  const mig006Buf = await fs.readFile(path.join(ROOT_DIR, 'migrations/006_entity_views.sql'));
 
   const gz = erzeugeTarGzBuffer({
     'plugin.json': manifestBuf,
@@ -319,6 +357,7 @@ test('Release-Packaging erzeugt valides USTAR .tar.gz mit plugin.json und allen 
     'migrations/003_playbook_multiscope.sql': mig003Buf,
     'migrations/004_github_sync.sql': mig004Buf,
     'migrations/005_sdk_v3_spaces_and_boards.sql': mig005Buf,
+    'migrations/006_entity_views.sql': mig006Buf,
   });
 
   const sha = crypto.createHash('sha256').update(gz).digest('hex');
@@ -353,6 +392,7 @@ test('Release-Packaging erzeugt valides USTAR .tar.gz mit plugin.json und allen 
     'migrations/003_playbook_multiscope.sql',
     'migrations/004_github_sync.sql',
     'migrations/005_sdk_v3_spaces_and_boards.sql',
+    'migrations/006_entity_views.sql',
   ]);
 });
 

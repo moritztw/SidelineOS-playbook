@@ -187,6 +187,8 @@ declare module '@sidelineos/plugin-sdk' {
     | 'ui:home-widget'
     | 'ui:profile-tab'
     | 'ui:entity-slot'
+    | 'ui:entity-embed'
+    | 'entities:data-export'
     | 'ui:account-panel'
     | 'ui:space-panel'
     | 'ui:system-panel';
@@ -250,6 +252,37 @@ declare module '@sidelineos/plugin-sdk' {
     routeSegment: string;
   }
 
+  export type EntityDisplayMode = 'chip' | 'card' | 'embed' | 'stage';
+  export type EntityPresetSubjectMode = 'viewer' | 'space' | 'pin_creator' | 'member';
+  export type PluginEntityKind = 'item' | 'preset';
+  export type EntitySlotRegion = 'badge' | 'header-action' | 'sidebar' | 'panel' | 'tab';
+
+  export interface PluginEntityQuickCreateDef {
+    label: string;
+    routeSegment: string;
+  }
+
+  export interface PluginEntityDef {
+    type: string;
+    kind: PluginEntityKind;
+    presetId?: string;
+    label: string;
+    pluralLabel?: string;
+    description?: string;
+    icon?: PluginIconName;
+    modes: EntityDisplayMode[];
+    scopes: ScopeTyp[];
+    pickerEnabled?: boolean;
+    pinnableToHome?: boolean;
+    defaultPinned?: boolean;
+    defaultSpan?: 'half' | 'full';
+    supportsLiveSync?: boolean;
+    quickCreate?: PluginEntityQuickCreateDef;
+    dataSchemas?: string[];
+    allowedSubjectModes?: EntityPresetSubjectMode[];
+    defaultSubjectMode?: EntityPresetSubjectMode;
+  }
+
   export interface PluginEntitySlotDef {
     id: string;
     targetEntityType: string;
@@ -257,6 +290,7 @@ declare module '@sidelineos/plugin-sdk' {
     labelEn?: string;
     order?: number;
     placement?: 'tab' | 'card';
+    region?: EntitySlotRegion;
   }
 
   export interface PluginEntityRouteDef {
@@ -304,6 +338,7 @@ declare module '@sidelineos/plugin-sdk' {
     themes?: PluginThemePreset[];
     widgets?: PluginHomeWidgetDef[];
     profileTabs?: PluginProfileTabDef[];
+    entities?: PluginEntityDef[];
     entitySlots?: PluginEntitySlotDef[];
     entityRoutes?: PluginEntityRouteDef[];
     publicRoutes?: PluginPublicRouteDef[];
@@ -413,6 +448,62 @@ declare module '@sidelineos/plugin-sdk' {
     badge?: string;
   }
 
+  export interface EntitySummaryField {
+    label: string;
+    value: string;
+  }
+
+  export interface PickableEntityItem {
+    uri: string;
+    pluginId?: PluginId;
+    entityType: string;
+    id: string;
+    title: string;
+    subtitle?: string;
+    badge?: string;
+    icon?: PluginIconName;
+    thumbnailUrl?: string;
+    accentColor?: string;
+    spaceId?: string | null;
+    updatedAt?: string;
+    dataSchemas?: string[];
+  }
+
+  export interface EntityResolveRequestItem {
+    uri: string;
+    entityType: string;
+    id: string;
+    config?: Record<string, unknown>;
+    subjectMode?: EntityPresetSubjectMode;
+    subjectUserUuid?: string | null;
+  }
+
+  export interface ResolvedEntitySummary {
+    uri: string;
+    pluginId: PluginId;
+    entityType: string;
+    id: string;
+    accessible: boolean;
+    title: string;
+    subtitle?: string;
+    badge?: string;
+    icon?: PluginIconName;
+    thumbnailUrl?: string;
+    accentColor?: string;
+    summaryFields?: EntitySummaryField[];
+    unavailableReason?: 'FORBIDDEN' | 'NOT_FOUND' | 'UNAVAILABLE';
+    resolvedTargetUri?: string;
+    subjectMode?: EntityPresetSubjectMode;
+    updatedAt?: string;
+  }
+
+  export interface EntityLiveSession {
+    sessionId: string;
+    role: 'presenter' | 'spectator';
+    state: Record<string, unknown>;
+    onStateChange?: (patch: Record<string, unknown>) => void;
+  }
+
   export interface NotificationPayload {
     eventType: string;
     title: string;
@@ -450,6 +541,29 @@ declare module '@sidelineos/plugin-sdk' {
       entityUri: string;
       entityMeta?: Record<string, unknown>;
       placement?: 'tab' | 'card';
+      region?: EntitySlotRegion;
+    }) => ReactNode;
+    renderEntityAttachments?: (options: {
+      sourceUri: string;
+      spaceId?: string | null;
+      title?: string;
+      addButtonLabel?: string;
+      allowedKinds?: PluginEntityKind[];
+      editable?: boolean;
+    }) => ReactNode;
+    openEntityPicker?: (options: {
+      title?: string;
+      allowedKinds?: PluginEntityKind[];
+      allowedEntityTypes?: string[];
+      requiredDataSchema?: string;
+      multiple?: boolean;
+      onSelect: (items: PickableEntityItem[]) => void;
+    }) => void;
+    renderEntity?: (options: {
+      uri: string;
+      mode: EntityDisplayMode;
+      config?: Record<string, unknown>;
+      liveSession?: EntityLiveSession;
     }) => ReactNode;
     locale: UnterstuetzteSprache;
     apiBaseUrl: string;
@@ -505,6 +619,20 @@ declare module '@sidelineos/plugin-sdk' {
     onContextRefresh: () => Promise<void>;
   }
 
+  export interface EntityEmbedProps {
+    uri: string;
+    entityType: string;
+    id: string;
+    mode: EntityDisplayMode;
+    summary?: ResolvedEntitySummary | null;
+    config?: Record<string, unknown>;
+    subjectMode?: EntityPresetSubjectMode;
+    subjectUserUuid?: string | null;
+    liveSession?: EntityLiveSession;
+    onOpen?: (uri: string) => void;
+    ctx: PluginLaufzeitKontext;
+  }
+
   export interface SidelinePlugin {
     manifest: PluginManifest;
     HauptAnsicht?: ComponentType<PluginAnsichtProps>;
@@ -512,6 +640,7 @@ declare module '@sidelineos/plugin-sdk' {
     HomeWidget?: ComponentType<PluginHomeWidgetProps>;
     ProfileTab?: ComponentType<PluginProfileTabProps>;
     EntitySlot?: ComponentType<PluginEntitySlotProps>;
+    EntityEmbed?: ComponentType<EntityEmbedProps>;
     OeffentlicheRouteAnsicht?: ComponentType<PluginPublicRouteProps>;
     GuestAnsicht?: ComponentType<PluginGuestViewProps>;
     SettingsPanel?: ComponentType<PluginSettingsPanelProps>;
@@ -583,6 +712,20 @@ declare module '@sidelineos/plugin-sdk' {
     }) => Promise<{ url: string; key: string; expiresIn: number }>;
   }
 
+  export interface PluginEntityHookKontext {
+    pluginId: PluginId;
+    manifest: PluginManifest;
+    db: PluginDbScope;
+    user: BenutzerKonto;
+    activeScope: ActiveScope;
+    space: SpaceKontext | null;
+    effectiveRole?: SpaceRolle | null;
+    userTags?: string[];
+    memberSpaces: readonly MemberSpaceSummary[];
+    grants?: PluginGrantsScope;
+    locale?: UnterstuetzteSprache;
+  }
+
   export interface SidelineBackendPlugin {
     manifest: PluginManifest;
     migrations?: PluginSqlMigration[];
@@ -597,19 +740,35 @@ declare module '@sidelineos/plugin-sdk' {
     ) => Promise<PluginBackendAntwort>;
     searchEntities?: (
       query: string,
-      ctx: {
-        pluginId: PluginId;
-        manifest: PluginManifest;
-        db: PluginDbScope;
-        user: BenutzerKonto;
-        activeScope: ActiveScope;
-        space: SpaceKontext | null;
-        memberSpaces: readonly MemberSpaceSummary[];
-        grants?: PluginGrantsScope;
-      }
+      ctx: PluginEntityHookKontext
     ) => Promise<readonly PluginSearchResultItem[]>;
+    listPickableEntities?: (
+      params: { query: string; entityType?: string; limit: number },
+      ctx: PluginEntityHookKontext
+    ) => Promise<readonly PickableEntityItem[]>;
+    resolveEntities?: (
+      params: { requests: readonly EntityResolveRequestItem[] },
+      ctx: PluginEntityHookKontext
+    ) => Promise<readonly ResolvedEntitySummary[]>;
+    exportEntityData?: (
+      params: { uri: string; entityType: string; id: string; schema: string },
+      ctx: PluginEntityHookKontext
+    ) => Promise<Record<string, unknown> | null>;
   }
 
+  export function baueHomeSourceUri(scopeType: ScopeTyp, scopeId: string): string;
+  export function parseSidelineUri(uri: string): {
+    originInstance?: string;
+    pluginId: string;
+    entityType: string;
+    id: string;
+  } | null;
+  export function formatSidelineUri(parts: {
+    originInstance?: string;
+    pluginId: string;
+    entityType: string;
+    id: string;
+  }): string;
   export function definierePlugin(plugin: SidelinePlugin): SidelinePlugin;
   export function definiereBackendPlugin(plugin: SidelineBackendPlugin): SidelineBackendPlugin;
 }

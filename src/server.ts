@@ -1,11 +1,16 @@
 import type {
+  EntityPresetSubjectMode,
+  EntityResolveRequestItem,
+  PickableEntityItem,
   PluginBackendAnfrage,
   PluginBackendAntwort,
   PluginBackendKontext,
+  PluginEntityHookKontext,
   PluginManifest,
   PluginPublicKontext,
   PluginSearchResultItem,
   PrincipalRef,
+  ResolvedEntitySummary,
   SidelineBackendPlugin,
 } from '@sidelineos/plugin-sdk';
 import manifest from '../plugin.json' with { type: 'json' };
@@ -14,18 +19,25 @@ import sql002PlaybookV2Metadata from '../migrations/002_playbook_v2_metadata.sql
 import sql003PlaybookMultiscope from '../migrations/003_playbook_multiscope.sql';
 import sql004GithubSync from '../migrations/004_github_sync.sql';
 import sql005SdkV3SpacesAndBoards from '../migrations/005_sdk_v3_spaces_and_boards.sql';
+import sql006EntityViews from '../migrations/006_entity_views.sql';
 import { handleGitHubRoutes } from './services/githubRoutes.ts';
 import {
+  PLAY_DIAGRAM_SCHEMA,
+  PLAYBOOK_PLUGIN_ID,
+  PLAYBOOK_SUMMARY_SCHEMA,
+  PRESET_LAST_VIEWED_PLAY,
+  PRESET_LATEST_PLAY,
+  bookTypeLabel,
+  buildEmptyPresetSummary,
+  buildPlaySummary,
   buildPlaybookEntityUri,
-  deriveTargetTypeFromUri,
-  normalizeTargetUri,
-  resolveAttachmentRecord,
-  sanitizeAttachmentItemType,
-  type AttachmentItemType,
-  type AttachmentLiveItemMeta,
-  type AttachmentRowInput,
-  type PlaybookAttachmentRecord,
-} from './domain/attachments.ts';
+  buildPlaybookSummary,
+  buildUnavailableSummary,
+  exportPlayDiagramData,
+  exportPlaybookSummaryData,
+  parsePlaybookEntityUri,
+  resolveEffectivePresetSubjectMode,
+} from './domain/entities.ts';
 import { sanitizeBlocks } from './domain/blocks.ts';
 import {
   buildInitialDiagram,
@@ -151,6 +163,23 @@ interface PlayRow {
   created_by: string;
   created_at: string;
   updated_at: string;
+}
+
+interface PlayViewRow {
+  user_uuid: string;
+  scope_type: string;
+  scope_id: string;
+  play_id: string;
+  viewed_at: string;
+}
+
+interface AccessibleScopeEntry {
+  scopeType: PlaybookScopeType;
+  scopeId: string;
+  spaceId?: string;
+  spaceName?: string;
+  role: string | null;
+  tags: string[];
 }
 
 interface ResolvedScope {
@@ -762,6 +791,400 @@ async function syncPlaybookGrants(
   }
 }
 
+function canSeeUnitWithRoleTags(
+  scopeType: PlaybookScopeType,
+  role: string | null | undefined,
+  tags: readonly string[] | undefined,
+  unit: PlayUnit
+): boolean {
+  if (scopeType === 'user') return true;
+  if (role === 'SPACE_ADMIN' || role === 'STAFF') return true;
+  if (!Array.isArray(tags) || tags.length === 0) return true;
+
+  const normalized = tags.map((g) => g.trim().toUpperCase().replace(/[\s-]+/g, '_'));
+  const erkannteUnits = new Set<PlayUnit>();
+  for (const grp of normalized) {
+    if (grp === 'OFFENSE' || grp.includes('OFFENSE')) erkannteUnits.add('OFFENSE');
+    if (grp === 'DEFENSE' || grp.includes('DEFENSE')) erkannteUnits.add('DEFENSE');
+    if (grp === 'SPECIAL_TEAMS' || grp.includes('SPECIAL')) erkannteUnits.add('SPECIAL_TEAMS');
+  }
+  if (erkannteUnits.size === 0) return true;
+  return erkannteUnits.has(unit);
+}
+
+function collectAccessibleScopes(ctx: PluginEntityHookKontext): AccessibleScopeEntry[] {
+  const entries: AccessibleScopeEntry[] = [];
+  const seen = new Set<string>();
+
+  if (ctx.user?.uuid) {
+    seen.add(`user:${ctx.user.uuid}`);
+    entries.push({
+      scopeType: 'user',
+      scopeId: ctx.user.uuid,
+      role: 'SPACE_ADMIN',
+      tags: [],
+    });
+  }
+  if (ctx.space?.id && !seen.has(`space:${ctx.space.id}`)) {
+    const matched = (ctx.memberSpaces ?? []).find((m) => m.spaceId === ctx.space?.id);
+    seen.add(`space:${ctx.space.id}`);
+    entries.push({
+      scopeType: 'space',
+      scopeId: ctx.space.id,
+      spaceId: ctx.space.id,
+      spaceName: ctx.space.name,
+      role: matched?.effectiveRole ?? ctx.effectiveRole ?? null,
+      tags: matched?.tags ?? ctx.userTags ?? [],
+    });
+  }
+  for (const ms of ctx.memberSpaces ?? []) {
+    const k = `space:${ms.spaceId}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    entries.push({
+      scopeType: 'space',
+      scopeId: ms.spaceId,
+      spaceId: ms.spaceId,
+      spaceName: ms.name,
+      role: ms.effectiveRole ?? null,
+      tags: ms.tags ?? [],
+    });
+  }
+  return entries;
+}
+
+function resolveActiveEntityScope(ctx: PluginEntityHookKontext): AccessibleScopeEntry | null {
+  if (ctx.activeScope?.type === 'user' && ctx.user?.uuid) {
+    return {
+      scopeType: 'user',
+      scopeId: ctx.user.uuid,
+      role: 'SPACE_ADMIN',
+      tags: [],
+    };
+  }
+  const activeSpaceId = ctx.activeScope?.spaceId ?? ctx.space?.id;
+  if (activeSpaceId) {
+    const matched = (ctx.memberSpaces ?? []).find((m) => m.spaceId === activeSpaceId);
+    const spaceName = ctx.space?.id === activeSpaceId ? ctx.space.name : matched?.name;
+    return {
+      scopeType: 'space',
+      scopeId: activeSpaceId,
+      spaceId: activeSpaceId,
+      spaceName,
+      role: matched?.effectiveRole ?? (ctx.space?.id === activeSpaceId ? ctx.effectiveRole ?? null : null),
+      tags: matched?.tags ?? (ctx.space?.id === activeSpaceId ? ctx.userTags ?? [] : []),
+    };
+  }
+  if (ctx.user?.uuid) {
+    return {
+      scopeType: 'user',
+      scopeId: ctx.user.uuid,
+      role: 'SPACE_ADMIN',
+      tags: [],
+    };
+  }
+  return null;
+}
+
+/**
+ * Zentrale Leserechtsprüfung für Entities (`resolveEntities`, `exportEntityData`, `embed-data`).
+ * Verhindert jeglichen Metadaten-Leak bei fehlender Space-Mitgliedschaft, Unit-Sperre oder privatem Playbook.
+ */
+async function canUserReadPlaybook(
+  pb: PlaybookRecord,
+  ctx: PluginEntityHookKontext
+): Promise<{ allowed: boolean; spaceName?: string }> {
+  const pbScopeType: PlaybookScopeType = pb.scopeType ?? 'space';
+  const pbScopeId = pb.scopeId || pb.teamId;
+
+  if (pbScopeType === 'user') {
+    if (ctx.user?.uuid && pbScopeId === ctx.user.uuid) {
+      return { allowed: true };
+    }
+    if (viewerCanAccessProfilePlaybook(pb, ctx.user).allowed) {
+      return { allowed: true };
+    }
+    if (ctx.grants) {
+      try {
+        if (await ctx.grants.canCurrentUserAccess('playbook', pb.id, 'read')) {
+          return { allowed: true };
+        }
+      } catch {
+        // Best-Effort Grants-Prüfung
+      }
+    }
+    return { allowed: false };
+  }
+
+  // Space-Scope: Mitgliedschaft (aktueller Space oder memberSpaces) + Unit-Filter prüfen
+  const scopes = collectAccessibleScopes(ctx);
+  const matchedScope = scopes.find(
+    (s) => s.scopeType === 'space' && s.scopeId === pbScopeId
+  );
+  if (matchedScope) {
+    if (canSeeUnitWithRoleTags('space', matchedScope.role, matchedScope.tags, pb.unit)) {
+      return { allowed: true, spaceName: matchedScope.spaceName };
+    }
+    return { allowed: false };
+  }
+
+  if (ctx.grants) {
+    try {
+      if (await ctx.grants.canCurrentUserAccess('playbook', pb.id, 'read')) {
+        return { allowed: true };
+      }
+    } catch {
+      // Best-Effort Grants-Prüfung
+    }
+  }
+  return { allowed: false };
+}
+
+interface ResolvedEntityPayload {
+  kind: 'play' | 'playbook' | 'empty' | 'unavailable';
+  summary: ResolvedEntitySummary;
+  play?: PlayRecord;
+  playbook?: PlaybookRecord | null;
+  plays?: PlayRecord[];
+}
+
+async function resolveSingleEntityWithData(
+  reqItem: EntityResolveRequestItem,
+  ctx: PluginEntityHookKontext
+): Promise<ResolvedEntityPayload> {
+  const parsed = parsePlaybookEntityUri(reqItem.uri);
+  const entityType = parsed?.entityType ?? reqItem.entityType;
+  const id = parsed?.id ?? reqItem.id;
+  const uri = reqItem.uri || (parsed ? buildPlaybookEntityUri(parsed.entityType, parsed.id) : '');
+
+  if (!id || (entityType !== 'play' && entityType !== 'playbook' && entityType !== 'preset')) {
+    return {
+      kind: 'unavailable',
+      summary: buildUnavailableSummary({ uri, entityType: entityType || 'unknown', id: id || '' }, 'NOT_FOUND'),
+    };
+  }
+
+  if (entityType === 'play') {
+    const playRes = await ctx.db.query<PlayRow>(
+      `SELECT * FROM mod_playbook_plays WHERE id = $1`,
+      [id]
+    );
+    if (playRes.rows.length === 0) {
+      return {
+        kind: 'unavailable',
+        summary: buildUnavailableSummary({ uri, entityType: 'play', id }, 'NOT_FOUND'),
+      };
+    }
+    const play = mapPlay(playRes.rows[0]);
+    const pbRes = await ctx.db.query<PlaybookRow>(
+      `SELECT * FROM mod_playbook_playbooks WHERE id = $1`,
+      [play.playbookId]
+    );
+    if (pbRes.rows.length === 0) {
+      return {
+        kind: 'unavailable',
+        summary: buildUnavailableSummary({ uri, entityType: 'play', id }, 'NOT_FOUND'),
+      };
+    }
+    const playbook = mapPlaybook(pbRes.rows[0]);
+    const access = await canUserReadPlaybook(playbook, ctx);
+    if (!access.allowed) {
+      return {
+        kind: 'unavailable',
+        summary: buildUnavailableSummary({ uri, entityType: 'play', id }, 'FORBIDDEN'),
+      };
+    }
+    return {
+      kind: 'play',
+      summary: buildPlaySummary(play, playbook, {
+        uri,
+        spaceName: access.spaceName,
+      }),
+      play,
+      playbook,
+    };
+  }
+
+  if (entityType === 'playbook') {
+    const pbRes = await ctx.db.query<PlaybookRow>(
+      `SELECT * FROM mod_playbook_playbooks WHERE id = $1`,
+      [id]
+    );
+    if (pbRes.rows.length === 0) {
+      return {
+        kind: 'unavailable',
+        summary: buildUnavailableSummary({ uri, entityType: 'playbook', id }, 'NOT_FOUND'),
+      };
+    }
+    const rawPb = mapPlaybook(pbRes.rows[0]);
+    const access = await canUserReadPlaybook(rawPb, ctx);
+    if (!access.allowed) {
+      return {
+        kind: 'unavailable',
+        summary: buildUnavailableSummary({ uri, entityType: 'playbook', id }, 'FORBIDDEN'),
+      };
+    }
+    const playsRes = await ctx.db.query<PlayRow>(
+      `SELECT * FROM mod_playbook_plays WHERE playbook_id = $1 ORDER BY updated_at DESC`,
+      [rawPb.id]
+    );
+    const plays = playsRes.rows.map(mapPlay);
+    const playbook = mapPlaybook(pbRes.rows[0], plays.length, {
+      hideSharedWith: rawPb.scopeType === 'user' && rawPb.scopeId !== ctx.user?.uuid,
+    });
+    return {
+      kind: 'playbook',
+      summary: buildPlaybookSummary(playbook, {
+        uri,
+        playCount: plays.length,
+        spaceName: access.spaceName,
+      }),
+      playbook,
+      plays,
+    };
+  }
+
+  // Dynamische Presets (`latest-play` & `last-viewed-play`)
+  const activeScope = resolveActiveEntityScope(ctx);
+  if (!activeScope) {
+    return {
+      kind: 'unavailable',
+      summary: buildUnavailableSummary({ uri, entityType: 'preset', id }, 'FORBIDDEN'),
+    };
+  }
+
+  const rawRequestedMode =
+    reqItem.subjectMode ??
+    (typeof reqItem.config?.subjectMode === 'string'
+      ? (reqItem.config.subjectMode as EntityPresetSubjectMode)
+      : undefined);
+
+  if (id === PRESET_LAST_VIEWED_PLAY) {
+    // Datenschutz-Pflicht: IMMER strikt `viewer` (ctx.user.uuid), ignoriert fremde `subjectUserUuid`.
+    const effectiveMode = resolveEffectivePresetSubjectMode(PRESET_LAST_VIEWED_PLAY, rawRequestedMode);
+    if (!ctx.user?.uuid) {
+      return {
+        kind: 'empty',
+        summary: buildEmptyPresetSummary(PRESET_LAST_VIEWED_PLAY, uri, effectiveMode),
+      };
+    }
+
+    const viewsRes = await ctx.db.query<PlayViewRow>(
+      `SELECT * FROM mod_playbook_play_views WHERE user_uuid = $1 AND scope_type = $2 AND scope_id = $3 ORDER BY viewed_at DESC LIMIT 20`,
+      [ctx.user.uuid, activeScope.scopeType, activeScope.scopeId]
+    );
+
+    for (const viewRow of viewsRes.rows) {
+      const playRes = await ctx.db.query<PlayRow>(
+        `SELECT * FROM mod_playbook_plays WHERE id = $1`,
+        [viewRow.play_id]
+      );
+      if (playRes.rows.length === 0) continue;
+      const play = mapPlay(playRes.rows[0]);
+      const pbRes = await ctx.db.query<PlaybookRow>(
+        `SELECT * FROM mod_playbook_playbooks WHERE id = $1`,
+        [play.playbookId]
+      );
+      if (pbRes.rows.length === 0) continue;
+      const playbook = mapPlaybook(pbRes.rows[0]);
+      const access = await canUserReadPlaybook(playbook, ctx);
+      if (!access.allowed) continue;
+
+      return {
+        kind: 'play',
+        summary: buildPlaySummary(play, playbook, {
+          uri,
+          entityType: 'preset',
+          id: PRESET_LAST_VIEWED_PLAY,
+          subjectMode: effectiveMode,
+          resolvedTargetUri: buildPlaybookEntityUri('play', play.id),
+          spaceName: access.spaceName,
+        }),
+        play,
+        playbook,
+      };
+    }
+
+    return {
+      kind: 'empty',
+      summary: buildEmptyPresetSummary(PRESET_LAST_VIEWED_PLAY, uri, effectiveMode),
+    };
+  }
+
+  if (id === PRESET_LATEST_PLAY) {
+    const effectiveMode = resolveEffectivePresetSubjectMode(PRESET_LATEST_PLAY, rawRequestedMode);
+    const subjectUserUuid =
+      typeof reqItem.subjectUserUuid === 'string' && reqItem.subjectUserUuid.trim()
+        ? reqItem.subjectUserUuid.trim()
+        : typeof reqItem.config?.subjectUserUuid === 'string' && reqItem.config.subjectUserUuid.trim()
+          ? reqItem.config.subjectUserUuid.trim()
+          : null;
+
+    const pbRes = await ctx.db.query<PlaybookRow>(
+      `SELECT * FROM mod_playbook_playbooks WHERE scope_type = $1 AND scope_id = $2 ORDER BY updated_at DESC`,
+      [activeScope.scopeType, activeScope.scopeId]
+    );
+    const visiblePbMap = new Map<string, PlaybookRecord>();
+    for (const row of pbRes.rows) {
+      const pb = mapPlaybook(row);
+      if (canSeeUnitWithRoleTags(activeScope.scopeType, activeScope.role, activeScope.tags, pb.unit)) {
+        visiblePbMap.set(pb.id, pb);
+      }
+    }
+
+    if (visiblePbMap.size === 0) {
+      return {
+        kind: 'empty',
+        summary: buildEmptyPresetSummary(PRESET_LATEST_PLAY, uri, effectiveMode),
+      };
+    }
+
+    const playsRes = await ctx.db.query<PlayRow>(
+      `SELECT * FROM mod_playbook_plays WHERE scope_type = $1 AND scope_id = $2 ORDER BY updated_at DESC`,
+      [activeScope.scopeType, activeScope.scopeId]
+    );
+
+    const candidatePlays = playsRes.rows
+      .map(mapPlay)
+      .filter((p) => visiblePbMap.has(p.playbookId))
+      .filter((p) => {
+        if (effectiveMode === 'space') return true;
+        if (effectiveMode === 'viewer') {
+          return activeScope.scopeType === 'user' || p.createdBy === ctx.user?.uuid;
+        }
+        // `pin_creator` oder `member`: nur Plays dieses Autors, die der aktuelle `ctx.user` auch lesen darf
+        return Boolean(subjectUserUuid && p.createdBy === subjectUserUuid);
+      });
+
+    const latest = candidatePlays[0];
+    if (!latest) {
+      return {
+        kind: 'empty',
+        summary: buildEmptyPresetSummary(PRESET_LATEST_PLAY, uri, effectiveMode),
+      };
+    }
+    const parentPb = visiblePbMap.get(latest.playbookId) ?? null;
+    return {
+      kind: 'play',
+      summary: buildPlaySummary(latest, parentPb, {
+        uri,
+        entityType: 'preset',
+        id: PRESET_LATEST_PLAY,
+        subjectMode: effectiveMode,
+        resolvedTargetUri: buildPlaybookEntityUri('play', latest.id),
+        spaceName: activeScope.spaceName,
+      }),
+      play: latest,
+      playbook: parentPb,
+    };
+  }
+
+  return {
+    kind: 'unavailable',
+    summary: buildUnavailableSummary({ uri, entityType: 'preset', id }, 'NOT_FOUND'),
+  };
+}
+
 const backendPlugin: SidelineBackendPlugin = {
   manifest: manifest as PluginManifest,
   migrations: [
@@ -770,6 +1193,7 @@ const backendPlugin: SidelineBackendPlugin = {
     { name: '003_playbook_multiscope.sql', sql: sql003PlaybookMultiscope },
     { name: '004_github_sync.sql', sql: sql004GithubSync },
     { name: '005_sdk_v3_spaces_and_boards.sql', sql: sql005SdkV3SpacesAndBoards },
+    { name: '006_entity_views.sql', sql: sql006EntityViews },
   ],
 
   async handleRequest(req, ctx) {
@@ -1757,30 +2181,10 @@ const backendPlugin: SidelineBackendPlugin = {
         if (pbExisting.rows.length === 0) {
           return { status: 404, body: { fehler: 'Playbook nicht gefunden.' } };
         }
-        // Kind-Plays vor dem Löschen erfassen, damit deren Entity-Attachments als „Gelöscht“ (Tombstone) markiert werden
-        const childPlaysRes = await ctx.db.query<{ id: string }>(
-          `SELECT id FROM mod_playbook_plays WHERE playbook_id = $1 AND scope_type = $2 AND scope_id = $3`,
-          [pbId, scopeType, scopeId]
-        );
-        const now = new Date().toISOString();
-
         await ctx.db.query(
           `DELETE FROM mod_playbook_playbooks WHERE id = $1 AND scope_type = $2 AND scope_id = $3`,
           [pbId, scopeType, scopeId]
         );
-
-        // Verknüpfungen bleiben mit Snapshot-Titel sichtbar und werden mit item_deleted_at markiert (kein toter Link)
-        await ctx.db.query(
-          `UPDATE mod_playbook_attachments SET item_deleted_at = $1 WHERE scope_type = $2 AND scope_id = $3 AND item_type = $4 AND item_id = $5 AND item_deleted_at IS NULL`,
-          [now, scopeType, scopeId, 'playbook', pbId]
-        );
-        for (const childRow of childPlaysRes.rows) {
-          await ctx.db.query(
-            `UPDATE mod_playbook_attachments SET item_deleted_at = $1 WHERE scope_type = $2 AND scope_id = $3 AND item_type = $4 AND item_id = $5 AND item_deleted_at IS NULL`,
-            [now, scopeType, scopeId, 'play', childRow.id]
-          );
-        }
-
         await syncPlaybookGrants(ctx, pbId, 'private', []);
         return { status: 200, body: { geloescht: true } };
       }
@@ -1868,12 +2272,6 @@ const backendPlugin: SidelineBackendPlugin = {
             scopeId,
           ]
         );
-        if (name !== prev.name) {
-          await ctx.db.query(
-            `UPDATE mod_playbook_attachments SET item_title_snapshot = $1 WHERE scope_type = $2 AND scope_id = $3 AND item_type = $4 AND item_id = $5 AND item_deleted_at IS NULL`,
-            [name, scopeType, scopeId, 'playbook', pbId]
-          );
-        }
         await syncPlaybookGrants(ctx, pbId, visibility, sharedWith);
         return { status: 200, body: { ok: true, playbook: updatedPlaybook } };
       }
@@ -2181,11 +2579,76 @@ const backendPlugin: SidelineBackendPlugin = {
     }
 
     // ------------------------------------------------------------------
-    // Match /plays/:id (PUT / DELETE) — DB-First 1-Request-Speicherung
+    // Match /plays/:id/view — Persönliche Play-Ansicht protokollieren (für Preset `last-viewed-play`)
+    // ------------------------------------------------------------------
+    const playViewMatch = path.match(/^\/plays\/([^/]+)\/view$/);
+    if (method === 'POST' && playViewMatch) {
+      if (!ctx.user?.uuid) {
+        return { status: 401, body: { fehler: 'Benutzerkontext fehlt.' } };
+      }
+      const playId = playViewMatch[1];
+      const existingRes = await ctx.db.query<PlayRow>(
+        `SELECT * FROM mod_playbook_plays WHERE id = $1`,
+        [playId]
+      );
+      if (existingRes.rows.length === 0) {
+        return { status: 404, body: { fehler: 'Play nicht gefunden.' } };
+      }
+      const play = mapPlay(existingRes.rows[0]);
+      const pbRes = await ctx.db.query<PlaybookRow>(
+        `SELECT * FROM mod_playbook_playbooks WHERE id = $1`,
+        [play.playbookId]
+      );
+      if (pbRes.rows.length === 0) {
+        return { status: 404, body: { fehler: 'Playbook nicht gefunden.' } };
+      }
+      const access = await canUserReadPlaybook(mapPlaybook(pbRes.rows[0]), ctx);
+      if (!access.allowed) {
+        return { status: 403, body: { fehler: 'Kein Zugriff auf dieses Play.' } };
+      }
+
+      const now = new Date().toISOString();
+      await ctx.db.query(
+        `INSERT INTO mod_playbook_play_views (user_uuid, scope_type, scope_id, play_id, viewed_at)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (user_uuid, scope_type, scope_id, play_id)
+         DO UPDATE SET viewed_at = EXCLUDED.viewed_at`,
+        [ctx.user.uuid, play.scopeType ?? scopeType, play.scopeId ?? scopeId, play.id, now]
+      );
+      return { status: 200, body: { ok: true, viewedAt: now } };
+    }
+
+    // ------------------------------------------------------------------
+    // Match /plays/:id (GET / PUT / DELETE) — DB-First 1-Request-Speicherung
     // ------------------------------------------------------------------
     const playMatch = path.match(/^\/plays\/([^/]+)$/);
     if (playMatch) {
       const playId = playMatch[1];
+
+      if (method === 'GET') {
+        const existingRes = await ctx.db.query<PlayRow>(
+          `SELECT * FROM mod_playbook_plays WHERE id = $1`,
+          [playId]
+        );
+        if (existingRes.rows.length === 0) {
+          return { status: 404, body: { fehler: 'Play nicht gefunden.' } };
+        }
+        const play = mapPlay(existingRes.rows[0]);
+        const pbRes = await ctx.db.query<PlaybookRow>(
+          `SELECT * FROM mod_playbook_playbooks WHERE id = $1`,
+          [play.playbookId]
+        );
+        if (pbRes.rows.length === 0) {
+          return { status: 404, body: { fehler: 'Playbook nicht gefunden.' } };
+        }
+        const playbook = mapPlaybook(pbRes.rows[0]);
+        const access = await canUserReadPlaybook(playbook, ctx);
+        if (!access.allowed) {
+          return { status: 403, body: { fehler: 'Kein Zugriff auf dieses Play.' } };
+        }
+        return { status: 200, body: { play, playbook } };
+      }
+
       const denied = pruefeSchreibzugriff(ctx, scope);
       if (denied) return denied;
 
@@ -2197,15 +2660,13 @@ const backendPlugin: SidelineBackendPlugin = {
         if (existingRes.rows.length === 0) {
           return { status: 404, body: { fehler: 'Play nicht gefunden.' } };
         }
-        const now = new Date().toISOString();
         await ctx.db.query(
           `DELETE FROM mod_playbook_plays WHERE id = $1 AND scope_type = $2 AND scope_id = $3`,
           [playId, scopeType, scopeId]
         );
-        // Verknüpfungen dieses Boards als „Gelöscht“ markieren (Snapshot-Titel bleibt erhalten)
         await ctx.db.query(
-          `UPDATE mod_playbook_attachments SET item_deleted_at = $1 WHERE scope_type = $2 AND scope_id = $3 AND item_type = $4 AND item_id = $5 AND item_deleted_at IS NULL`,
-          [now, scopeType, scopeId, 'play', playId]
+          `DELETE FROM mod_playbook_play_views WHERE play_id = $1`,
+          [playId]
         );
         return { status: 200, body: { geloescht: true } };
       }
@@ -2326,12 +2787,6 @@ const backendPlugin: SidelineBackendPlugin = {
           ]
         );
 
-        if (name !== prev.name) {
-          await ctx.db.query(
-            `UPDATE mod_playbook_attachments SET item_title_snapshot = $1 WHERE scope_type = $2 AND scope_id = $3 AND item_type = $4 AND item_id = $5 AND item_deleted_at IS NULL`,
-            [name, scopeType, scopeId, 'play', playId]
-          );
-        }
         emitMetric(ctx, 'play.saved');
 
         const updated: PlayRecord = {
@@ -2570,333 +3025,47 @@ const backendPlugin: SidelineBackendPlugin = {
     }
 
     // ------------------------------------------------------------------
-    // Generische Entity-Attachments (Option 4B: 1..n Bücher oder Boards an beliebige SidelineOS-Entitäten)
+    // GET /entities/embed-data — Einheitliche Datenquelle für `EntityEmbed` (card, embed, stage & Presets)
     // ------------------------------------------------------------------
-    if (method === 'GET' && path === '/attachments/picker') {
-      const pbRes = await ctx.db.query<PlaybookRow>(
-        `SELECT * FROM mod_playbook_playbooks WHERE scope_type = $1 AND scope_id = $2 ORDER BY updated_at DESC`,
-        [scopeType, scopeId]
-      );
-      const playsRes = await ctx.db.query<PlayRow>(
-        `SELECT * FROM mod_playbook_plays WHERE scope_type = $1 AND scope_id = $2 ORDER BY updated_at DESC`,
-        [scopeType, scopeId]
-      );
-      const countMap = new Map<string, number>();
-      for (const p of playsRes.rows) {
-        countMap.set(p.playbook_id, (countMap.get(p.playbook_id) ?? 0) + 1);
+    if (method === 'GET' && path === '/entities/embed-data') {
+      const rawUri = typeof req.query?.uri === 'string' ? req.query.uri.trim() : '';
+      const parsed = parsePlaybookEntityUri(rawUri);
+      if (!parsed) {
+        return { status: 400, body: { fehler: 'Gültige Playbook-Entity-URI ist erforderlich.' } };
       }
-      const visiblePlaybooks = pbRes.rows
-        .map((r) => mapPlaybook(r, countMap.get(r.id) ?? 0))
-        .filter((pb) => darfUnitSehen(ctx, scope, pb.unit));
-      const visiblePbMap = new Map(visiblePlaybooks.map((pb) => [pb.id, pb]));
-      const visiblePlays = playsRes.rows
-        .filter((r) => visiblePbMap.has(r.playbook_id))
-        .map((r) => {
-          const p = mapPlay(r);
-          const parent = visiblePbMap.get(p.playbookId);
-          return {
-            id: p.id,
-            playbookId: p.playbookId,
-            playbookName: parent?.name ?? '',
-            name: p.name,
-            formationName: p.formationName,
-            surfaceId: p.surfaceId,
-            bookType: parent?.bookType,
-            sport: parent?.sport,
-          };
-        });
+      const subjectMode =
+        typeof req.query?.subjectMode === 'string'
+          ? (req.query.subjectMode as EntityPresetSubjectMode)
+          : undefined;
+      const subjectUserUuid =
+        typeof req.query?.subjectUserUuid === 'string' ? req.query.subjectUserUuid.trim() : null;
+
+      const resolved = await resolveSingleEntityWithData(
+        {
+          uri: rawUri,
+          entityType: parsed.entityType,
+          id: parsed.id,
+          subjectMode,
+          subjectUserUuid,
+        },
+        ctx
+      );
+
       return {
         status: 200,
         body: {
-          playbooks: visiblePlaybooks.map((pb) => ({
-            id: pb.id,
-            name: pb.name,
-            bookType: pb.bookType,
-            sport: pb.sport,
-            unit: pb.unit,
-            season: pb.season,
-            playCount: pb.playCount ?? 0,
-          })),
-          plays: visiblePlays,
+          kind: resolved.kind,
+          accessible: resolved.summary.accessible,
+          uri: resolved.summary.uri,
+          summary: resolved.summary,
+          ...(resolved.play ? { play: resolved.play } : {}),
+          ...(resolved.playbook ? { playbook: resolved.playbook } : {}),
+          ...(resolved.plays ? { plays: resolved.plays } : {}),
+          ...(resolved.summary.unavailableReason
+            ? { unavailableReason: resolved.summary.unavailableReason }
+            : {}),
         },
       };
-    }
-
-    if (method === 'GET' && path === '/attachments') {
-      const targetUri = normalizeTargetUri(req.query?.targetUri);
-      if (!targetUri) {
-        return { status: 400, body: { fehler: 'Gültige targetUri (sideline://...) ist erforderlich.' } };
-      }
-
-      const attRes = await ctx.db.query<AttachmentRowInput>(
-        `SELECT * FROM mod_playbook_attachments WHERE scope_type = $1 AND scope_id = $2 AND target_uri = $3 ORDER BY sort_order ASC, created_at ASC`,
-        [scopeType, scopeId, targetUri]
-      );
-      const pbRes = await ctx.db.query<PlaybookRow>(
-        `SELECT * FROM mod_playbook_playbooks WHERE scope_type = $1 AND scope_id = $2 ORDER BY updated_at DESC`,
-        [scopeType, scopeId]
-      );
-      const playsRes = await ctx.db.query<PlayRow>(
-        `SELECT * FROM mod_playbook_plays WHERE scope_type = $1 AND scope_id = $2 ORDER BY updated_at DESC`,
-        [scopeType, scopeId]
-      );
-
-      const countMap = new Map<string, number>();
-      for (const p of playsRes.rows) {
-        countMap.set(p.playbook_id, (countMap.get(p.playbook_id) ?? 0) + 1);
-      }
-      const pbMap = new Map(pbRes.rows.map((r) => [r.id, mapPlaybook(r, countMap.get(r.id) ?? 0)]));
-      const playMap = new Map(playsRes.rows.map((r) => [r.id, mapPlay(r)]));
-
-      const attachments: PlaybookAttachmentRecord[] = [];
-      for (const row of attRes.rows) {
-        if (row.item_type === 'playbook') {
-          const livePb = pbMap.get(row.item_id);
-          if (livePb && !row.item_deleted_at && !darfUnitSehen(ctx, scope, livePb.unit)) {
-            continue;
-          }
-          const liveMeta: AttachmentLiveItemMeta | null = livePb
-            ? {
-                name: livePb.name,
-                bookType: livePb.bookType,
-                sport: livePb.sport,
-                surfaceId: livePb.defaultSurface,
-                playCount: livePb.playCount ?? 0,
-              }
-            : null;
-          attachments.push(resolveAttachmentRecord(row, liveMeta));
-        } else {
-          const livePlay = playMap.get(row.item_id);
-          const parentPb = livePlay ? pbMap.get(livePlay.playbookId) : undefined;
-          if (livePlay && parentPb && !row.item_deleted_at && !darfUnitSehen(ctx, scope, parentPb.unit)) {
-            continue;
-          }
-          const liveMeta: AttachmentLiveItemMeta | null = livePlay
-            ? {
-                name: livePlay.name,
-                bookType: parentPb?.bookType,
-                sport: parentPb?.sport,
-                surfaceId: livePlay.surfaceId,
-                formationName: livePlay.formationName,
-                playbookId: livePlay.playbookId,
-                playbookName: parentPb?.name,
-              }
-            : null;
-          attachments.push(resolveAttachmentRecord(row, liveMeta));
-        }
-      }
-
-      return { status: 200, body: { targetUri, attachments } };
-    }
-
-    if (method === 'POST' && path === '/attachments') {
-      const denied = pruefeSchreibzugriff(ctx, scope);
-      if (denied) return denied;
-
-      const targetUri = normalizeTargetUri(body.targetUri);
-      if (!targetUri) {
-        return { status: 400, body: { fehler: 'Gültige targetUri (sideline://...) ist erforderlich.' } };
-      }
-      const targetType = deriveTargetTypeFromUri(targetUri, body.targetType);
-      const targetLabel = leseStringFeld(body, 'targetLabel', 160);
-
-      const rawItems = Array.isArray(body.items)
-        ? body.items
-        : body.itemType && body.itemId
-          ? [{ itemType: body.itemType, itemId: body.itemId, note: body.note }]
-          : [];
-
-      if (rawItems.length === 0 || rawItems.length > 50) {
-        return { status: 400, body: { fehler: 'Mindestens 1 und maximal 50 Elemente können verknüpft werden.' } };
-      }
-
-      const normalizedItems: Array<{ itemType: AttachmentItemType; itemId: string; note: string }> = [];
-      const seenKeys = new Set<string>();
-      for (const entry of rawItems) {
-        if (!entry || typeof entry !== 'object') continue;
-        const rec = entry as Record<string, unknown>;
-        const itemType = sanitizeAttachmentItemType(rec.itemType);
-        const itemId = leseStringFeld(rec, 'itemId', 120);
-        const note = leseStringFeld(rec, 'note', 300);
-        if (!itemType || !itemId) continue;
-        const key = `${itemType}:${itemId}`;
-        if (seenKeys.has(key)) continue;
-        seenKeys.add(key);
-        normalizedItems.push({ itemType, itemId, note });
-      }
-      if (normalizedItems.length === 0) {
-        return { status: 400, body: { fehler: 'Keine gültigen Bücher oder Boards zum Verknüpfen übergeben.' } };
-      }
-
-      const existingAttRes = await ctx.db.query<AttachmentRowInput>(
-        `SELECT * FROM mod_playbook_attachments WHERE scope_type = $1 AND scope_id = $2 AND target_uri = $3 ORDER BY sort_order ASC, created_at ASC`,
-        [scopeType, scopeId, targetUri]
-      );
-      let nextSortOrder = existingAttRes.rows.reduce(
-        (max, r) => Math.max(max, Number(r.sort_order) || 0),
-        -1
-      ) + 1;
-
-      const pbRes = await ctx.db.query<PlaybookRow>(
-        `SELECT * FROM mod_playbook_playbooks WHERE scope_type = $1 AND scope_id = $2 ORDER BY updated_at DESC`,
-        [scopeType, scopeId]
-      );
-      const playsRes = await ctx.db.query<PlayRow>(
-        `SELECT * FROM mod_playbook_plays WHERE scope_type = $1 AND scope_id = $2 ORDER BY updated_at DESC`,
-        [scopeType, scopeId]
-      );
-      const countMap = new Map<string, number>();
-      for (const p of playsRes.rows) {
-        countMap.set(p.playbook_id, (countMap.get(p.playbook_id) ?? 0) + 1);
-      }
-      const pbMap = new Map(pbRes.rows.map((r) => [r.id, mapPlaybook(r, countMap.get(r.id) ?? 0)]));
-      const playMap = new Map(playsRes.rows.map((r) => [r.id, mapPlay(r)]));
-
-      const created: PlaybookAttachmentRecord[] = [];
-      const now = new Date().toISOString();
-
-      for (const item of normalizedItems) {
-        let titleSnapshot = '';
-        let liveMeta: AttachmentLiveItemMeta | null = null;
-        if (item.itemType === 'playbook') {
-          const livePb = pbMap.get(item.itemId);
-          if (!livePb) {
-            return { status: 404, body: { fehler: `Playbook „${item.itemId}“ im Workspace nicht gefunden.` } };
-          }
-          titleSnapshot = livePb.name;
-          liveMeta = {
-            name: livePb.name,
-            bookType: livePb.bookType,
-            sport: livePb.sport,
-            surfaceId: livePb.defaultSurface,
-            playCount: livePb.playCount ?? 0,
-          };
-        } else {
-          const livePlay = playMap.get(item.itemId);
-          if (!livePlay) {
-            return { status: 404, body: { fehler: `Board „${item.itemId}“ im Workspace nicht gefunden.` } };
-          }
-          const parentPb = pbMap.get(livePlay.playbookId);
-          titleSnapshot = livePlay.name;
-          liveMeta = {
-            name: livePlay.name,
-            bookType: parentPb?.bookType,
-            sport: parentPb?.sport,
-            surfaceId: livePlay.surfaceId,
-            formationName: livePlay.formationName,
-            playbookId: livePlay.playbookId,
-            playbookName: parentPb?.name,
-          };
-        }
-
-        const existingSame = existingAttRes.rows.find(
-          (r) => r.item_type === item.itemType && r.item_id === item.itemId
-        );
-        const attId = existingSame?.id ?? neueId('att');
-        const sortOrder = existingSame ? existingSame.sort_order : nextSortOrder++;
-
-        await ctx.db.query(
-          `INSERT INTO mod_playbook_attachments
-            (id, scope_type, scope_id, target_uri, target_type, target_label, item_type, item_id, item_title_snapshot, item_deleted_at, sort_order, note, created_by, created_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-           ON CONFLICT (scope_type, scope_id, target_uri, item_type, item_id)
-           DO UPDATE SET item_title_snapshot = EXCLUDED.item_title_snapshot, item_deleted_at = NULL, note = EXCLUDED.note, target_label = EXCLUDED.target_label`,
-          [
-            attId,
-            scopeType,
-            scopeId,
-            targetUri,
-            targetType,
-            targetLabel,
-            item.itemType,
-            item.itemId,
-            titleSnapshot,
-            null,
-            sortOrder,
-            item.note,
-            ctx.user.uuid,
-            existingSame?.created_at ?? now,
-          ]
-        );
-
-        created.push(
-          resolveAttachmentRecord(
-            {
-              id: attId,
-              scope_type: scopeType,
-              scope_id: scopeId,
-              target_uri: targetUri,
-              target_type: targetType,
-              target_label: targetLabel,
-              item_type: item.itemType,
-              item_id: item.itemId,
-              item_title_snapshot: titleSnapshot,
-              item_deleted_at: null,
-              sort_order: sortOrder,
-              note: item.note,
-              created_by: ctx.user.uuid,
-              created_at: existingSame?.created_at ?? now,
-            },
-            liveMeta
-          )
-        );
-      }
-
-      emitMetric(ctx, 'attachment.created', created.length);
-      return { status: 201, body: { targetUri, attachments: created, addedCount: created.length } };
-    }
-
-    const attItemMatch = path.match(/^\/attachments\/([^/]+)$/);
-    if (attItemMatch) {
-      const attId = attItemMatch[1];
-      const denied = pruefeSchreibzugriff(ctx, scope);
-      if (denied) return denied;
-
-      if (method === 'PATCH') {
-        const existingRes = await ctx.db.query<AttachmentRowInput>(
-          `SELECT * FROM mod_playbook_attachments WHERE id = $1 AND scope_type = $2 AND scope_id = $3`,
-          [attId, scopeType, scopeId]
-        );
-        if (existingRes.rows.length === 0) {
-          return { status: 404, body: { fehler: 'Verknüpfung nicht gefunden.' } };
-        }
-        const prev = existingRes.rows[0];
-        const note =
-          body.note !== undefined ? leseStringFeld(body, 'note', 300) : prev.note ?? '';
-        const sortOrder =
-          typeof body.sortOrder === 'number' && Number.isFinite(body.sortOrder)
-            ? Math.max(0, Math.min(9999, Math.round(body.sortOrder)))
-            : prev.sort_order;
-
-        await ctx.db.query(
-          `UPDATE mod_playbook_attachments SET note = $1, sort_order = $2 WHERE id = $3 AND scope_type = $4 AND scope_id = $5`,
-          [note, sortOrder, attId, scopeType, scopeId]
-        );
-        return {
-          status: 200,
-          body: {
-            attachment: resolveAttachmentRecord(
-              { ...prev, note, sort_order: sortOrder },
-              prev.item_deleted_at ? null : { name: prev.item_title_snapshot }
-            ),
-          },
-        };
-      }
-
-      if (method === 'DELETE') {
-        const existingRes = await ctx.db.query<AttachmentRowInput>(
-          `SELECT * FROM mod_playbook_attachments WHERE id = $1 AND scope_type = $2 AND scope_id = $3`,
-          [attId, scopeType, scopeId]
-        );
-        if (existingRes.rows.length === 0) {
-          return { status: 404, body: { fehler: 'Verknüpfung nicht gefunden.' } };
-        }
-        await ctx.db.query(
-          `DELETE FROM mod_playbook_attachments WHERE id = $1 AND scope_type = $2 AND scope_id = $3`,
-          [attId, scopeType, scopeId]
-        );
-        return { status: 200, body: { geloescht: true } };
-      }
     }
 
     return { status: 404, body: { fehler: `Unbekannter Endpunkt: ${method} ${path}` } };
@@ -2906,53 +3075,7 @@ const backendPlugin: SidelineBackendPlugin = {
     const clean = typeof query === 'string' ? query.trim().slice(0, 80).toLowerCase() : '';
     if (!clean) return [];
 
-    // Zugängliche Scopes für den angemeldeten Benutzer zusammenstellen (persönlicher Bereich + Mitglieds-Spaces)
-    const scopeCandidates: Array<{
-      scopeType: PlaybookScopeType;
-      scopeId: string;
-      spaceId?: string;
-      spaceName?: string;
-      role: string | null;
-      tags: string[];
-    }> = [];
-    const seen = new Set<string>();
-
-    if (ctx.user?.uuid) {
-      seen.add(`user:${ctx.user.uuid}`);
-      scopeCandidates.push({
-        scopeType: 'user',
-        scopeId: ctx.user.uuid,
-        role: 'SPACE_ADMIN',
-        tags: [],
-      });
-    }
-    const fullCtx = ctx as Partial<PluginBackendKontext>;
-    if (ctx.space?.id && !seen.has(`space:${ctx.space.id}`)) {
-      const matchedSummary = (ctx.memberSpaces ?? []).find((m) => m.spaceId === ctx.space?.id);
-      seen.add(`space:${ctx.space.id}`);
-      scopeCandidates.push({
-        scopeType: 'space',
-        scopeId: ctx.space.id,
-        spaceId: ctx.space.id,
-        spaceName: ctx.space.name,
-        role: matchedSummary?.effectiveRole ?? fullCtx.effectiveRole ?? null,
-        tags: matchedSummary?.tags ?? fullCtx.userTags ?? [],
-      });
-    }
-    for (const ms of ctx.memberSpaces ?? []) {
-      const k = `space:${ms.spaceId}`;
-      if (seen.has(k)) continue;
-      seen.add(k);
-      scopeCandidates.push({
-        scopeType: 'space',
-        scopeId: ms.spaceId,
-        spaceId: ms.spaceId,
-        spaceName: ms.name,
-        role: ms.effectiveRole ?? null,
-        tags: ms.tags ?? [],
-      });
-    }
-
+    const scopeCandidates = collectAccessibleScopes(ctx);
     const results: PluginSearchResultItem[] = [];
     const MAX_RESULTS = 20;
 
@@ -2968,35 +3091,22 @@ const backendPlugin: SidelineBackendPlugin = {
         [sc.scopeType, sc.scopeId]
       );
 
-      const canSeeUnit = (unit: PlayUnit): boolean => {
-        if (sc.scopeType === 'user') return true;
-        if (sc.role === 'SPACE_ADMIN' || sc.role === 'STAFF') return true;
-        if (sc.tags.length === 0) return true;
-        const upper = sc.tags.map((t) => t.toUpperCase());
-        return upper.includes(unit);
-      };
-
       const pbMap = new Map<string, PlaybookRecord>();
       for (const row of pbRes.rows) {
         const pb = mapPlaybook(row);
-        if (!canSeeUnit(pb.unit)) continue;
+        if (!canSeeUnitWithRoleTags(sc.scopeType, sc.role, sc.tags, pb.unit)) continue;
         pbMap.set(pb.id, pb);
 
         const hay = `${pb.name} ${pb.description} ${pb.season} ${pb.unit} ${pb.bookType} ${pb.sport}`.toLowerCase();
         if (hay.includes(clean) && results.length < MAX_RESULTS) {
           results.push({
             id: pb.id,
-            entityType: 'playbook:book',
+            entityType: 'playbook:playbook',
             title: pb.name,
             subtitle: [sc.spaceName ?? 'Persönlich', pb.season, pb.unit].filter(Boolean).join(' · '),
             uri: buildPlaybookEntityUri('playbook', pb.id),
             ...(sc.spaceId ? { spaceId: sc.spaceId } : {}),
-            badge:
-              pb.bookType === 'drillbook'
-                ? 'Drillbook'
-                : pb.bookType === 'tactics'
-                  ? 'Taktik'
-                  : 'Playbook',
+            badge: bookTypeLabel(pb.bookType),
           });
         }
       }
@@ -3023,6 +3133,144 @@ const backendPlugin: SidelineBackendPlugin = {
     }
 
     return results;
+  },
+
+  async listPickableEntities(params, ctx) {
+    const activeScope = resolveActiveEntityScope(ctx);
+    if (!activeScope) return [];
+
+    const query = typeof params.query === 'string' ? params.query.trim().slice(0, 80).toLowerCase() : '';
+    const filterType = params.entityType === 'play' || params.entityType === 'playbook' ? params.entityType : null;
+    const limit = Math.max(1, Math.min(50, Number.isFinite(params.limit) ? Math.floor(params.limit) : 20));
+
+    const pbRes = await ctx.db.query<PlaybookRow>(
+      `SELECT * FROM mod_playbook_playbooks WHERE scope_type = $1 AND scope_id = $2 ORDER BY updated_at DESC`,
+      [activeScope.scopeType, activeScope.scopeId]
+    );
+    const playsRes = await ctx.db.query<PlayRow>(
+      `SELECT * FROM mod_playbook_plays WHERE scope_type = $1 AND scope_id = $2 ORDER BY updated_at DESC`,
+      [activeScope.scopeType, activeScope.scopeId]
+    );
+
+    const playCounts = new Map<string, number>();
+    for (const r of playsRes.rows) {
+      playCounts.set(r.playbook_id, (playCounts.get(r.playbook_id) ?? 0) + 1);
+    }
+
+    const visiblePbMap = new Map<string, PlaybookRecord>();
+    const items: PickableEntityItem[] = [];
+
+    for (const row of pbRes.rows) {
+      const pb = mapPlaybook(row, playCounts.get(row.id) ?? 0);
+      if (!canSeeUnitWithRoleTags(activeScope.scopeType, activeScope.role, activeScope.tags, pb.unit)) {
+        continue;
+      }
+      visiblePbMap.set(pb.id, pb);
+
+      if (!filterType || filterType === 'playbook') {
+        const hay = `${pb.name} ${pb.description} ${pb.season} ${pb.unit} ${pb.bookType} ${pb.sport}`.toLowerCase();
+        if (!query || hay.includes(query)) {
+          items.push({
+            uri: buildPlaybookEntityUri('playbook', pb.id),
+            pluginId: PLAYBOOK_PLUGIN_ID,
+            entityType: 'playbook',
+            id: pb.id,
+            title: pb.name,
+            subtitle: [activeScope.spaceName ?? 'Persönlich', pb.season, `${pb.playCount ?? 0} Boards`]
+              .filter(Boolean)
+              .join(' · '),
+            badge: bookTypeLabel(pb.bookType),
+            icon: 'layers',
+            ...(activeScope.spaceId ? { spaceId: activeScope.spaceId } : {}),
+            updatedAt: pb.updatedAt,
+            dataSchemas: [PLAYBOOK_SUMMARY_SCHEMA],
+          });
+        }
+      }
+    }
+
+    if (!filterType || filterType === 'play') {
+      for (const row of playsRes.rows) {
+        const play = mapPlay(row);
+        const parentPb = visiblePbMap.get(play.playbookId);
+        if (!parentPb) continue;
+
+        const hay = `${play.name} ${play.formationName} ${play.playType ?? ''} ${play.tags.join(' ')} ${parentPb.name}`.toLowerCase();
+        if (!query || hay.includes(query)) {
+          items.push({
+            uri: buildPlaybookEntityUri('play', play.id),
+            pluginId: PLAYBOOK_PLUGIN_ID,
+            entityType: 'play',
+            id: play.id,
+            title: play.name,
+            subtitle: [parentPb.name, play.formationName].filter(Boolean).join(' · '),
+            badge: play.playType || bookTypeLabel(parentPb.bookType),
+            icon: 'book-open',
+            ...(activeScope.spaceId ? { spaceId: activeScope.spaceId } : {}),
+            updatedAt: play.updatedAt,
+            dataSchemas: [PLAY_DIAGRAM_SCHEMA],
+          });
+        }
+      }
+    }
+
+    items.sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
+    return items.slice(0, limit);
+  },
+
+  async resolveEntities(params, ctx) {
+    const requests = Array.isArray(params.requests) ? params.requests.slice(0, 50) : [];
+    const results: ResolvedEntitySummary[] = [];
+    for (const reqItem of requests) {
+      const resolved = await resolveSingleEntityWithData(reqItem, ctx);
+      results.push(resolved.summary);
+    }
+    return results;
+  },
+
+  async exportEntityData(params, ctx) {
+    const parsed = parsePlaybookEntityUri(params.uri);
+    const entityType = parsed?.entityType ?? params.entityType;
+    const id = parsed?.id ?? params.id;
+    const schema = typeof params.schema === 'string' ? params.schema.trim() : '';
+
+    if (!id) return null;
+
+    if (entityType === 'play' && schema === PLAY_DIAGRAM_SCHEMA) {
+      const playRes = await ctx.db.query<PlayRow>(
+        `SELECT * FROM mod_playbook_plays WHERE id = $1`,
+        [id]
+      );
+      if (playRes.rows.length === 0) return null;
+      const play = mapPlay(playRes.rows[0]);
+      const pbRes = await ctx.db.query<PlaybookRow>(
+        `SELECT * FROM mod_playbook_playbooks WHERE id = $1`,
+        [play.playbookId]
+      );
+      if (pbRes.rows.length === 0) return null;
+      const playbook = mapPlaybook(pbRes.rows[0]);
+      const access = await canUserReadPlaybook(playbook, ctx);
+      if (!access.allowed) return null;
+      return exportPlayDiagramData(play, playbook);
+    }
+
+    if (entityType === 'playbook' && schema === PLAYBOOK_SUMMARY_SCHEMA) {
+      const pbRes = await ctx.db.query<PlaybookRow>(
+        `SELECT * FROM mod_playbook_playbooks WHERE id = $1`,
+        [id]
+      );
+      if (pbRes.rows.length === 0) return null;
+      const playbook = mapPlaybook(pbRes.rows[0]);
+      const access = await canUserReadPlaybook(playbook, ctx);
+      if (!access.allowed) return null;
+      const playsRes = await ctx.db.query<PlayRow>(
+        `SELECT * FROM mod_playbook_plays WHERE playbook_id = $1 ORDER BY updated_at DESC`,
+        [playbook.id]
+      );
+      return exportPlaybookSummaryData(playbook, playsRes.rows.map(mapPlay));
+    }
+
+    return null;
   },
 
   async handlePublicRequest(req, db, publicCtx) {

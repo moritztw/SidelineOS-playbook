@@ -24,28 +24,17 @@ import type {
   PublicCatalogEntry,
   ThreeWaySyncPlan,
 } from '../domain/githubSync.ts';
-import type { AttachmentItemType, PlaybookAttachmentRecord } from '../domain/attachments.ts';
+import type { EntityPresetSubjectMode, ResolvedEntitySummary } from '@sidelineos/plugin-sdk';
 
-export interface AttachmentPickerCatalog {
-  playbooks: Array<{
-    id: string;
-    name: string;
-    bookType: BookType;
-    sport: SportId;
-    unit: PlayUnit;
-    season: string;
-    playCount: number;
-  }>;
-  plays: Array<{
-    id: string;
-    playbookId: string;
-    playbookName: string;
-    name: string;
-    formationName: string;
-    surfaceId?: string;
-    bookType?: BookType;
-    sport?: SportId;
-  }>;
+export interface EntityEmbedDataResponse {
+  kind: 'play' | 'playbook' | 'empty' | 'unavailable';
+  accessible: boolean;
+  uri: string;
+  summary: ResolvedEntitySummary;
+  play?: PlayRecord;
+  playbook?: PlaybookRecord;
+  plays?: PlayRecord[];
+  unavailableReason?: 'FORBIDDEN' | 'NOT_FOUND' | 'UNAVAILABLE';
 }
 
 export type PluginApiFetch = (subPfad: string, init?: RequestInit) => Promise<Response>;
@@ -488,52 +477,33 @@ export const playbookApi = {
     });
   },
 
-  async listAttachments(
+  async getPlay(
     apiFetch: PluginApiFetch,
-    targetUri: string
-  ): Promise<{ targetUri: string; attachments: PlaybookAttachmentRecord[] }> {
-    const q = new URLSearchParams({ targetUri }).toString();
-    return requestJson(apiFetch, `/attachments?${q}`);
+    playId: string
+  ): Promise<{ play: PlayRecord; playbook: PlaybookRecord }> {
+    return requestJson(apiFetch, `/plays/${encodeURIComponent(playId)}`);
   },
 
-  async listAttachmentPickerCatalog(apiFetch: PluginApiFetch): Promise<AttachmentPickerCatalog> {
-    return requestJson(apiFetch, '/attachments/picker');
-  },
-
-  async addAttachments(
+  async recordPlayView(
     apiFetch: PluginApiFetch,
-    data: {
-      targetUri: string;
-      targetType?: string;
-      targetLabel?: string;
-      items: Array<{ itemType: AttachmentItemType; itemId: string; note?: string }>;
-    }
-  ): Promise<{ targetUri: string; attachments: PlaybookAttachmentRecord[]; addedCount: number }> {
-    return requestJson(apiFetch, '/attachments', {
+    playId: string
+  ): Promise<{ ok: boolean; viewedAt: string }> {
+    return requestJson(apiFetch, `/plays/${encodeURIComponent(playId)}/view`, {
       method: 'POST',
-      body: JSON.stringify(data),
     });
   },
 
-  async updateAttachment(
+  async getEntityEmbedData(
     apiFetch: PluginApiFetch,
-    attachmentId: string,
-    data: { note?: string; sortOrder?: number }
-  ): Promise<PlaybookAttachmentRecord> {
-    const res = await requestJson<{ attachment: PlaybookAttachmentRecord }>(
-      apiFetch,
-      `/attachments/${encodeURIComponent(attachmentId)}`,
-      {
-        method: 'PATCH',
-        body: JSON.stringify(data),
-      }
-    );
-    return res.attachment;
-  },
-
-  async deleteAttachment(apiFetch: PluginApiFetch, attachmentId: string): Promise<void> {
-    await requestJson(apiFetch, `/attachments/${encodeURIComponent(attachmentId)}`, {
-      method: 'DELETE',
-    });
+    params: {
+      uri: string;
+      subjectMode?: EntityPresetSubjectMode;
+      subjectUserUuid?: string | null;
+    }
+  ): Promise<EntityEmbedDataResponse> {
+    const q = new URLSearchParams({ uri: params.uri });
+    if (params.subjectMode) q.set('subjectMode', params.subjectMode);
+    if (params.subjectUserUuid) q.set('subjectUserUuid', params.subjectUserUuid);
+    return requestJson(apiFetch, `/entities/embed-data?${q.toString()}`);
   },
 };

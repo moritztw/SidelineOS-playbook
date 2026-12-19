@@ -24,7 +24,7 @@ import {
   type ExportScopeMode,
   type PlaybookExportProvider,
 } from './domain/export.ts';
-import { parsePlaybookDeepLink } from './domain/attachments.ts';
+import { parsePlaybookDeepLink } from './domain/entities.ts';
 import { playbookApi } from './services/playbookApi.ts';
 import { ExportModal } from './ui/ExportModal.tsx';
 import { FieldEditor } from './ui/FieldEditor.tsx';
@@ -35,7 +35,7 @@ import {
   type GitHubModalTab,
 } from './ui/GitHubSyncModal.tsx';
 import { translatePlaybook } from './ui/i18n.ts';
-import { PlaybookEntitySlot } from './ui/PlaybookEntitySlot.tsx';
+import { PlaybookEntityEmbed } from './ui/PlaybookEntityEmbed.tsx';
 import { PlaybookManager } from './ui/PlaybookManager.tsx';
 import { ClonePlaybookModal, PlaybookVisibilityModal } from './ui/PlaybookShareModals.tsx';
 import { PresentationSlideModal } from './ui/PresentationSlideModal.tsx';
@@ -227,11 +227,10 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
       const inCurrent = plays.some((p) => p.id === deep.playId);
       if (!inCurrent && !deep.playbookId) {
         void playbookApi
-          .listAttachmentPickerCatalog(apiFetchRef.current)
-          .then((cat) => {
-            const found = cat.plays.find((p) => p.id === deep.playId);
-            if (found?.playbookId) {
-              setActivePlaybookId(found.playbookId);
+          .getPlay(apiFetchRef.current, deep.playId)
+          .then(({ play }) => {
+            if (play?.playbookId) {
+              setActivePlaybookId(play.playbookId);
             }
           })
           .catch(() => {});
@@ -241,6 +240,16 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
 
   const activePlay = plays.find((p) => p.id === activePlayId) ?? null;
   const activePlaybook = playbooks.find((pb) => pb.id === activePlaybookId) ?? null;
+
+  // Persönliches View-Tracking für das Preset `last-viewed-play`
+  const lastTrackedEditorPlayRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (activeView !== 'editor' || !activePlay?.id) return;
+    const key = `${scopeKey}:${activePlay.id}`;
+    if (lastTrackedEditorPlayRef.current === key) return;
+    lastTrackedEditorPlayRef.current = key;
+    void playbookApi.recordPlayView(apiFetchRef.current, activePlay.id).catch(() => {});
+  }, [activeView, activePlay?.id, scopeKey]);
 
   const triggerPrint = (pb: PlaybookRecord | null, targetPlays: PlayRecord[]) => {
     setPrintTargets({ playbook: pb, plays: targetPlays });
@@ -893,7 +902,7 @@ const plugin: SidelinePlugin = {
   manifest: manifest as PluginManifest,
   HauptAnsicht: PlaybookMainView,
   ProfileTab: ProfilePlaybooksTab,
-  EntitySlot: PlaybookEntitySlot,
+  EntityEmbed: PlaybookEntityEmbed,
 };
 
 export { registerPlaybookExportProvider, type PlaybookExportProvider };

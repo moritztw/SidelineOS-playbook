@@ -10,20 +10,21 @@ order: 4
 ## Verzeichnisstruktur
 
 ```text
-├── plugin.json                      # SDK-v3.0-Manifest (Permissions, profileTabs, entitySlots, entityRoutes)
+├── plugin.json                      # SDK-v3.0-Manifest (Permissions, profileTabs, entities, entityRoutes)
 ├── migrations/
 │   ├── 001_playbook_init.sql        # Basis-Tabellen (unveränderlich – Core SHA-256)
 │   ├── 002_playbook_v2_metadata.sql # Storage-Key, SHA-256, Play-Type (unveränderlich)
 │   ├── 003_playbook_multiscope.sql  # Multi-Scope & Profil-Sichtbarkeit (unveränderlich)
 │   ├── 004_github_sync.sql          # GitHub-Sync-Konfiguration & 3-Wege-State (unveränderlich)
-│   └── 005_sdk_v3_spaces_and_boards.sql # Space-Migration, Multi-Sport-Spalten, Blöcke & Attachments
+│   ├── 005_sdk_v3_spaces_and_boards.sql # Space-Migration, Multi-Sport-Spalten & Blöcke (unveränderlich)
+│   └── 006_entity_views.sql         # Persönliche Play-Ansichtshistorie (`last-viewed-play`)
 ├── src/
 │   ├── sdk.d.ts                     # Vollständiger lokaler @sidelineos/plugin-sdk v3.0 Typvertrag
-│   ├── server.ts                    # Backend-Plugin (CRUD, Attachments, searchEntities, Grants, Metrics)
-│   ├── client.tsx                   # Frontend-Einstieg (HauptAnsicht, ProfileTab, EntitySlot)
-│   ├── domain/                      # Reine Fachlogik (Formationen, Routen, Annotationen, Blöcke, Packs, Attachments)
+│   ├── server.ts                    # Backend-Plugin (CRUD, Entity-Hooks, View-Tracking, Grants, Metrics)
+│   ├── client.tsx                   # Frontend-Einstieg (HauptAnsicht, ProfileTab, EntityEmbed)
+│   ├── domain/                      # Reine Fachlogik (Formationen, Routen, Annotationen, Blöcke, Packs, Entities)
 │   ├── services/                    # API-Client, GitHub-Client & GitHub-Routen
-│   ├── ui/                          # React-Komponenten (Editor, Manager, EntitySlot, Präsentation, Export)
+│   ├── ui/                          # React-Komponenten (Editor, Manager, EntityEmbed, Präsentation, Export)
 │   └── preview/                     # Lokaler Standalone-Preview-Harness inkl. In-Memory-DB
 ├── scripts/
 │   ├── build.mjs                    # esbuild-Bundling (Core-Externals + gescopetes CSS)

@@ -15,13 +15,21 @@ import {
   syncAnchoredAnnotations,
 } from '../src/domain/annotations.ts';
 import {
+  PLAY_DIAGRAM_SCHEMA,
+  PLAYBOOK_SUMMARY_SCHEMA,
+  PRESET_LAST_VIEWED_PLAY,
+  PRESET_LATEST_PLAY,
+  buildEmptyPresetSummary,
+  buildPlaySummary,
   buildPlaybookEntityUri,
-  deriveTargetTypeFromUri,
-  isValidTargetUri,
-  normalizeTargetUri,
+  buildPlaybookSummary,
+  buildUnavailableSummary,
+  exportPlayDiagramData,
+  exportPlaybookSummaryData,
   parsePlaybookDeepLink,
-  resolveAttachmentRecord,
-} from '../src/domain/attachments.ts';
+  parsePlaybookEntityUri,
+  resolveEffectivePresetSubjectMode,
+} from '../src/domain/entities.ts';
 import {
   buildDefaultBlocksForBook,
   buildNonFootballDiagram,
@@ -2155,78 +2163,121 @@ test('Standard-Routen-Abzweigepunkte (Go/Drag/Jet Motion), Direkt-Break-Abzweigu
   assert.equal(afterAllClear, undefined);
 });
 
-test('Paket 5: Attachment-URI-Validierung, Deep-Link-Parser & Deleted-Tombstone-Auflösung', () => {
-  // Strenge URI-Validierung (erlaubt generische sideline://-URIs, blockt XSS/Traversal)
-  assert.equal(
-    normalizeTargetUri(' sideline://calendar/event/evt_123 '),
-    'sideline://calendar/event/evt_123'
-  );
-  assert.equal(isValidTargetUri('sideline://meeting/session/mtg-42'), true);
-  assert.equal(isValidTargetUri('javascript:alert(1)'), false);
-  assert.equal(isValidTargetUri('data:text/html,evil'), false);
-  assert.equal(isValidTargetUri('sideline://calendar/../secret'), false);
-  assert.equal(isValidTargetUri('sideline://calendar/event/a b'), false);
-  assert.equal(isValidTargetUri('https://example.com/foo'), false);
-
-  assert.equal(deriveTargetTypeFromUri('sideline://calendar/event/evt_1'), 'calendar:event');
-  assert.equal(
-    deriveTargetTypeFromUri('sideline://meeting/session/m1', 'meeting:weekly'),
-    'meeting:weekly'
-  );
-
-  // Entity-URI & Deep-Link-Parsing
-  assert.equal(buildPlaybookEntityUri('playbook', 'pb_1'), 'sideline://playbook/book/pb_1');
+test('SDK v3.0 Entity-, Preset- & Embed-System: URI-Parser, SubjectMode-Regeln, Zero-Leak-Summaries & Data-Export', () => {
+  // Kanonische & föderierte Entity-URIs (SDK v3.0 Handshake)
+  assert.equal(buildPlaybookEntityUri('playbook', 'pb_1'), 'sideline://playbook/playbook/pb_1');
   assert.equal(buildPlaybookEntityUri('play', 'pl_9'), 'sideline://playbook/play/pl_9');
-  assert.deepEqual(parsePlaybookDeepLink('sideline://playbook/book/pb_1'), { playbookId: 'pb_1' });
+  assert.equal(
+    buildPlaybookEntityUri('preset', PRESET_LAST_VIEWED_PLAY),
+    'sideline://playbook/preset/last-viewed-play'
+  );
+
+  assert.deepEqual(parsePlaybookEntityUri('sideline://playbook/playbook/pb_1'), {
+    pluginId: 'playbook',
+    entityType: 'playbook',
+    id: 'pb_1',
+  });
+  assert.deepEqual(parsePlaybookEntityUri('sideline://@camp.example.org/playbook/play/pl_9'), {
+    originInstance: 'camp.example.org',
+    pluginId: 'playbook',
+    entityType: 'play',
+    id: 'pl_9',
+  });
+  assert.equal(parsePlaybookEntityUri('javascript:alert(1)'), null);
+  assert.equal(parsePlaybookEntityUri('sideline://playbook/../secret'), null);
+  assert.equal(parsePlaybookEntityUri('sideline://playbook/play/a b'), null);
+  assert.equal(parsePlaybookEntityUri('sideline://calendar/event/evt_1'), null);
+
+  // Deep-Link-Parsing
+  assert.deepEqual(parsePlaybookDeepLink('sideline://playbook/playbook/pb_1'), {
+    playbookId: 'pb_1',
+  });
   assert.deepEqual(parsePlaybookDeepLink('sideline://playbook/play/pl_9'), { playId: 'pl_9' });
   assert.deepEqual(parsePlaybookDeepLink('editor?playId=pl_9&bookId=pb_1'), {
     playbookId: 'pb_1',
     playId: 'pl_9',
   });
 
-  // Tombstone-Auflösung: Aktives Element vs. gelöschtes Element (kein toter Link)
-  const baseRow = {
-    id: 'att_1',
-    scope_type: 'space',
-    scope_id: 'sp_1',
-    target_uri: 'sideline://calendar/event/evt_1',
-    target_type: 'calendar:event',
-    target_label: 'Dienstagstraining',
-    item_type: 'play',
-    item_id: 'pl_1',
-    item_title_snapshot: 'Mesh Rail Right',
-    item_deleted_at: null,
-    sort_order: 0,
-    note: 'Installation Teil 1',
-    created_by: 'u1',
-    created_at: '2026-05-01T10:00:00.000Z',
+  // Datenschutzregel Preset-Bezugskontext
+  assert.equal(resolveEffectivePresetSubjectMode(PRESET_LAST_VIEWED_PLAY, 'space'), 'viewer');
+  assert.equal(resolveEffectivePresetSubjectMode(PRESET_LAST_VIEWED_PLAY, 'member'), 'viewer');
+  assert.equal(resolveEffectivePresetSubjectMode(PRESET_LATEST_PLAY, 'member'), 'member');
+  assert.equal(resolveEffectivePresetSubjectMode(PRESET_LATEST_PLAY, 'invalid'), 'space');
+
+  // Mobile-Readiness (`summaryFields`), Zero-Leak `FORBIDDEN` & Data-Export
+  const samplePb = {
+    id: 'pb_1',
+    teamId: 'sp_1',
+    scopeType: 'space',
+    scopeId: 'sp_1',
+    season: '2026',
+    name: 'Offense 2026',
+    bookType: 'playbook',
+    sport: 'football',
+    defaultSurface: 'football-11',
+    format: '11-man tackle',
+    unit: 'OFFENSE',
+    description: 'Core Install',
+    visibility: 'private',
+    playCount: 1,
+    createdBy: 'u1',
+    createdAt: '2026-05-01T10:00:00.000Z',
+    updatedAt: '2026-05-02T10:00:00.000Z',
+  };
+  const samplePlay = {
+    id: 'pl_1',
+    playbookId: 'pb_1',
+    teamId: 'sp_1',
+    scopeType: 'space',
+    scopeId: 'sp_1',
+    season: '2026',
+    name: 'Mesh Rail Right',
+    side: 'offense',
+    formationName: 'Spread 2x2',
+    playType: 'Pass',
+    ballHash: 'middle',
+    tags: ['3rd-down', 'redzone'],
+    diagram: { format: '11-man tackle', primarySide: 'offense', ballHash: 'middle', players: [] },
+    notes: 'Read Y to RB',
+    assignments: [],
+    createdBy: 'u1',
+    createdAt: '2026-05-01T10:00:00.000Z',
+    updatedAt: '2026-05-02T10:00:00.000Z',
   };
 
-  const active = resolveAttachmentRecord(baseRow, {
-    name: 'Mesh Rail Right Updated',
-    formationName: 'Spread 2x2',
-    playbookId: 'pb_1',
-    playbookName: 'Offense 2026',
-  });
-  assert.equal(active.isDeleted, false);
-  assert.equal(active.title, 'Mesh Rail Right Updated');
-  assert.equal(active.uri, 'sideline://playbook/play/pl_1');
+  const playSummary = buildPlaySummary(samplePlay, samplePb, { spaceName: '1. Herren' });
+  assert.equal(playSummary.accessible, true);
+  assert.equal(playSummary.uri, 'sideline://playbook/play/pl_1');
+  assert.ok(playSummary.summaryFields.length >= 3 && playSummary.summaryFields.length <= 6);
 
-  const deletedExplicit = resolveAttachmentRecord(
-    { ...baseRow, item_deleted_at: '2026-05-02T12:00:00.000Z' },
-    null
+  const pbSummary = buildPlaybookSummary(samplePb, { playCount: 1, spaceName: '1. Herren' });
+  assert.equal(pbSummary.accessible, true);
+  assert.equal(pbSummary.uri, 'sideline://playbook/playbook/pb_1');
+
+  const forbidden = buildUnavailableSummary(
+    { uri: 'sideline://playbook/play/pl_1', entityType: 'play', id: 'pl_1' },
+    'FORBIDDEN'
   );
-  assert.equal(deletedExplicit.isDeleted, true);
-  assert.equal(deletedExplicit.title, 'Mesh Rail Right');
-  assert.equal(deletedExplicit.titleSnapshot, 'Mesh Rail Right');
-  assert.equal(deletedExplicit.deletedAt, '2026-05-02T12:00:00.000Z');
-  assert.equal(deletedExplicit.uri, null);
+  assert.equal(forbidden.accessible, false);
+  assert.equal(forbidden.title, 'Geschützter Inhalt');
+  assert.equal(forbidden.unavailableReason, 'FORBIDDEN');
+  assert.equal(forbidden.subtitle, undefined);
 
-  // Auch wenn item_deleted_at null ist, aber Live-Datensatz fehlt -> sicher als gelöscht auflösen
-  const deletedImplicit = resolveAttachmentRecord(baseRow, null);
-  assert.equal(deletedImplicit.isDeleted, true);
-  assert.equal(deletedImplicit.title, 'Mesh Rail Right');
-  assert.equal(deletedImplicit.uri, null);
+  const emptyPreset = buildEmptyPresetSummary(
+    PRESET_LAST_VIEWED_PLAY,
+    'sideline://playbook/preset/last-viewed-play',
+    'viewer'
+  );
+  assert.equal(emptyPreset.accessible, true);
+  assert.equal(emptyPreset.subjectMode, 'viewer');
+
+  const playExport = exportPlayDiagramData(samplePlay, samplePb);
+  assert.equal(playExport.schema, PLAY_DIAGRAM_SCHEMA);
+  assert.equal(playExport.name, 'Mesh Rail Right');
+
+  const pbExport = exportPlaybookSummaryData(samplePb, [samplePlay]);
+  assert.equal(pbExport.schema, PLAYBOOK_SUMMARY_SCHEMA);
+  assert.equal(pbExport.playCount, 1);
 });
 
 
