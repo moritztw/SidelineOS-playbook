@@ -115,6 +115,8 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
   const [plays, setPlays] = useState<PlayRecord[]>([]);
   const [formations, setFormations] = useState<FormationRecord[]>([]);
   const [activePlayId, setActivePlayId] = useState<string | null>(initialNav.playId);
+  const [directPlay, setDirectPlay] = useState<PlayRecord | null>(null);
+  const [deepLinkLoading, setDeepLinkLoading] = useState(false);
   const [loading, setLoading] = useState(true);
   const [playsLoading, setPlaysLoading] = useState(Boolean(initialNav.playbookId));
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -215,30 +217,53 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
     void loadPlaysForPlaybook(activePlaybookId);
   }, [activePlaybookId, scopeKey, loadPlaysForPlaybook]);
 
-  // Deep-Linking für Entity-URIs & entityRoutes (`playbooks?bookId=...`, `editor?playId=...`)
+  // Deep-Linking für Entity-URIs & entityRoutes (`playbooks?bookId=...`, `editor?playId=...`, inkl. Browser-Query)
+  const locationSearch =
+    typeof globalThis.window !== 'undefined' ? globalThis.window.location.search : '';
   useEffect(() => {
-    const deep = parsePlaybookDeepLink(rawActiveView);
-    if (!deep.playbookId && !deep.playId) return;
-    if (deep.playbookId) {
-      setActivePlaybookId(deep.playbookId);
-    }
-    if (deep.playId) {
-      setActivePlayId(deep.playId);
-      const inCurrent = plays.some((p) => p.id === deep.playId);
-      if (!inCurrent && !deep.playbookId) {
-        void playbookApi
-          .getPlay(apiFetchRef.current, deep.playId)
-          .then(({ play }) => {
-            if (play?.playbookId) {
-              setActivePlaybookId(play.playbookId);
-            }
-          })
-          .catch(() => {});
-      }
-    }
-  }, [rawActiveView, plays]);
+    const deepFromView = parsePlaybookDeepLink(rawActiveView);
+    const deepFromLocation = parsePlaybookDeepLink(locationSearch);
+    const targetBookId = deepFromView.playbookId ?? deepFromLocation.playbookId;
+    const targetPlayId = deepFromView.playId ?? deepFromLocation.playId;
+    if (!targetBookId && !targetPlayId) return;
 
-  const activePlay = plays.find((p) => p.id === activePlayId) ?? null;
+    if (targetBookId) {
+      setActivePlaybookId(targetBookId);
+    }
+    if (!targetPlayId) return;
+
+    setActivePlayId(targetPlayId);
+    const inCurrent = plays.some((p) => p.id === targetPlayId);
+    if (inCurrent) {
+      setDirectPlay(null);
+      setDeepLinkLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    setDeepLinkLoading(true);
+    void playbookApi
+      .getPlay(apiFetchRef.current, targetPlayId)
+      .then(({ play }) => {
+        if (cancelled || !play) return;
+        setDirectPlay(play);
+        if (play.playbookId) {
+          setActivePlaybookId(play.playbookId);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setDeepLinkLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [rawActiveView, locationSearch, plays]);
+
+  const activePlay =
+    plays.find((p) => p.id === activePlayId) ??
+    (directPlay && directPlay.id === activePlayId ? directPlay : null);
   const activePlaybook = playbooks.find((pb) => pb.id === activePlaybookId) ?? null;
 
   // Persönliches View-Tracking für das Preset `last-viewed-play`
@@ -731,7 +756,7 @@ function PlaybookMainView({ ctx }: PluginAnsichtProps) {
               onDelete={() => handleDeletePlay(activePlay.id)}
               onSaveFormation={handleSaveCustomFormation}
             />
-          ) : activePlayId && (loading || playsLoading) ? (
+          ) : activePlayId && (loading || playsLoading || deepLinkLoading) ? (
             <section className="rounded-xl border border-sl-border bg-sl-surface p-10 text-center text-sm text-sl-muted">
               Play wird geladen…
             </section>

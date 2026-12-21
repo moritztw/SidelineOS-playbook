@@ -29,7 +29,7 @@ interface GeneralToolPanelProps {
   filled: boolean;
   draftPointCount: number;
   selectedAnnotation: DiagramAnnotation | null;
-  branchingActive?: boolean;
+  anchorOriginLabel?: string | null;
   locale: 'de' | 'en';
   t: (key: string) => string;
   onSelectTool: (tool: AnnotationKind | null) => void;
@@ -72,7 +72,7 @@ export function GeneralToolPanel({
   filled,
   draftPointCount,
   selectedAnnotation,
-  branchingActive,
+  anchorOriginLabel,
   locale,
   t,
   onSelectTool,
@@ -221,9 +221,9 @@ export function GeneralToolPanel({
           {/* Zeichenstatus für Polylinien / Abzweigungen */}
           {isPathTool && (
             <div className="flex items-center justify-between gap-1.5">
-              <span className="text-[10px] text-sl-muted">
-                {branchingActive && draftPointCount === 1
-                  ? t('jointBranchingHint')
+              <span className="text-[10px] text-sl-muted truncate">
+                {anchorOriginLabel && draftPointCount === 1
+                  ? `Ab ${anchorOriginLabel}: Zielpunkt klicken`
                   : draftPointCount === 0
                     ? t('drawGeneralPathHint')
                     : `${draftPointCount} ${t('drawGeneralPoints')}`}
@@ -293,8 +293,13 @@ export function GeneralToolPanel({
                     type="button"
                     onClick={() => handleColorPick(swatch.value)}
                     title={locale === 'en' ? swatch.labelEn : swatch.labelDe}
+                    aria-label={locale === 'en' ? swatch.labelEn : swatch.labelDe}
                     className={`h-4 w-4 rounded-full border transition-transform ${
-                      isPicked ? 'scale-115 ring-2 ring-sl-accent border-sl-canvas' : 'border-sl-border'
+                      isPicked
+                        ? 'scale-115 ring-2 ring-sl-accent border-sl-canvas'
+                        : swatch.value === '#000000' || swatch.value === '#ffffff'
+                          ? 'border-sl-border-strong'
+                          : 'border-sl-border'
                     }`}
                     style={{ backgroundColor: swatch.value }}
                   />

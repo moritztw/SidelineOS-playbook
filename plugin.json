@@ -94,6 +94,14 @@
   ],
   "entityRoutes": [
     {
+      "entityType": "playbook",
+      "routeTemplate": "playbooks?bookId=:id"
+    },
+    {
+      "entityType": "play",
+      "routeTemplate": "editor?playId=:id"
+    },
+    {
       "entityType": "playbook:playbook",
       "routeTemplate": "playbooks?bookId=:id"
     },

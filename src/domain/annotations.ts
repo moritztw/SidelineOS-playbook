@@ -19,11 +19,11 @@ export type AnnotationKind =
   | 'equipment';
 
 export interface AnnotationAnchor {
-  /** Zieltyp des Ursprungs-Gelenks: allgemeine Linie, Spieler-Route oder Pre-Snap Motion */
-  kind: 'annotation' | 'playerRoute' | 'playerMotion';
+  /** Zieltyp des Ursprungs: Spieler direkt, allgemeine Linie, Spieler-Route oder Pre-Snap Motion */
+  kind: 'player' | 'annotation' | 'playerRoute' | 'playerMotion';
   /** ID der Ursprungs-Annotation oder des Spielers */
   targetId: string;
-  /** Index des Gelenks (Wegpunkts) auf der Ursprungslinie/Route */
+  /** Index des Gelenks (Wegpunkts) auf der Ursprungslinie/Route (0 bei `kind: 'player'`) */
   pointIndex: number;
 }
 
@@ -104,6 +104,7 @@ export const DEFAULT_ANNOTATION_FONT_SIZE = 13;
 export const ANNOTATION_COLOR_PALETTE: ReadonlyArray<{ value: string; labelDe: string; labelEn: string }> = [
   { value: '#f59e0b', labelDe: 'Amber', labelEn: 'Amber' },
   { value: '#ffffff', labelDe: 'Weiß', labelEn: 'White' },
+  { value: '#000000', labelDe: 'Schwarz', labelEn: 'Black' },
   { value: '#ef4444', labelDe: 'Rot', labelEn: 'Red' },
   { value: '#38bdf8', labelDe: 'Blau', labelEn: 'Blue' },
   { value: '#22c55e', labelDe: 'Grün', labelEn: 'Green' },
@@ -220,7 +221,10 @@ export function sanitizeAnnotations(raw: unknown): DiagramAnnotation[] {
       if (rec.anchor && typeof rec.anchor === 'object') {
         const a = rec.anchor as Record<string, unknown>;
         const aKind =
-          a.kind === 'annotation' || a.kind === 'playerRoute' || a.kind === 'playerMotion'
+          a.kind === 'player' ||
+          a.kind === 'annotation' ||
+          a.kind === 'playerRoute' ||
+          a.kind === 'playerMotion'
             ? a.kind
             : null;
         const aTarget = cleanAnnotationText(a.targetId, 64);
@@ -459,6 +463,11 @@ export function resolveAnchorPoint(
   diagram: AnchorableDiagramLike,
   anchor: AnnotationAnchor
 ): [number, number] | null {
+  if (anchor.kind === 'player') {
+    const player = diagram.players.find((p) => p.id === anchor.targetId);
+    if (!player) return null;
+    return [player.x, player.y];
+  }
   if (anchor.kind === 'annotation') {
     const target = (diagram.annotations ?? []).find((a) => a.id === anchor.targetId);
     if (!target || !isPathAnnotation(target)) return null;
@@ -561,7 +570,9 @@ export function cascadeDeletePlayerRouteBranches(
     if (!isPathAnnotation(ann) || !ann.anchor || ann.anchor.targetId !== playerId) continue;
     const matches =
       scope === 'all'
-        ? ann.anchor.kind === 'playerRoute' || ann.anchor.kind === 'playerMotion'
+        ? ann.anchor.kind === 'player' ||
+          ann.anchor.kind === 'playerRoute' ||
+          ann.anchor.kind === 'playerMotion'
         : ann.anchor.kind === scope;
     if (matches) {
       rootIds.push(ann.id);

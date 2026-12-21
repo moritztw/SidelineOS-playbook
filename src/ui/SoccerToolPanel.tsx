@@ -16,8 +16,6 @@ interface SoccerToolPanelProps {
   t: (key: string) => string;
   onApplyFormation: (formationKey: string) => void;
   onStartPlayerAction: (kind: RouteKind) => void;
-  onStartSoccerPass: () => void;
-  onStartSoccerDribble: () => void;
   onFinishDrawing: () => void;
   onCancelDrawing: () => void;
   onClearPlayerAction: () => void;
@@ -41,8 +39,6 @@ export function SoccerToolPanel({
   t,
   onApplyFormation,
   onStartPlayerAction,
-  onStartSoccerPass,
-  onStartSoccerDribble,
   onFinishDrawing,
   onCancelDrawing,
   onClearPlayerAction,
@@ -148,38 +144,15 @@ export function SoccerToolPanel({
                 </div>
               </div>
             ) : (
-              <div className="grid grid-cols-2 gap-1">
+              !selectedJointLabel && (
                 <button
                   type="button"
-                  onClick={() => onStartPlayerAction('pass')}
-                  className="rounded-md border border-sl-border bg-sl-surface px-2 py-1.5 text-[11px] font-medium text-sl-primary hover:border-sl-accent hover:text-sl-heading transition-colors"
+                  onClick={() => onStartPlayerAction('zone')}
+                  className="w-full rounded-md border border-sl-border bg-sl-surface px-2 py-1.5 text-[11px] font-medium text-sl-primary hover:border-sl-accent hover:text-sl-heading transition-colors"
                 >
-                  {t('soccerActionRun')}
+                  {t('soccerActionPress')}
                 </button>
-                <button
-                  type="button"
-                  onClick={onStartSoccerPass}
-                  className="rounded-md border border-sl-border bg-sl-surface px-2 py-1.5 text-[11px] font-medium text-sl-primary hover:border-sl-accent hover:text-sl-heading transition-colors"
-                >
-                  {t('soccerActionPass')}
-                </button>
-                <button
-                  type="button"
-                  onClick={onStartSoccerDribble}
-                  className="rounded-md border border-sl-border bg-sl-surface px-2 py-1.5 text-[11px] font-medium text-sl-primary hover:border-sl-accent hover:text-sl-heading transition-colors"
-                >
-                  {t('soccerActionDribble')}
-                </button>
-                {!selectedJointLabel && (
-                  <button
-                    type="button"
-                    onClick={() => onStartPlayerAction('zone')}
-                    className="rounded-md border border-sl-border bg-sl-surface px-2 py-1.5 text-[11px] font-medium text-sl-primary hover:border-sl-accent hover:text-sl-heading transition-colors"
-                  >
-                    {t('soccerActionPress')}
-                  </button>
-                )}
-              </div>
+              )
             )}
 
             {!selectedJointLabel && selectedPlayer?.route && (
@@ -194,22 +167,9 @@ export function SoccerToolPanel({
             )}
           </div>
         ) : (
-          <div className="grid grid-cols-2 gap-1">
-            <button
-              type="button"
-              onClick={onStartSoccerPass}
-              className="rounded-md border border-sl-border bg-sl-canvas px-2 py-1.5 text-[11px] font-medium text-sl-primary hover:border-sl-accent hover:text-sl-heading transition-colors"
-            >
-              {t('soccerActionPass')}
-            </button>
-            <button
-              type="button"
-              onClick={onStartSoccerDribble}
-              className="rounded-md border border-sl-border bg-sl-canvas px-2 py-1.5 text-[11px] font-medium text-sl-primary hover:border-sl-accent hover:text-sl-heading transition-colors"
-            >
-              {t('soccerActionDribble')}
-            </button>
-          </div>
+          <p className="text-[11px] text-sl-muted">
+            Wähle oben Pfeil/Linie (durchgezogen, gestrichelt oder gewellt) oder klicke einen Spieler an.
+          </p>
         )}
 
         <div className="grid grid-cols-2 gap-1.5">

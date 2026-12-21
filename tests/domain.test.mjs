@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  ANNOTATION_COLOR_PALETTE,
   adjustAnchorsForPointInsert,
   adjustAnchorsForPointRemove,
   buildWavySvgPath,
@@ -2197,6 +2198,9 @@ test('SDK v3.0 Entity-, Preset- & Embed-System: URI-Parser, SubjectMode-Regeln, 
     playbookId: 'pb_1',
     playId: 'pl_9',
   });
+  assert.deepEqual(parsePlaybookDeepLink('?playId=pl_123'), {
+    playId: 'pl_123',
+  });
 
   // Datenschutzregel Preset-Bezugskontext
   assert.equal(resolveEffectivePresetSubjectMode(PRESET_LAST_VIEWED_PLAY, 'space'), 'viewer');
@@ -2279,6 +2283,73 @@ test('SDK v3.0 Entity-, Preset- & Embed-System: URI-Parser, SubjectMode-Regeln, 
   assert.equal(pbExport.schema, PLAYBOOK_SUMMARY_SCHEMA);
   assert.equal(pbExport.playCount, 1);
 });
+
+test('Schwarz (#000000) in Farbpalette & spielerverankerte Pfade (anchor.kind === "player") mit Sync, Spiegelung & Kaskadenlöschung', () => {
+  assert.ok(
+    ANNOTATION_COLOR_PALETTE.some((c) => c.value === '#000000' && c.labelDe === 'Schwarz'),
+    'ANNOTATION_COLOR_PALETTE muss Schwarz (#000000) enthalten'
+  );
+
+  const sanitized = sanitizeAnnotations([
+    {
+      id: 'p_arrow',
+      kind: 'arrow',
+      color: '#000000',
+      strokeStyle: 'dashed',
+      points: [
+        [10, 1],
+        [14, -6],
+      ],
+      anchor: { kind: 'player', targetId: 'wr1', pointIndex: 0 },
+    },
+  ]);
+  assert.equal(sanitized.length, 1);
+  assert.equal(sanitized[0].color, '#000000');
+  assert.deepEqual(sanitized[0].anchor, { kind: 'player', targetId: 'wr1', pointIndex: 0 });
+
+  const baseDiagram = {
+    format: '5v5 flag',
+    primarySide: 'offense',
+    ballHash: 'middle',
+    players: [
+      {
+        id: 'wr1',
+        label: 'X',
+        assignmentKey: 'X',
+        side: 'offense',
+        x: 10,
+        y: 1,
+      },
+    ],
+    annotations: sanitized,
+  };
+
+  assert.deepEqual(resolveAnchorPoint(baseDiagram, { kind: 'player', targetId: 'wr1', pointIndex: 0 }), [
+    10,
+    1,
+  ]);
+
+  // Verschiebt sich der Spieler, zieht syncAnchoredAnnotations den Startpunkt des Pfades automatisch mit
+  const moved = syncAnchoredAnnotations({
+    ...baseDiagram,
+    players: [{ ...baseDiagram.players[0], x: 12, y: 2.5 }],
+  });
+  assert.deepEqual(moved.annotations[0].points[0], [12, 2.5]);
+  assert.deepEqual(moved.annotations[0].points[1], [14, -6]);
+
+  // Spiegelung spiegelt Spieler-X und Pfad-X konsistent
+  const mirrored = mirrorDiagram(moved);
+  assert.equal(mirrored.players[0].x, -12);
+  assert.deepEqual(mirrored.annotations?.[0].points[0], [-12, 2.5]);
+  assert.deepEqual(mirrored.annotations?.[0].points[1], [-14, -6]);
+
+  // Nur Route-Abzweigungen löschen -> direkter Spieler-Pfad bleibt; 'all' entfernt ihn mit
+  const keepPlayerAnchor = cascadeDeletePlayerRouteBranches(moved.annotations, 'wr1', 'playerRoute');
+  assert.equal(keepPlayerAnchor?.length, 1);
+  const removedAll = cascadeDeletePlayerRouteBranches(moved.annotations, 'wr1', 'all');
+  assert.equal(removedAll, undefined);
+});
+
 
 
 

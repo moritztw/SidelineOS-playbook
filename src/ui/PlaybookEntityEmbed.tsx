@@ -12,6 +12,7 @@ import {
   Lock,
   Radio,
 } from 'lucide-react';
+import { buildPlaybookEntityUri } from '../domain/entities.ts';
 import { mirrorDiagram } from '../domain/mirror.ts';
 import { resolveSurface } from '../domain/sportPacks.ts';
 import type { PlayRecord, PlaybookRecord } from '../domain/types.ts';
@@ -117,7 +118,6 @@ export function PlaybookEntityEmbed({
 
   const summary: ResolvedEntitySummary | null = embedData?.summary ?? initialSummary ?? null;
   const accessible = summary ? summary.accessible : true;
-  const targetOpenUri = summary?.resolvedTargetUri ?? uri;
 
   const deck: PlayRecord[] = useMemo(() => {
     if (embedData?.kind === 'play' && embedData.play) return [embedData.play];
@@ -191,22 +191,45 @@ export function PlaybookEntityEmbed({
     emitLivePatch({ showNotes: next });
   }, [isSpectator, activeShowNotes, emitLivePatch]);
 
+  const resolvedPlayId =
+    currentPlay?.id ??
+    (summary?.entityType === 'play' ? summary.id : entityType === 'play' ? id : null);
+  const resolvedPlaybookId =
+    currentPlaybook?.id ??
+    (summary?.entityType === 'playbook' ? summary.id : entityType === 'playbook' ? id : null);
+
+  const targetOpenUri =
+    summary?.resolvedTargetUri ??
+    (resolvedPlayId
+      ? buildPlaybookEntityUri('play', resolvedPlayId)
+      : resolvedPlaybookId
+        ? buildPlaybookEntityUri('playbook', resolvedPlaybookId)
+        : uri);
+
   const handleOpenEntity = useCallback(() => {
-    if (!accessible || !targetOpenUri) return;
-    if (onOpen) {
+    if (!accessible) return;
+    if (resolvedPlayId && !onOpen && !ctx.navigateToUri) {
+      ctx.navigateToView(`editor?playId=${encodeURIComponent(resolvedPlayId)}`);
+      return;
+    }
+    if (resolvedPlaybookId && !resolvedPlayId && !onOpen && !ctx.navigateToUri) {
+      ctx.navigateToView(`playbooks?bookId=${encodeURIComponent(resolvedPlaybookId)}`);
+      return;
+    }
+    if (onOpen && targetOpenUri) {
       onOpen(targetOpenUri);
       return;
     }
-    if (ctx.navigateToUri) {
+    if (ctx.navigateToUri && targetOpenUri) {
       ctx.navigateToUri(targetOpenUri);
       return;
     }
-    if (currentPlay) {
-      ctx.navigateToView(`editor?playId=${encodeURIComponent(currentPlay.id)}`);
-    } else if (currentPlaybook) {
-      ctx.navigateToView(`playbooks?bookId=${encodeURIComponent(currentPlaybook.id)}`);
+    if (resolvedPlayId) {
+      ctx.navigateToView(`editor?playId=${encodeURIComponent(resolvedPlayId)}`);
+    } else if (resolvedPlaybookId) {
+      ctx.navigateToView(`playbooks?bookId=${encodeURIComponent(resolvedPlaybookId)}`);
     }
-  }, [accessible, targetOpenUri, onOpen, ctx, currentPlay, currentPlaybook]);
+  }, [accessible, targetOpenUri, onOpen, ctx, resolvedPlayId, resolvedPlaybookId]);
 
   const renderedDiagram = useMemo(() => {
     if (!currentPlay) return null;
@@ -312,7 +335,18 @@ export function PlaybookEntityEmbed({
   if (mode === 'card') {
     const fields = summary?.summaryFields ?? [];
     return (
-      <article className="rounded-xl border border-sl-border bg-sl-surface overflow-hidden flex flex-col">
+      <article
+        role="button"
+        tabIndex={0}
+        onClick={handleOpenEntity}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            handleOpenEntity();
+          }
+        }}
+        className="cursor-pointer rounded-xl border border-sl-border bg-sl-surface hover:border-sl-accent overflow-hidden flex flex-col transition-colors focus:outline-none focus:ring-2 focus:ring-sl-accent"
+      >
         <header className="flex items-start justify-between gap-2 px-3.5 py-2.5 border-b border-sl-border">
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5">
@@ -333,7 +367,10 @@ export function PlaybookEntityEmbed({
             )}
             <button
               type="button"
-              onClick={handleOpenEntity}
+              onClick={(e) => {
+                e.stopPropagation();
+                handleOpenEntity();
+              }}
               title="Im Playbook öffnen"
               className="rounded-md border border-sl-border bg-sl-canvas p-1.5 text-sl-primary hover:border-sl-accent hover:text-sl-heading transition-colors"
             >
@@ -343,10 +380,7 @@ export function PlaybookEntityEmbed({
         </header>
 
         {renderedDiagram ? (
-          <div
-            onClick={handleOpenEntity}
-            className="cursor-pointer bg-sl-canvas p-2.5 flex items-center justify-center border-b border-sl-border"
-          >
+          <div className="bg-sl-canvas p-2.5 flex items-center justify-center border-b border-sl-border">
             <FieldSvg
               diagram={renderedDiagram}
               selectedPlayerId={null}

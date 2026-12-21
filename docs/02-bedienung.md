@@ -21,16 +21,17 @@ Der Editor trennt Grafik- und Textbearbeitung strikt in zwei übersichtliche Tab
 
 ### Tab `Grafik`
 1. **Werkzeug-Pack-Umschalter:** 1-Klick-Wechsel zwischen **Football**, **Drillbook** und **Fußball** (Standard-Pack richtet sich automatisch nach Buch-Typ und Spielfeld).
-2. **Allgemeine Werkzeuge:** Pfeil, Linie, T-Linie, Text, Nummer-Badge, Rechteck, Dreieck und Ellipse mit konfigurierbarer Linienart (`Normal`, `Gestrichelt`, `Gewellt`), Farbe, Linienstärke und optionaler Füllung.
-3. **Ecken- & Gelenk-Bearbeitung:**
+2. **Allgemeine Werkzeuge:** Pfeil, Linie, T-Linie, Text, Nummer-Badge, Rechteck, Dreieck und Ellipse mit konfigurierbarer Linienart (`Normal`, `Gestrichelt`, `Gewellt`), Farbpalette (inkl. **Schwarz**), Linienstärke und optionaler Füllung. Ist ein Spieler oder ein Gelenk ausgewählt, starten `Pfeil`, `Linie` und `T-Linie` direkt verankert ab diesem Ausgangspunkt – ansonsten frei auf dem Spielfeld.
+3. **Klick-Auswahl, Ecken- & Gelenk-Bearbeitung:**
+   - Alle gezeichneten Pfeile, Linien, T-Linien, Routen, Pre-Snap-Motions und Man-Coverage-Linien lassen sich direkt per Klick auf die Linie aktivieren und bearbeiten.
    - Formen (`Rechteck`, `Dreieck`, `Ellipse`) lassen sich direkt an ihren Ecken-/Kanten-Handles skalieren.
    - Zwischenpunkte (Gelenke) von Routen, Pre-Snap-Motions und freien Linien lassen sich direkt verschieben.
-   - **Doppelklick** auf ein Liniensegment fügt exakt an dieser Stelle ein neues Gelenk ein.
+   - **Doppelklick** auf ein Liniensegment fügt exakt an dieser Stelle ein neues Gelenk ein; `Enter` schließt einen aktiven Zeichenpfad ab.
    - **Abzweigung ab Gelenk:** Ein ausgewähltes Gelenk verhält sich wie ein ausgewählter Spieler – alle Zeichenwerkzeuge und Standard-Routen starten direkt ab diesem Gelenk als verankerte Abzweigung. Wird die Ursprungslinie gelöscht, werden verankerte Abzweigungen kaskadierend mitgelöscht.
 4. **Sportart-Werkzeuge:**
    - **Football:** Spieler- & Gegner-Dummy-Positionierung, 1-Klick-Routen (inkl. Gelenkpunkten bei `Go`, `Drag`, `Jet Motion`), verkettbare Pre-Snap-Motion, O-Line-Blocks, Defense-Zonen (per Handle skalierbar), Man-to-Man Coverage, Ball-Hash (`Links`/`Mitte`/`Rechts`), LOS-Yardline (120-yd Tackle / 70-yd Flag) & Panning.
    - **Drillbook:** 6 Vektor-Equipment-Typen (`Hütchen`, `Ball`, `Dummy`, `Tor`, `Field Goal`, `Bags`) mit Größe, Rotation und Beschriftung sowie freie Spieler/Gegner.
-   - **Fußball:** 1-Klick-Formationen (`4-3-3`, `4-4-2`, `3-5-2`, `4-2-3-1`, `7v7`) und Fußball-Aktionen (`Laufweg`, `Pass`, `Dribbling`, `Pressing`).
+   - **Fußball:** 1-Klick-Formationen (`4-3-3`, `4-4-2`, `3-5-2`, `4-2-3-1`, `7v7`), Spieler-Positionierung & `Pressing-Zone` (Laufwege, Pässe und Dribblings werden einheitlich über `Pfeil`/`Linie` gezeichnet).
 
 ### Tab `Text` (Modulare Bausteine)
 Jedes Board unterstützt beliebig kombinierbare Textmodule, die sortiert, umbenannt und entfernt werden können:

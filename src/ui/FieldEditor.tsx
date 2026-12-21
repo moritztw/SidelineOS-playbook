@@ -379,6 +379,16 @@ export function FieldEditor({
     return `${player.label} · ${routeName} #${selectedJoint.pointIndex}`;
   }, [diagram.annotations, diagram.players, selectedJoint]);
 
+  const hasAnchoredPlayerPaths = Boolean(
+    selectedPlayer &&
+      (diagram.annotations ?? []).some(
+        (ann) => isPathAnnotation(ann) && ann.anchor?.kind === 'player' && ann.anchor.targetId === selectedPlayer.id
+      )
+  );
+  const canClearSelectedAction = Boolean(
+    selectedPlayer?.route || selectedPlayer?.preSnapMotion || hasAnchoredPlayerPaths || drawingMode
+  );
+
   const primaryPlayers = useMemo(
     () => diagram.players.filter((p) => p.side === diagram.primarySide),
     [diagram.players, diagram.primarySide]
@@ -745,12 +755,25 @@ export function FieldEditor({
 
   const handleSelectGeneralTool = (tool: AnnotationKind | null) => {
     setActiveEquipmentKind(null);
-    if (
-      selectedJoint &&
-      (tool === 'arrow' || tool === 'line' || tool === 'tbar') &&
-      startBranchFromJoint(selectedJoint, tool)
-    ) {
-      return;
+    if (tool === 'arrow' || tool === 'line' || tool === 'tbar') {
+      if (selectedJoint && startBranchFromJoint(selectedJoint, tool)) {
+        return;
+      }
+      if (selectedPlayer) {
+        const playerAnchor: AnnotationAnchor = {
+          kind: 'player',
+          targetId: selectedPlayer.id,
+          pointIndex: 0,
+        };
+        setActiveAnnotationTool(tool);
+        setDraftAnnotationPoints([[selectedPlayer.x, selectedPlayer.y]]);
+        setDraftAnnotationAnchor(playerAnchor);
+        setDrawingMode(false);
+        setPanMode(false);
+        setDraftWaypoints([]);
+        setSelectedAnnotationId(null);
+        return;
+      }
     }
     setActiveAnnotationTool(tool);
     setDraftAnnotationPoints([]);
@@ -862,25 +885,6 @@ export function FieldEditor({
     setSelectedAnnotationId(null);
     setSelectedJoint(null);
     markDirty();
-  };
-
-  const handleStartSoccerPath = (style: AnnotationStrokeStyle) => {
-    setActiveEquipmentKind(null);
-    setAnnStrokeStyle(style);
-    if (selectedJoint && startBranchFromJoint(selectedJoint, 'arrow')) {
-      return;
-    }
-    setDrawingMode(false);
-    setPanMode(false);
-    setDraftWaypoints([]);
-    setActiveAnnotationTool('arrow');
-    if (selectedPlayer) {
-      setDraftAnnotationPoints([[selectedPlayer.x, selectedPlayer.y]]);
-    } else {
-      setDraftAnnotationPoints([]);
-    }
-    setDraftAnnotationAnchor(null);
-    setSelectedAnnotationId(null);
   };
 
   const handleFinishGeneralPath = () => {
@@ -1253,6 +1257,24 @@ export function FieldEditor({
       ) {
         return;
       }
+      if (e.key === 'Enter') {
+        if (
+          activeAnnotationTool &&
+          (activeAnnotationTool === 'arrow' ||
+            activeAnnotationTool === 'line' ||
+            activeAnnotationTool === 'tbar') &&
+          draftAnnotationPoints.length >= 2
+        ) {
+          e.preventDefault();
+          handleFinishGeneralPath();
+          return;
+        }
+        if (drawingMode && draftWaypoints.length > 0) {
+          e.preventDefault();
+          handleFinishCustomRoute();
+          return;
+        }
+      }
       if (e.key === 'Escape') {
         if (drawingMode || panMode || activeAnnotationTool || activeEquipmentKind || selectedJoint) {
           e.preventDefault();
@@ -1283,7 +1305,7 @@ export function FieldEditor({
           handleRemoveOpposingDummy(selectedPlayer.id);
           return;
         }
-        if (selectedPlayer && (selectedPlayer.route || selectedPlayer.preSnapMotion)) {
+        if (selectedPlayer && canClearSelectedAction) {
           e.preventDefault();
           handleClearRoute();
           return;
@@ -1314,9 +1336,17 @@ export function FieldEditor({
   }, [
     activeAnnotationTool,
     activeEquipmentKind,
-    diagram.annotations,
-    diagram.primarySide,
+    annColor,
+    annStrokeStyle,
+    annStrokeWidth,
+    canClearSelectedAction,
+    canRemoveSelectedJoint,
+    diagram,
+    draftAnnotationAnchor,
+    draftAnnotationPoints,
+    draftWaypoints,
     drawingMode,
+    drawingRouteKind,
     handleRedo,
     handleUndo,
     historyFuture.length,
@@ -1876,21 +1906,12 @@ export function FieldEditor({
         }
       : null;
 
+  // Nur Spezial-Zeichenmodi, die nicht durch Pfeil/Linie/T-Linie oben abgedeckt sind
   const drawModeOptions: DrawModeOption[] = isSpecialTeams
-    ? [
-        { kind: 'pass', label: 'Laufweg', ctaLabel: t('startDrawingRoute') },
-        { kind: 'block', label: 'Block', ctaLabel: t('startDrawingBlock') },
-        { kind: 'motion', label: 'Motion', ctaLabel: t('startDrawingMotion') },
-        { kind: 'zone', label: 'Zone', ctaLabel: t('startDrawingZone') },
-      ]
+    ? [{ kind: 'zone', label: 'Zone', ctaLabel: t('startDrawingZone') }]
     : isOffense
-      ? [
-          { kind: 'pass', label: 'Route', ctaLabel: t('startDrawingRoute') },
-          { kind: 'block', label: 'Block', ctaLabel: t('startDrawingBlock') },
-          { kind: 'motion', label: 'Motion', ctaLabel: t('startDrawingMotion') },
-        ]
+      ? []
       : [
-          { kind: 'pass', label: 'Blitz / Pfad', ctaLabel: t('startDrawingRoute') },
           { kind: 'zone', label: 'Zone', ctaLabel: t('startDrawingZone') },
           { kind: 'man', label: 'Man', ctaLabel: t('startDrawingMan') },
         ];
@@ -1916,9 +1937,11 @@ export function FieldEditor({
     }
     return list;
   }, [formatDef.fieldLengthYards, fieldGeom.losYardLine]);
-  const canClearSelectedAction = Boolean(
-    selectedPlayer?.route || selectedPlayer?.preSnapMotion || drawingMode
-  );
+  const draftAnchorOriginLabel = draftAnnotationAnchor
+    ? draftAnnotationAnchor.kind === 'player'
+      ? diagram.players.find((p) => p.id === draftAnnotationAnchor.targetId)?.label ?? 'Spieler'
+      : selectedJointLabel ?? 'Gelenk'
+    : null;
 
   const formatRouteLabel = (player: DiagramPlayer): string | null => {
     const r = player.route;
@@ -2634,7 +2657,7 @@ export function FieldEditor({
                   filled={annFilled}
                   draftPointCount={draftAnnotationPoints.length}
                   selectedAnnotation={selectedAnnotation}
-                  branchingActive={Boolean(draftAnnotationAnchor)}
+                  anchorOriginLabel={draftAnchorOriginLabel}
                   locale={effectiveLocale}
                   t={t}
                   onSelectTool={handleSelectGeneralTool}
@@ -2712,24 +2735,17 @@ export function FieldEditor({
                         setActiveAnnotationTool(null);
                         setDraftAnnotationPoints([]);
                         setDraftAnnotationAnchor(null);
+                        if (drawingMode && drawingRouteKind === kind) {
+                          setDrawingMode(false);
+                          setDraftWaypoints([]);
+                          return;
+                        }
                         setDrawingRouteKind(kind);
                         setDraftWaypoints([]);
-                        if (
-                          selectedJoint ||
-                          (selectedPlayer && selectedPlayer.side === diagram.primarySide)
-                        ) {
+                        if (selectedPlayer && selectedPlayer.side === diagram.primarySide) {
                           setPanMode(false);
                           setDrawingMode(true);
                         }
-                      }}
-                      onStartDrawing={() => {
-                        setActiveEquipmentKind(null);
-                        setActiveAnnotationTool(null);
-                        setDraftAnnotationPoints([]);
-                        setDraftAnnotationAnchor(null);
-                        setPanMode(false);
-                        setDrawingMode(true);
-                        setDraftWaypoints([]);
                       }}
                       onFinishDrawing={handleFinishCustomRoute}
                       onCancelDrawing={() => {
@@ -2797,8 +2813,6 @@ export function FieldEditor({
                         setPanMode(false);
                         setDrawingMode(true);
                       }}
-                      onStartSoccerPass={() => handleStartSoccerPath('dashed')}
-                      onStartSoccerDribble={() => handleStartSoccerPath('wavy')}
                       onFinishDrawing={handleFinishCustomRoute}
                       onCancelDrawing={() => {
                         setDrawingMode(false);

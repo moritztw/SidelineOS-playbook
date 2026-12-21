@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, GitBranch, Pencil, Plus, RotateCcw, Trash2, User, X } from 'lucide-react';
+import { Check, GitBranch, Plus, RotateCcw, Trash2, User, X } from 'lucide-react';
 import {
   DEFENSE_ACTION_KEYS,
   DEFENSE_MAN_ACTION_KEYS,
@@ -53,7 +53,6 @@ interface RouteToolPanelProps {
   formatRouteLabel: (player: DiagramPlayer) => string | null;
   t: (key: string) => string;
   onSelectDrawMode: (kind: RouteKind) => void;
-  onStartDrawing: () => void;
   onFinishDrawing: () => void;
   onCancelDrawing: () => void;
   onMovePlayerCoords: (playerId: string, x: number, y: number) => void;
@@ -325,7 +324,6 @@ export function RouteToolPanel({
   formatRouteLabel,
   t,
   onSelectDrawMode,
-  onStartDrawing,
   onFinishDrawing,
   onCancelDrawing,
   onMovePlayerCoords,
@@ -382,23 +380,11 @@ export function RouteToolPanel({
 
   if (!selectedPlayer && !isJointOrigin) {
     return (
-      <div className="space-y-3">
-        <div className="space-y-2 pb-3 border-b border-sl-border">
-          <button
-            type="button"
-            disabled
-            className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-sl-accent px-2.5 py-1.5 text-xs font-semibold text-sl-accent-contrast opacity-40"
-          >
-            <Pencil className="h-3.5 w-3.5" />
-            {t('drawActionButton')}
-          </button>
-        </div>
-        <div className="py-6 text-center space-y-1.5">
-          <p className="text-xs font-medium text-sl-heading">Kein Spieler ausgewählt</p>
-          <p className="text-xs text-sl-muted">
-            Klicke einen Spieler, ein Routen-Gelenk oder einen Gegner-Dummy auf dem Spielfeld an.
-          </p>
-        </div>
+      <div className="py-6 text-center space-y-1.5">
+        <p className="text-xs font-medium text-sl-heading">Kein Spieler ausgewählt</p>
+        <p className="text-xs text-sl-muted">
+          Klicke einen Spieler, eine Linie oder ein Gelenk auf dem Spielfeld an.
+        </p>
       </div>
     );
   }
@@ -460,128 +446,121 @@ export function RouteToolPanel({
         )
       )}
 
-      {/* 2. Zeichnen-Button, Zeichenmodus (Route/Block/Motion) & Spieler-Koordinaten ganz oben (Issue #24) */}
-      <div className="space-y-2 pb-3 border-b border-sl-border">
-        {isPrimaryPlayer && (
-          <>
-            {drawingMode ? (
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={onFinishDrawing}
-                  className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-sl-accent px-2.5 py-1.5 text-xs font-semibold text-sl-accent-contrast hover:bg-sl-accent-hover transition-colors whitespace-nowrap"
-                >
-                  <Check className="h-3.5 w-3.5" />
-                  {t('finishDrawing')} ({draftWaypointCount})
-                </button>
-                <button
-                  type="button"
-                  onClick={onCancelDrawing}
-                  title={t('cancel')}
-                  aria-label={t('cancel')}
-                  className="inline-flex items-center justify-center rounded-lg border border-sl-border bg-sl-canvas p-1.5 text-sl-muted hover:text-sl-primary transition-colors"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={onStartDrawing}
-                title="Freie Wegpunkte direkt auf das Spielfeld zeichnen"
-                className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-sl-accent px-2.5 py-1.5 text-xs font-semibold text-sl-accent-contrast hover:bg-sl-accent-hover transition-colors whitespace-nowrap"
-              >
-                <Pencil className="h-3.5 w-3.5" />
-                {t('drawActionButton')}
-              </button>
-            )}
-
-            <div
-              role="group"
-              aria-label="Zeichenmodus"
-              className={`grid gap-1 rounded-lg border border-sl-border bg-sl-canvas p-0.5 ${
-                drawModeOptions.length >= 4 ? 'grid-cols-2' : 'grid-cols-3'
-              }`}
-            >
-              {drawModeOptions.map((opt) => {
-                const active = drawingRouteKind === opt.kind;
-                return (
+      {/* 2. Spezial-Zeichenmodi (nur Defense Zone/Man bzw. ST Zone — Pfeil/Linie/T-Linie liegen oben) & Spieler-Koordinaten */}
+      {((isPrimaryPlayer && !isJointOrigin && drawModeOptions.length > 0) ||
+        (!isJointOrigin && selectedPlayer)) && (
+        <div className="space-y-2 pb-3 border-b border-sl-border">
+          {isPrimaryPlayer && !isJointOrigin && drawModeOptions.length > 0 && (
+            <>
+              {drawingMode && (
+                <div className="flex items-center gap-1.5">
                   <button
-                    key={opt.kind}
                     type="button"
-                    aria-pressed={active}
-                    onClick={() => onSelectDrawMode(opt.kind)}
-                    className={`inline-flex items-center justify-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
-                      active
-                        ? 'bg-sl-elevated text-sl-heading'
-                        : 'text-sl-muted hover:text-sl-primary'
-                    }`}
+                    onClick={onFinishDrawing}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-sl-accent px-2.5 py-1.5 text-xs font-semibold text-sl-accent-contrast hover:bg-sl-accent-hover transition-colors whitespace-nowrap"
                   >
-                    <DrawModeMiniIcon kind={opt.kind} />
-                    <span>{opt.label}</span>
+                    <Check className="h-3.5 w-3.5" />
+                    {t('finishDrawing')} ({draftWaypointCount})
                   </button>
-                );
-              })}
-            </div>
-          </>
-        )}
+                  <button
+                    type="button"
+                    onClick={onCancelDrawing}
+                    title={t('cancel')}
+                    aria-label={t('cancel')}
+                    className="inline-flex items-center justify-center rounded-lg border border-sl-border bg-sl-canvas p-1.5 text-sl-muted hover:text-sl-primary transition-colors"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
 
-        {/* Direkt editierbare Spieler-Koordinaten (nur bei ausgewähltem Spieler) */}
-        {!isJointOrigin && selectedPlayer && (
-          <div className="flex items-center justify-between gap-2 pt-0.5">
-            <span className="text-[11px] text-sl-muted shrink-0">Position</span>
-            <div className="flex items-center gap-1.5">
-              <label className="inline-flex items-center gap-1 text-[11px] text-sl-muted">
-                <span>X</span>
-                <input
-                  type="number"
-                  aria-label="Spieler X-Koordinate in Yards"
-                  step={0.5}
-                  min={-maxHalfWidthYards}
-                  max={maxHalfWidthYards}
-                  value={xDraft}
-                  onChange={(e) => {
-                    setXDraft(e.target.value);
-                    commitCoord('x', e.target.value);
-                  }}
-                  onBlur={() => setXDraft(String(selectedPlayer.x))}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      commitCoord('x', xDraft);
-                      (e.target as HTMLInputElement).blur();
-                    }
-                  }}
-                  className="w-14 rounded-md border border-sl-border bg-sl-canvas px-1.5 py-0.5 text-right font-mono text-[11px] tabular-nums text-sl-primary focus:border-sl-accent focus:outline-none"
-                />
-              </label>
-              <label className="inline-flex items-center gap-1 text-[11px] text-sl-muted">
-                <span>Y</span>
-                <input
-                  type="number"
-                  aria-label="Spieler Y-Koordinate in Yards (signiert)"
-                  step={0.5}
-                  min={minPlayerYYards}
-                  max={maxPlayerYYards}
-                  value={yDraft}
-                  onChange={(e) => {
-                    setYDraft(e.target.value);
-                    commitCoord('y', e.target.value);
-                  }}
-                  onBlur={() => setYDraft(String(selectedPlayer.y))}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      commitCoord('y', yDraft);
-                      (e.target as HTMLInputElement).blur();
-                    }
-                  }}
-                  className="w-14 rounded-md border border-sl-border bg-sl-canvas px-1.5 py-0.5 text-right font-mono text-[11px] tabular-nums text-sl-primary focus:border-sl-accent focus:outline-none"
-                />
-              </label>
-              <span className="font-mono text-[10px] text-sl-muted">yd</span>
+              <div
+                role="group"
+                aria-label="Spezial-Zeichenmodus"
+                className={`grid gap-1 rounded-lg border border-sl-border bg-sl-canvas p-0.5 ${
+                  drawModeOptions.length === 1 ? 'grid-cols-1' : 'grid-cols-2'
+                }`}
+              >
+                {drawModeOptions.map((opt) => {
+                  const active = drawingMode && drawingRouteKind === opt.kind;
+                  return (
+                    <button
+                      key={opt.kind}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => onSelectDrawMode(opt.kind)}
+                      className={`inline-flex items-center justify-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                        active
+                          ? 'bg-sl-accent text-sl-accent-contrast'
+                          : 'text-sl-muted hover:text-sl-primary hover:bg-sl-elevated'
+                      }`}
+                    >
+                      <DrawModeMiniIcon kind={opt.kind} />
+                      <span>{opt.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
+
+          {/* Direkt editierbare Spieler-Koordinaten (nur bei ausgewähltem Spieler) */}
+          {!isJointOrigin && selectedPlayer && (
+            <div className="flex items-center justify-between gap-2 pt-0.5">
+              <span className="text-[11px] text-sl-muted shrink-0">Position</span>
+              <div className="flex items-center gap-1.5">
+                <label className="inline-flex items-center gap-1 text-[11px] text-sl-muted">
+                  <span>X</span>
+                  <input
+                    type="number"
+                    aria-label="Spieler X-Koordinate in Yards"
+                    step={0.5}
+                    min={-maxHalfWidthYards}
+                    max={maxHalfWidthYards}
+                    value={xDraft}
+                    onChange={(e) => {
+                      setXDraft(e.target.value);
+                      commitCoord('x', e.target.value);
+                    }}
+                    onBlur={() => setXDraft(String(selectedPlayer.x))}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        commitCoord('x', xDraft);
+                        (e.target as HTMLInputElement).blur();
+                      }
+                    }}
+                    className="w-14 rounded-md border border-sl-border bg-sl-canvas px-1.5 py-0.5 text-right font-mono text-[11px] tabular-nums text-sl-primary focus:border-sl-accent focus:outline-none"
+                  />
+                </label>
+                <label className="inline-flex items-center gap-1 text-[11px] text-sl-muted">
+                  <span>Y</span>
+                  <input
+                    type="number"
+                    aria-label="Spieler Y-Koordinate in Yards (signiert)"
+                    step={0.5}
+                    min={minPlayerYYards}
+                    max={maxPlayerYYards}
+                    value={yDraft}
+                    onChange={(e) => {
+                      setYDraft(e.target.value);
+                      commitCoord('y', e.target.value);
+                    }}
+                    onBlur={() => setYDraft(String(selectedPlayer.y))}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        commitCoord('y', yDraft);
+                        (e.target as HTMLInputElement).blur();
+                      }
+                    }}
+                    className="w-14 rounded-md border border-sl-border bg-sl-canvas px-1.5 py-0.5 text-right font-mono text-[11px] tabular-nums text-sl-primary focus:border-sl-accent focus:outline-none"
+                  />
+                </label>
+                <span className="font-mono text-[10px] text-sl-muted">yd</span>
+              </div>
             </div>
-          </div>
-        )}
-      </div>
+          )}
+        </div>
+      )}
 
       {isPrimaryPlayer ? (
         <>

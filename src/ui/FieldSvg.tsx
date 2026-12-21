@@ -1556,18 +1556,44 @@ export function FieldSvg({
               : baseMotionStroke;
           const motionColor = isSelected && !printMode ? 'var(--sl-accent)' : routeMotionColor;
 
+          const canSelectMotion = interactive && !printMode && !drawingMode && !annotationToolActive;
           return (
             <g
               key={`motion-${player.id}`}
               opacity={isPrimary ? 1 : 0.45}
+              onPointerDown={
+                canSelectMotion
+                  ? (e) => {
+                      e.stopPropagation();
+                      onSelectPlayer?.(player.id);
+                    }
+                  : undefined
+              }
+              onClick={canSelectMotion ? (e) => e.stopPropagation() : undefined}
               onDoubleClick={
-                interactive && !readOnly && !drawingMode && !annotationToolActive && isSelected
+                canSelectMotion && !readOnly
                   ? (e) => handleDoubleClickPlayerMotion(e, player)
                   : undefined
               }
+              className={canSelectMotion ? 'cursor-pointer' : undefined}
             >
-              {interactive && !readOnly && !drawingMode && !annotationToolActive && isSelected && (
-                <path d={motionPathD} fill="none" stroke="transparent" strokeWidth={14} />
+              {canSelectMotion && (
+                <>
+                  <path d={motionPathD} fill="none" stroke="transparent" strokeWidth={14} />
+                  <circle cx={motionLastPt[0]} cy={motionLastPt[1]} r={11} fill="transparent" />
+                </>
+              )}
+              {isSelected && !printMode && (
+                <path
+                  d={motionPathD}
+                  fill="none"
+                  stroke="var(--sl-accent)"
+                  strokeWidth={motionStrokeW + 5}
+                  strokeOpacity={0.32}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  pointerEvents="none"
+                />
               )}
               <path
                 d={motionPathD}
@@ -1636,8 +1662,45 @@ export function FieldSvg({
             const badgeW = Math.max(30, tagText.length * 6.5 + 10);
             const covColor = isSelected && !printMode ? 'var(--sl-accent)' : manColor;
 
+            const canSelectMan = interactive && !printMode && !drawingMode && !annotationToolActive;
             return (
-              <g key={`route-${player.id}`} opacity={isPrimary ? 1 : 0.45}>
+              <g
+                key={`route-${player.id}`}
+                opacity={isPrimary ? 1 : 0.45}
+                onPointerDown={
+                  canSelectMan
+                    ? (e) => {
+                        e.stopPropagation();
+                        onSelectPlayer?.(player.id);
+                      }
+                    : undefined
+                }
+                onClick={canSelectMan ? (e) => e.stopPropagation() : undefined}
+                className={canSelectMan ? 'cursor-pointer' : undefined}
+              >
+                {canSelectMan && (
+                  <line
+                    x1={startSvg[0]}
+                    y1={startSvg[1]}
+                    x2={endSvg[0]}
+                    y2={endSvg[1]}
+                    stroke="transparent"
+                    strokeWidth={14}
+                  />
+                )}
+                {isSelected && !printMode && (
+                  <line
+                    x1={startSvg[0]}
+                    y1={startSvg[1]}
+                    x2={endSvg[0]}
+                    y2={endSvg[1]}
+                    stroke="var(--sl-accent)"
+                    strokeWidth={strokeW + 5}
+                    strokeOpacity={0.32}
+                    strokeLinecap="round"
+                    pointerEvents="none"
+                  />
+                )}
                 <line
                   x1={startSvg[0]}
                   y1={startSvg[1]}
@@ -1796,25 +1859,55 @@ export function FieldSvg({
                 </>
               )}
 
-              {/* Unsichtbarer Doppelklick-Trefferbereich auf ausgewählter Route zum Einfügen eines Zwischengelenks */}
-              {interactive &&
-                !readOnly &&
-                !printMode &&
-                !compact &&
-                !drawingMode &&
-                !annotationToolActive &&
-                isSelected &&
-                r.kind !== 'zone' && (
+              {/* Dauerhafter 14px-Trefferbereich auf Spieler-Routen/Blocks zum direkten Anklicken & Aktivieren */}
+              {interactive && !printMode && !drawingMode && !annotationToolActive && (
+                <>
                   <path
                     d={pathD}
                     fill="none"
                     stroke="transparent"
                     strokeWidth={14}
-                    className="cursor-crosshair"
+                    className="cursor-pointer"
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      onSelectPlayer?.(player.id);
+                    }}
                     onClick={(e) => e.stopPropagation()}
-                    onDoubleClick={(e) => handleDoubleClickPlayerRoute(e, player)}
+                    onDoubleClick={
+                      !readOnly && !compact && r.kind !== 'zone'
+                        ? (e) => handleDoubleClickPlayerRoute(e, player)
+                        : undefined
+                    }
                   />
-                )}
+                  {r.kind !== 'zone' && (
+                    <circle
+                      cx={lastPt[0]}
+                      cy={lastPt[1]}
+                      r={11}
+                      fill="transparent"
+                      className="cursor-pointer"
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        onSelectPlayer?.(player.id);
+                      }}
+                      onClick={(e) => e.stopPropagation()}
+                    />
+                  )}
+                </>
+              )}
+
+              {isSelected && !printMode && (
+                <path
+                  d={pathD}
+                  fill="none"
+                  stroke="var(--sl-accent)"
+                  strokeWidth={strokeW + 5}
+                  strokeOpacity={0.32}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  pointerEvents="none"
+                />
+              )}
 
               <path
                 d={pathD}
@@ -1837,12 +1930,14 @@ export function FieldSvg({
                   stroke={routeColor}
                   strokeWidth={strokeW + 0.6}
                   strokeLinecap="round"
+                  pointerEvents="none"
                 />
               ) : r.kind !== 'zone' ? (
                 <polygon
                   points="0,0 -10,-4.5 -10,4.5"
                   fill={routeColor}
                   transform={`translate(${lastPt[0]}, ${lastPt[1]}) rotate(${(angle * 180) / Math.PI}) scale(${Math.max(0.85, strokeW / DEFAULT_ROUTE_STROKE_WIDTH)})`}
+                  pointerEvents="none"
                 />
               ) : null}
             </g>
@@ -2131,19 +2226,22 @@ export function FieldSvg({
                 onPointerUp={handlePointerUpAnnotation}
                 onClick={(e) => e.stopPropagation()}
                 onDoubleClick={
-                  isSelected ? (e) => handleDoubleClickAnnotationPath(e, ann.id) : undefined
+                  interactive && !readOnly && !drawingMode && !annotationToolActive
+                    ? (e) => handleDoubleClickAnnotationPath(e, ann.id)
+                    : undefined
                 }
-                className={dragClass}
+                className={dragClass || (interactive && !drawingMode && !annotationToolActive ? 'cursor-pointer' : '')}
               >
-                {/* Breiter unsichtbarer Klick-Trefferbereich */}
-                <path d={pathD} fill="none" stroke="transparent" strokeWidth={14} />
+                {/* Breiter unsichtbarer Klick-Trefferbereich auf Pfad & End-Marker */}
+                <path d={pathD} fill="none" stroke="transparent" strokeWidth={16} />
+                <circle cx={lastPt[0]} cy={lastPt[1]} r={12} fill="transparent" />
                 {isSelected && (
                   <path
                     d={pathD}
                     fill="none"
                     stroke="var(--sl-accent)"
-                    strokeWidth={sw + 4}
-                    strokeOpacity={0.35}
+                    strokeWidth={sw + 6}
+                    strokeOpacity={0.45}
                     strokeLinecap="round"
                     strokeLinejoin="round"
                   />
@@ -2152,7 +2250,7 @@ export function FieldSvg({
                   d={pathD}
                   fill="none"
                   stroke={color}
-                  strokeWidth={sw}
+                  strokeWidth={isSelected ? sw + 0.6 : sw}
                   strokeLinecap="round"
                   strokeLinejoin="round"
                   strokeDasharray={dash}
@@ -2185,6 +2283,7 @@ export function FieldSvg({
             const fSize = (ann.fontSize ?? DEFAULT_ANNOTATION_FONT_SIZE) * (compact ? 0.85 : 1);
             const approxW = Math.max(26, ann.text.length * fSize * 0.62 + 12);
             const approxH = fSize + 8;
+            const isBlackText = color.toLowerCase() === '#000000';
 
             return (
               <g
@@ -2202,8 +2301,8 @@ export function FieldSvg({
                   width={approxW}
                   height={approxH}
                   rx={4}
-                  fill={printMode ? '#ffffff' : '#0f172a'}
-                  fillOpacity={printMode ? 0.92 : 0.72}
+                  fill={printMode || isBlackText ? '#ffffff' : '#0f172a'}
+                  fillOpacity={printMode || isBlackText ? 0.92 : 0.72}
                   stroke={isSelected ? 'var(--sl-accent)' : printMode ? '#000000' : color}
                   strokeWidth={isSelected ? 1.8 : 0.8}
                   strokeDasharray={isSelected ? '4 2' : undefined}
@@ -2227,8 +2326,8 @@ export function FieldSvg({
           if (ann.kind === 'badge') {
             const [cx, cy] = toSvg(ann.x, ann.y);
             const r = compact ? 8.5 : 11;
-            const textFill =
-              printMode ? '#ffffff' : color.toLowerCase() === '#ffffff' ? '#0f172a' : '#0f172a';
+            const isBlackBadge = color.toLowerCase() === '#000000';
+            const textFill = printMode || isBlackBadge ? '#ffffff' : '#0f172a';
             const badgeFill = printMode ? '#111827' : color;
 
             return (
@@ -2257,7 +2356,7 @@ export function FieldSvg({
                   cy={0}
                   r={r}
                   fill={badgeFill}
-                  stroke={printMode ? '#000000' : '#0f172a'}
+                  stroke={printMode ? '#000000' : isBlackBadge ? '#ffffff' : '#0f172a'}
                   strokeWidth={1.6}
                 />
                 <text

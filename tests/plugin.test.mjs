@@ -136,7 +136,9 @@ test('plugin.json erfüllt alle Validierungsregeln von SidelineOS-Core (SDK v3.0
   assert.deepEqual(lastViewedPreset.allowedSubjectModes, ['viewer']);
   assert.equal(lastViewedPreset.defaultSubjectMode, 'viewer');
 
-  assert.ok(Array.isArray(manifest.entityRoutes) && manifest.entityRoutes.length >= 2);
+  assert.ok(Array.isArray(manifest.entityRoutes) && manifest.entityRoutes.length >= 4);
+  assert.ok(manifest.entityRoutes.some((r) => r.entityType === 'playbook'));
+  assert.ok(manifest.entityRoutes.some((r) => r.entityType === 'play'));
   assert.ok(manifest.entityRoutes.some((r) => r.entityType === 'playbook:playbook'));
   assert.ok(manifest.entityRoutes.some((r) => r.entityType === 'playbook:play'));
 
