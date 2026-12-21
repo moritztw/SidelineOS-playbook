@@ -6,6 +6,7 @@ import {
   DEFAULT_ANNOTATION_STROKE_WIDTH,
   isPathAnnotation,
   resolveAnchorPoint,
+  trimScreenPathStart,
   type AnnotationAnchor,
   type AnnotationPathKind,
   type AnnotationStrokeStyle,
@@ -46,6 +47,7 @@ export interface DraftAnnotationPreview {
   color: string;
   strokeWidth: number;
   points: [number, number][];
+  anchor?: AnnotationAnchor | null;
 }
 
 export interface ShapeResizePatch {
@@ -2205,7 +2207,11 @@ export function FieldSvg({
               : '';
 
           if (ann.kind === 'arrow' || ann.kind === 'line' || ann.kind === 'tbar') {
-            const screenPts = ann.points.map(([px, py]) => toSvg(px, py));
+            const rawScreenPts = ann.points.map(([px, py]) => toSvg(px, py));
+            const screenPts =
+              ann.anchor?.kind === 'player'
+                ? trimScreenPathStart(rawScreenPts, playerRadius + 1.5)
+                : rawScreenPts;
             if (screenPts.length < 2) return null;
             const sw = (ann.strokeWidth ?? DEFAULT_ANNOTATION_STROKE_WIDTH) * (compact ? 0.85 : 1);
             const pathD =
@@ -2635,6 +2641,7 @@ export function FieldSvg({
           return (
             <g>
               {ann.points.map(([px, py], idx) => {
+                if (idx === 0 && ann.anchor?.kind === 'player') return null;
                 const [sx, sy] = toSvg(px, py);
                 const isJointSelected =
                   selectedJoint?.kind === 'annotation' &&
@@ -2792,12 +2799,16 @@ export function FieldSvg({
 
       {/* Live-Vorschau beim Zeichnen einer allgemeinen Linie/Pfeil/T-Linie */}
       {!printMode && draftAnnotation && draftAnnotation.points.length >= 1 && (() => {
-        const screenPts = draftAnnotation.points.map(([px, py]) => toSvg(px, py));
+        const rawScreenPts = draftAnnotation.points.map(([px, py]) => toSvg(px, py));
+        const isPlayerAnchored = draftAnnotation.anchor?.kind === 'player';
+        const renderPts = isPlayerAnchored
+          ? trimScreenPathStart(rawScreenPts, playerRadius + 1.5)
+          : rawScreenPts;
         const pathD =
-          screenPts.length >= 2
+          renderPts.length >= 2
             ? draftAnnotation.strokeStyle === 'wavy'
-              ? buildWavySvgPath(screenPts, 3.6, 12)
-              : buildRoutePath(screenPts, false)
+              ? buildWavySvgPath(renderPts, 3.6, 12)
+              : buildRoutePath(renderPts, false)
             : '';
         const dash = draftAnnotation.strokeStyle === 'dashed' ? '7 5' : undefined;
         return (
@@ -2814,17 +2825,20 @@ export function FieldSvg({
                 opacity={0.85}
               />
             )}
-            {screenPts.map(([sx, sy], idx) => (
-              <circle
-                key={`draft-ann-${idx}`}
-                cx={sx}
-                cy={sy}
-                r={4}
-                fill={draftAnnotation.color}
-                stroke="#0f172a"
-                strokeWidth={1.4}
-              />
-            ))}
+            {rawScreenPts.map(([sx, sy], idx) => {
+              if (idx === 0 && isPlayerAnchored) return null;
+              return (
+                <circle
+                  key={`draft-ann-${idx}`}
+                  cx={sx}
+                  cy={sy}
+                  r={4}
+                  fill={draftAnnotation.color}
+                  stroke="#0f172a"
+                  strokeWidth={1.4}
+                />
+              );
+            })}
           </g>
         );
       })()}

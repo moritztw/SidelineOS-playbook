@@ -14,6 +14,7 @@ import {
   resolveAnchorPoint,
   sanitizeAnnotations,
   syncAnchoredAnnotations,
+  trimScreenPathStart,
 } from '../src/domain/annotations.ts';
 import {
   PLAY_DIAGRAM_SCHEMA,
@@ -2348,6 +2349,60 @@ test('Schwarz (#000000) in Farbpalette & spielerverankerte Pfade (anchor.kind ==
   assert.equal(keepPlayerAnchor?.length, 1);
   const removedAll = cascadeDeletePlayerRouteBranches(moved.annotations, 'wr1', 'all');
   assert.equal(removedAll, undefined);
+
+  // Start-Trimming am Spielerkreis-Rand (Option A / Geltungsbereich 2)
+  const trimmedHorizontal = trimScreenPathStart(
+    [
+      [100, 100],
+      [200, 100],
+    ],
+    16.5
+  );
+  assert.equal(trimmedHorizontal.length, 2);
+  assert.ok(Math.abs(trimmedHorizontal[0][0] - 116.5) < 1e-6);
+  assert.ok(Math.abs(trimmedHorizontal[0][1] - 100) < 1e-6);
+  assert.deepEqual(trimmedHorizontal[1], [200, 100]);
+
+  // Multi-Segment, bei dem Zwischenpunkt noch innerhalb des Spielerkreises liegt
+  const trimmedMulti = trimScreenPathStart(
+    [
+      [0, 0],
+      [0, 10],
+      [0, 40],
+    ],
+    15
+  );
+  assert.equal(trimmedMulti.length, 2);
+  assert.ok(Math.abs(trimmedMulti[0][0] - 0) < 1e-6);
+  assert.ok(Math.abs(trimmedMulti[0][1] - 15) < 1e-6);
+  assert.deepEqual(trimmedMulti[1], [0, 40]);
+
+  // Pfad vollständig innerhalb des Radius -> wird nicht über den Spieler gezeichnet
+  assert.deepEqual(
+    trimScreenPathStart(
+      [
+        [50, 50],
+        [55, 55],
+      ],
+      16.5
+    ),
+    []
+  );
+
+  // Radius <= 0 lässt Punkte unverändert
+  assert.deepEqual(
+    trimScreenPathStart(
+      [
+        [10, 20],
+        [30, 40],
+      ],
+      0
+    ),
+    [
+      [10, 20],
+      [30, 40],
+    ]
+  );
 });
 
 

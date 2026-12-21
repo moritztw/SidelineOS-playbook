@@ -687,3 +687,43 @@ export function insertPointOnPolyline(
   return { points: nextPoints, insertedIndex };
 }
 
+/**
+ * Kürzt den Beginn einer SVG-Polylinie exakt bis zum Rand eines Kreises um `points[0]`
+ * (z. B. Spielerkreis-Rand bei `anchor.kind === 'player'`). Liegt der gesamte Pfad noch
+ * innerhalb des Radius, wird ein leeres Array zurückgegeben.
+ */
+export function trimScreenPathStart(
+  points: readonly [number, number][],
+  radius: number
+): [number, number][] {
+  if (points.length < 2 || !Number.isFinite(radius) || radius <= 0) {
+    return points.map(([x, y]) => [x, y]);
+  }
+  const [ox, oy] = points[0];
+  const rSq = radius * radius;
+
+  for (let i = 0; i < points.length - 1; i += 1) {
+    const [ax, ay] = points[i];
+    const [bx, by] = points[i + 1];
+    const bDistSq = (bx - ox) * (bx - ox) + (by - oy) * (by - oy);
+    if (bDistSq <= rSq) continue;
+
+    const dx = bx - ax;
+    const dy = by - ay;
+    const a = dx * dx + dy * dy;
+    if (a <= 1e-9) continue;
+
+    const fx = ax - ox;
+    const fy = ay - oy;
+    const b = 2 * (fx * dx + fy * dy);
+    const c = fx * fx + fy * fy - rSq;
+    const disc = Math.max(0, b * b - 4 * a * c);
+    const t = Math.max(0, Math.min(1, (-b + Math.sqrt(disc)) / (2 * a)));
+    const startPt: [number, number] = [ax + t * dx, ay + t * dy];
+    return [startPt, ...points.slice(i + 1).map(([x, y]): [number, number] => [x, y])];
+  }
+
+  return [];
+}
+
+

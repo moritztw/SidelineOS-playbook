@@ -1903,6 +1903,7 @@ export function FieldEditor({
           color: annColor,
           strokeWidth: annStrokeWidth,
           points: draftAnnotationPoints,
+          anchor: draftAnnotationAnchor,
         }
       : null;
 
