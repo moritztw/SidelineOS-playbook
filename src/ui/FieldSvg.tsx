@@ -16,6 +16,7 @@ import {
 } from '../domain/annotations.ts';
 import {
   computeFieldViewport,
+  computePlayerLabelFontSize,
   FORMATS,
   formatYardLineLabel,
   hashShiftYards,
@@ -2184,7 +2185,7 @@ export function FieldSvg({
               textAnchor="middle"
               dominantBaseline="central"
               fill={textColor}
-              fontSize={player.label.length >= 3 ? labelFontSize - 1.5 : labelFontSize}
+              fontSize={computePlayerLabelFontSize(player.label, labelFontSize)}
               fontWeight={700}
               fontFamily="var(--font-mono)"
             >

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Check,
@@ -12,10 +12,13 @@ import {
   buildInitialDiagram,
   clampFieldSpanYards,
   DEFAULT_FIELD_SPAN_YARDS,
+  finalizePlayerLabel,
   FORMATS,
   getDefaultFieldSpanForFormation,
   getFieldSpanPresets,
   getTotalFieldLengthYards,
+  MAX_FORMATION_PLAYER_LABEL_LENGTH,
+  normalizePlayerLabelInput,
   PLAY_FORMAT_KEYS,
 } from '../domain/formations.ts';
 import { swapSides } from '../domain/mirror.ts';
@@ -114,6 +117,8 @@ export function FormationEditor({
   const [fieldSpanYards, setFieldSpanYards] = useState<number>(initialSpan);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const lastValidLabelsRef = useRef<Record<number, string>>({});
+  const inlineLabelRefs = useRef<Array<HTMLInputElement | null>>([]);
 
   const formatDef = FORMATS[format] ?? FORMATS['11-man tackle'];
   const maxHalfX = Math.round((formatDef.width / 2 - 0.8) * 2) / 2;
@@ -146,6 +151,34 @@ export function FormationEditor({
     setPlayers((prev) => prev.map((item, i) => (i === index ? next : item)));
   };
 
+  const handleFocusPlayerLabel = (index: number) => {
+    setSelectedIdx(index);
+    const current = players[index]?.[0];
+    if (current && current.trim()) {
+      lastValidLabelsRef.current[index] = current;
+    }
+  };
+
+  const handleChangePlayerLabel = (index: number, raw: string) => {
+    const current = players[index];
+    if (!current) return;
+    const cleaned = normalizePlayerLabelInput(raw);
+    if (cleaned) {
+      lastValidLabelsRef.current[index] = cleaned;
+    }
+    updatePlayer(index, [cleaned, current[1], current[2]]);
+  };
+
+  const handleBlurPlayerLabel = (index: number) => {
+    const current = players[index];
+    if (!current) return;
+    const finalized = finalizePlayerLabel(current[0], lastValidLabelsRef.current[index] || 'P');
+    lastValidLabelsRef.current[index] = finalized;
+    if (finalized !== current[0]) {
+      updatePlayer(index, [finalized, current[1], current[2]]);
+    }
+  };
+
   const handleMoveOnField = (playerId: string, x: number, y: number) => {
     const idx = parsePlayerIndex(playerId);
     if (idx < 0 || idx >= players.length) return;
@@ -163,6 +196,7 @@ export function FormationEditor({
     // Bei neuer Formation direkt das passende Standard-Layout laden; beim Editieren Spieler erhalten & clampen
     if (mode === 'create') {
       const defaults = defaultPlayersFor(nextFormat, nextSide);
+      lastValidLabelsRef.current = {};
       setPlayers(defaults);
       setSelectedIdx(0);
     } else {
@@ -179,6 +213,7 @@ export function FormationEditor({
     if (!templateId) return;
     const found = allFormations.find((f) => f.id === templateId);
     if (!found) return;
+    lastValidLabelsRef.current = {};
     setPlayers(found.players.map((p) => [...p] as PlayerTuple));
     setSelectedIdx(0);
     const recSpan = getDefaultFieldSpanForFormation(found.side, found.name);
@@ -186,6 +221,7 @@ export function FormationEditor({
   };
 
   const handleMirrorFormation = () => {
+    lastValidLabelsRef.current = {};
     setPlayers((prev) =>
       prev.map(([lbl, x, depth]): PlayerTuple => [swapSides(lbl), -x + 0, depth])
     );
@@ -204,6 +240,7 @@ export function FormationEditor({
 
   const handleRemovePlayer = (idx: number) => {
     if (players.length <= 1) return;
+    lastValidLabelsRef.current = {};
     setPlayers((prev) => prev.filter((_, i) => i !== idx));
     setSelectedIdx((prev) => Math.max(0, Math.min(prev, players.length - 2)));
   };
@@ -219,6 +256,12 @@ export function FormationEditor({
       setErrorMsg('Mindestens ein Spieler ist erforderlich.');
       return;
     }
+    const finalizedPlayers: PlayerTuple[] = players.map(([lbl, x, depth], idx) => [
+      finalizePlayerLabel(lbl, lastValidLabelsRef.current[idx] || 'P'),
+      x,
+      depth,
+    ]);
+    setPlayers(finalizedPlayers);
     setSaving(true);
     setErrorMsg(null);
     try {
@@ -227,7 +270,7 @@ export function FormationEditor({
           name: trimmed,
           format,
           side,
-          players,
+          players: finalizedPlayers,
         },
         mode === 'edit' ? initialFormation?.id : undefined
       );
@@ -445,13 +488,20 @@ export function FormationEditor({
                   <span className="block text-[10px] text-sl-muted">Position</span>
                   <input
                     type="text"
-                    maxLength={6}
+                    maxLength={MAX_FORMATION_PLAYER_LABEL_LENGTH}
                     value={selectedTuple[0]}
-                    onChange={(e) => {
-                      const clean = e.target.value.toUpperCase().slice(0, 6);
-                      updatePlayer(selectedIdx, [clean || 'P', selectedTuple[1], selectedTuple[2]]);
+                    placeholder="—"
+                    aria-label="Position ausgewählter Spieler"
+                    onFocus={() => handleFocusPlayerLabel(selectedIdx)}
+                    onChange={(e) => handleChangePlayerLabel(selectedIdx, e.target.value)}
+                    onBlur={() => handleBlurPlayerLabel(selectedIdx)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        e.currentTarget.blur();
+                      }
                     }}
-                    className="w-full rounded-md border border-sl-border bg-sl-canvas px-2 py-1 text-center font-mono text-xs font-semibold text-sl-heading focus:border-sl-accent focus:outline-none"
+                    className="w-full rounded-md border border-sl-border bg-sl-canvas px-2 py-1 text-center font-mono text-xs font-semibold uppercase text-sl-heading placeholder:text-sl-subtle focus:border-sl-accent focus:outline-none"
                   />
                 </label>
 
@@ -504,7 +554,10 @@ export function FormationEditor({
                   <button
                     key={lbl}
                     type="button"
-                    onClick={() => updatePlayer(selectedIdx, [lbl, selectedTuple[1], selectedTuple[2]])}
+                    onClick={() => {
+                      lastValidLabelsRef.current[selectedIdx] = lbl;
+                      updatePlayer(selectedIdx, [lbl, selectedTuple[1], selectedTuple[2]]);
+                    }}
                     className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium transition-colors ${
                       selectedTuple[0] === lbl
                         ? 'border-sl-accent bg-sl-accent text-sl-accent-contrast'
@@ -538,21 +591,52 @@ export function FormationEditor({
             {players.map(([lbl, x, depth], idx) => {
               const active = idx === selectedIdx;
               return (
-                <button
+                <div
                   key={idx}
-                  type="button"
-                  onClick={() => setSelectedIdx(idx)}
-                  className={`flex w-full items-center justify-between gap-2 py-1.5 px-2 rounded-md text-left text-xs transition-colors ${
+                  className={`flex w-full items-center justify-between gap-2 py-1 px-1.5 rounded-md text-xs transition-colors ${
                     active
                       ? 'bg-sl-elevated text-sl-heading font-semibold'
                       : 'text-sl-primary hover:bg-sl-canvas'
                   }`}
                 >
-                  <span className="font-mono">{lbl}</span>
-                  <span className="font-mono text-[11px] tabular-nums text-sl-muted">
+                  <input
+                    ref={(el) => {
+                      inlineLabelRefs.current[idx] = el;
+                    }}
+                    type="text"
+                    maxLength={MAX_FORMATION_PLAYER_LABEL_LENGTH}
+                    value={lbl}
+                    placeholder="—"
+                    aria-label={`Position Spieler ${idx + 1}`}
+                    onFocus={() => handleFocusPlayerLabel(idx)}
+                    onChange={(e) => handleChangePlayerLabel(idx, e.target.value)}
+                    onBlur={() => handleBlurPlayerLabel(idx)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleBlurPlayerLabel(idx);
+                        const nextInput = inlineLabelRefs.current[idx + 1];
+                        if (nextInput) {
+                          nextInput.focus();
+                          nextInput.select();
+                        } else {
+                          e.currentTarget.blur();
+                        }
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        e.currentTarget.blur();
+                      }
+                    }}
+                    className="w-14 shrink-0 rounded border border-sl-border bg-sl-canvas px-1.5 py-0.5 text-center font-mono text-xs font-semibold uppercase text-sl-heading placeholder:text-sl-subtle focus:border-sl-accent focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setSelectedIdx(idx)}
+                    className="flex-1 text-right font-mono text-[11px] tabular-nums text-sl-muted hover:text-sl-primary py-0.5"
+                  >
                     X {x >= 0 ? `+${x}` : x} · T {depth} yd
-                  </span>
-                </button>
+                  </button>
+                </div>
               );
             })}
           </div>

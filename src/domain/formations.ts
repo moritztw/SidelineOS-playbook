@@ -639,3 +639,46 @@ export function computeFieldViewport(
   };
 }
 
+/** Maximale Zeichenanzahl für frei vergebene Positionsnamen im Formationseditor. */
+export const MAX_FORMATION_PLAYER_LABEL_LENGTH = 4;
+
+/**
+ * Bereinigt eine laufende Benutzereingabe für ein Positionskürzel (Großbuchstaben,
+ * ohne Leer-/Steuerzeichen, max. 4 Zeichen). Erlaubt temporär leere Strings beim Tippen.
+ */
+export function normalizePlayerLabelInput(
+  raw: string,
+  maxLength = MAX_FORMATION_PLAYER_LABEL_LENGTH
+): string {
+  return raw
+    .replace(/[\u0000-\u001f\u007f\s]+/g, '')
+    .toUpperCase()
+    .slice(0, maxLength);
+}
+
+/**
+ * Finalisiert ein Positionskürzel bei Blur/Speichern: fällt bei leerer Eingabe
+ * auf das zuletzt gültige Kürzel (oder `P`) zurück.
+ */
+export function finalizePlayerLabel(
+  raw: string,
+  fallback = 'P',
+  maxLength = MAX_FORMATION_PLAYER_LABEL_LENGTH
+): string {
+  const cleaned = normalizePlayerLabelInput(raw, maxLength);
+  if (cleaned) return cleaned;
+  const cleanFallback = normalizePlayerLabelInput(fallback, maxLength);
+  return cleanFallback || 'P';
+}
+
+/**
+ * Berechnet die abgestufte SVG-Schriftgröße im Spielersymbol anhand der Zeichenanzahl,
+ * damit auch 3- und 4-stellige Kürzel sauber innerhalb des Kreises sitzen.
+ */
+export function computePlayerLabelFontSize(label: string, baseFontSize: number): number {
+  const len = label.trim().length;
+  const factor = len <= 2 ? 1 : len === 3 ? 0.86 : len === 4 ? 0.74 : 0.64;
+  return Math.round(baseFontSize * factor * 10) / 10;
+}
+
+

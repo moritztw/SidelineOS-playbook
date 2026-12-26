@@ -87,6 +87,8 @@ import {
   buildInitialDiagram,
   clampFieldSpanYards,
   computeFieldViewport,
+  computePlayerLabelFontSize,
+  finalizePlayerLabel,
   FORMATS,
   formatYardLineLabel,
   getDefaultFieldSpanForFormation,
@@ -97,6 +99,8 @@ import {
   getOpposingPlayerSide,
   getTotalFieldLengthYards,
   hashShiftYards,
+  MAX_FORMATION_PLAYER_LABEL_LENGTH,
+  normalizePlayerLabelInput,
   onHash,
   playerNames,
   resolveFieldGeometry,
@@ -2404,6 +2408,32 @@ test('Schwarz (#000000) in Farbpalette & spielerverankerte Pfade (anchor.kind ==
     ]
   );
 });
+
+test('Formationseditor: Freie Positionsnamen (Großbuchstaben bis 4 Zeichen) & abgestufte SVG-Schriftgröße', () => {
+  assert.equal(MAX_FORMATION_PLAYER_LABEL_LENGTH, 4);
+
+  // Laufende Eingabe: Kleinbuchstaben -> Großbuchstaben, Leer-/Steuerzeichen entfernen, max. 4 Zeichen
+  assert.equal(normalizePlayerLabelInput('slot'), 'SLOT');
+  assert.equal(normalizePlayerLabelInput(' mike '), 'MIKE');
+  assert.equal(normalizePlayerLabelInput('nickel'), 'NICK');
+  assert.equal(normalizePlayerLabelInput('w r 1'), 'WR1');
+  assert.equal(normalizePlayerLabelInput(''), ''); // Temporär leer während des Tippens erlaubt
+
+  // Finalisierung (Blur/Submit): Fallback auf zuletzt gültiges Kürzel
+  assert.equal(finalizePlayerLabel('slot', 'Y'), 'SLOT');
+  assert.equal(finalizePlayerLabel('', 'H'), 'H');
+  assert.equal(finalizePlayerLabel('   ', ''), 'P');
+
+  // Abgestufte SVG-Schriftgröße für 1–2, 3, 4 und 5+ Zeichen
+  const base = 11;
+  const fs2 = computePlayerLabelFontSize('RB', base);
+  const fs3 = computePlayerLabelFontSize('WR1', base);
+  const fs4 = computePlayerLabelFontSize('SLOT', base);
+  const fs5 = computePlayerLabelFontSize('NICKEL', base);
+  assert.equal(fs2, 11);
+  assert.ok(fs3 < fs2 && fs4 < fs3 && fs5 < fs4, `Erwartet absteigende Größen: ${fs2} > ${fs3} > ${fs4} > ${fs5}`);
+});
+
 
 
 
